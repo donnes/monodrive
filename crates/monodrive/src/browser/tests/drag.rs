@@ -87,6 +87,25 @@ fn dragging_selects_an_outsider_first_and_takes_the_whole_selection_from_inside(
 }
 
 #[gpui::test]
+fn a_drag_carries_what_was_pressed_though_a_relist_moved_its_row(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    let file = row(&browser, 2, cx);
+    cx.simulate_mouse_down(file, MouseButton::Left, with(""));
+    // A file that sorts above it lands before the drag starts.
+    std::fs::write(project.join("0.txt"), "").unwrap();
+    let changed = [(project.canonicalize().unwrap(), false)];
+    browser.update(cx, |b, cx| b.disk_changed(&changed, cx));
+    cx.executor().advance_clock(pane::REFRESH_DELAY);
+    cx.run_until_parked();
+    assert_eq!(shown(&browser, cx).0[2], "0.txt");
+    hover(file + point(px(8.), px(0.)), "", cx);
+    assert_eq!(shown(&browser, cx).1, ["a.txt"]);
+    press(cx, "escape");
+    cx.simulate_mouse_up(file, MouseButton::Left, with(""));
+}
+
+#[gpui::test]
 fn a_drop_on_a_folder_row_moves_only_on_release_and_undo_puts_it_back(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let mut owned = own(cx);

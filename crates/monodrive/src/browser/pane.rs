@@ -380,6 +380,9 @@ pub struct Pane {
     /// This press landed on an item, so what it starts is a drag of the item
     /// and not a rectangle.
     pub(super) grabbed: bool,
+    /// The item the last press on one landed on, which a drag from it
+    /// carries though a re-list has moved its row by the time it starts.
+    pub(super) pressed: Option<PathBuf>,
 }
 
 impl EventEmitter<PaneEvent> for Pane {}
@@ -500,6 +503,7 @@ impl Pane {
             chrome: Chrome::default(),
             drag,
             grabbed: false,
+            pressed: None,
         }
     }
 

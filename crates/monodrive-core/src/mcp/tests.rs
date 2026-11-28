@@ -1536,7 +1536,8 @@ fn live_contract() -> Value {
 }
 
 /// What `new` breaks of `old`, one line each. An input may gain optional
-/// fields and accepted values; an output may gain anything.
+/// fields and accepted values; an output may gain anything but may not stop
+/// promising a field.
 fn breaks(old: &Value, new: &Value, at: &str, input: bool, out: &mut Vec<String>) {
     if old.get("type") != new.get("type") {
         out.push(format!(
@@ -1558,17 +1559,21 @@ fn breaks(old: &Value, new: &Value, at: &str, input: bool, out: &mut Vec<String>
             out.push(format!("{at}: input value {value} removed"));
         }
     }
+    let required = |schema: &Value| -> Vec<Value> {
+        schema
+            .get("required")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (before, now) = (required(old), required(new));
     if input {
-        let required = |schema: &Value| -> Vec<Value> {
-            schema
-                .get("required")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let before = required(old);
-        for name in required(new).iter().filter(|name| !before.contains(name)) {
+        for name in now.iter().filter(|name| !before.contains(name)) {
             out.push(format!("{at}: {name} is newly required"));
+        }
+    } else {
+        for name in before.iter().filter(|name| !now.contains(name)) {
+            out.push(format!("{at}: {name} may now be left out"));
         }
     }
     if let Some(properties) = old.get("properties").and_then(Value::as_object) {
@@ -1707,6 +1712,14 @@ fn the_contract_check_catches_what_breaks_agents() {
             "t: \"limit\" is newly required",
         ]
     );
+
+    // An output may grow, but a field it promised stays promised.
+    let mut found = Vec::new();
+    breaks(&old, &grown, "t", false, &mut found);
+    assert!(found.is_empty(), "{found:?}");
+    let optional = json!({"type": "object", "properties": old["properties"].clone()});
+    breaks(&old, &optional, "t", false, &mut found);
+    assert_eq!(found, ["t: \"path\" may now be left out"]);
 }
 
 #[test]

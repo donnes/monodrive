@@ -14,6 +14,7 @@
 
 use crate::Origin;
 use crate::cloud::CloudFolder;
+use crate::disk;
 use crate::entries::Entry;
 use crate::ops::{self, Outcome, Request};
 use crate::places;
@@ -493,10 +494,7 @@ impl Saved {
     fn write(mut self, path: &Path) -> Result<(), String> {
         self.version = VERSION;
         let json = serde_json::to_vec_pretty(&self).map_err(|e| e.to_string())?;
-        let next = path.with_extension("json.tmp");
-        std::fs::write(&next, json)
-            .and_then(|()| std::fs::rename(&next, path))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        disk::replace_file(path, &json).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn total(&self, folder: &Path) -> Option<Measured> {

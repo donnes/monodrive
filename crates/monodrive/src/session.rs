@@ -5,6 +5,7 @@
 
 use crate::preferences::{Frame, View};
 use gpui::{App, Global, Task};
+use monodrive_core::disk;
 use monodrive_core::entries::Sort;
 use monodrive_core::places::Favorite;
 use monodrive_core::remote::RemotePath;
@@ -155,7 +156,6 @@ pub fn load(path: &Path) -> Option<Session> {
     decode(&std::fs::read(path).ok()?)
 }
 
-/// Writes then renames, so a crash mid-write never leaves half a file.
 pub fn save(path: &Path, session: &Session) {
     let Ok(json) = serde_json::to_vec_pretty(session) else {
         return;
@@ -163,10 +163,7 @@ pub fn save(path: &Path, session: &Session) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(tmp, path);
-    }
+    let _ = disk::replace_file(path, &json);
 }
 
 /// Where the session goes, and each open window's state as last said.
@@ -382,6 +379,10 @@ mod tests {
         }]);
         save(&path, &session);
         assert_eq!(load(&path), Some(session));
-        assert!(!path.with_extension("json.tmp").exists());
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|item| item.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["windows.json"]);
     }
 }

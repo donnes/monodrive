@@ -1368,8 +1368,10 @@ impl Item<'_> {
         self.make_here(to, replacing, cancel, |temp| {
             disk::copy(&source, temp, Some(&meter))
                 .map_err(|e| format!("{}: {e}", source.display()))?;
-            let whole = disk::tally(&source).ok() == disk::tally(temp).ok()
-                && disk::stamp(&source).ok() == Some((id, stamp));
+            let whole = matches!(
+                (disk::tally(&source), disk::tally(temp)),
+                (Ok(from), Ok(to)) if from == to
+            ) && disk::stamp(&source).ok() == Some((id, stamp));
             if whole {
                 Ok(())
             } else {

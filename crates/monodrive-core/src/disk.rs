@@ -4,6 +4,7 @@
 
 use crate::cloud::Availability;
 use crate::entries::{Kind, each_item};
+use caseless::Caseless;
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr};
@@ -14,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use unicode_normalization::UnicodeNormalization;
 
 /// Which item a path holds. Renames, including into the Trash, keep it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -156,20 +158,32 @@ pub fn trash(path: &Path) -> Result<PathBuf, String> {
     })
 }
 
-/// Renames `from` to `to`, failing if `to` already exists.
+/// Renames `from` to `to`, failing if `to` already exists, even as another
+/// link to the same file.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    // A change of case only: on a case-insensitive volume `to` is the same
-    // item, so there's nothing to replace.
-    if id(to).is_some() && id(to) == id(from) {
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    if unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // A volume that won't respell a name in place sees `to` as taken, by
+    // the item itself, so there's nothing to replace.
+    if error.raw_os_error() == Some(libc::EEXIST) && respelled(from, to) && id(to) == id(from) {
         return std::fs::rename(from, to);
     }
-    let (from, to) = (c_path(from)?, c_path(to)?);
-    // SAFETY: both are NUL-terminated paths that outlive the call.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    Err(error)
+}
+
+/// Whether `to` names what `from` does, in the same folder, spelled with
+/// another case or normalization.
+pub fn respelled(from: &Path, to: &Path) -> bool {
+    let name = |path: &Path| {
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .map(|name| name_key(name, true))
+    };
+    from.parent() == to.parent() && from != to && name(from).is_some() && name(from) == name(to)
 }
 
 /// How far a copy has got, and whether to stop it.
@@ -487,6 +501,21 @@ pub fn free(path: &Path) -> io::Result<u64> {
     Ok(fs.f_bavail.saturating_mul(u64::from(fs.f_bsize)))
 }
 
+/// Replaces the file at `path` with `bytes` whole. They're written under a
+/// name of this writer's own and reach the disk before the rename, so
+/// neither a crash nor a power cut leaves half a file or an empty one.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let mut file = File::create(&tmp)?;
+    file.write_all(bytes).and_then(|()| file.sync_all())?;
+    std::fs::rename(&tmp, path)
+}
+
 /// The volume `path` is on.
 pub fn volume(path: &Path) -> io::Result<u64> {
     std::fs::symlink_metadata(path).map(|meta| meta.dev())
@@ -500,6 +529,18 @@ pub fn ignores_case(folder: &Path) -> bool {
     };
     // SAFETY: a NUL-terminated path that outlives the call.
     unsafe { libc::pathconf(folder.as_ptr(), libc::_PC_CASE_SENSITIVE) != 1 }
+}
+
+/// `name` as a volume compares names: whatever its Unicode normalization,
+/// and where it `ignores_case`, with Unicode's full case folding, which
+/// matches σ with ς and ß with ss where lowercasing doesn't. It may match
+/// more than the volume does, which only refuses more.
+pub fn name_key(name: &str, ignores_case: bool) -> String {
+    if ignores_case {
+        name.nfd().default_case_fold().nfd().collect()
+    } else {
+        name.nfd().collect()
+    }
 }
 
 /// In tests, a temp folder holding `.Trashes/<uid>` is a volume with a
@@ -559,19 +600,24 @@ fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)
 }
 
-/// Opens `path` and flocks it; the lock lasts as long as the file is open.
+/// Opens `path` and flocks it as `operation` says; the lock lasts as long as
+/// the file is open. It's taken as the file opens, so a file just made is
+/// never there unlocked for a sweep to take and remove.
 pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<File> {
-    let file = File::options()
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut flags = match operation & libc::LOCK_SH {
+        0 => libc::O_EXLOCK,
+        _ => libc::O_SHLOCK,
+    };
+    if operation & libc::LOCK_NB != 0 {
+        flags |= libc::O_NONBLOCK;
+    }
+    File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(path)?;
-    // SAFETY: the file is open for the call.
-    if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-        Ok(file)
-    } else {
-        Err(io::Error::last_os_error())
-    }
+        .custom_flags(flags)
+        .open(path)
 }
 
 /// Calls `changed` on its own thread each time a file is written, made or

@@ -62,6 +62,10 @@ fn rename_undoes_and_redoes_and_refuses_once_the_item_changed() {
             .contains("already exists")
     );
     assert!(run(&mut engine, rename(&a, "x/y")).is_err());
+    // Nor onto another link to the same file, which a plain rename drops.
+    std::fs::hard_link(&a, files.join("link.txt")).unwrap();
+    assert!(run(&mut engine, rename(&a, "link.txt")).is_err());
+    assert!(a.exists());
     assert_eq!(
         moved(run(&mut engine, rename(&a, "b.txt"))),
         vec![b.clone()]
@@ -103,6 +107,24 @@ fn rename_undoes_and_redoes_and_refuses_once_the_item_changed() {
     std::fs::write(&a, "new").unwrap();
     assert!(run(&mut engine, Request::Undo).is_err());
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "new");
+}
+
+#[test]
+fn an_undo_that_moves_nothing_leaves_the_next_undo_on_the_same_operation() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, files, mut engine) = engine();
+    let (x, y) = (files.join("x"), files.join("y"));
+    std::fs::write(&x, "x").unwrap();
+    std::fs::write(&y, "y").unwrap();
+    run(&mut engine, rename(&x, "x2")).unwrap();
+    run(&mut engine, rename(&y, "y2")).unwrap();
+    let mode = |mode| std::fs::set_permissions(&files, std::fs::Permissions::from_mode(mode));
+    mode(0o555).unwrap();
+    let failed = run(&mut engine, Request::Undo);
+    mode(0o755).unwrap();
+    assert!(files.join("y2").exists(), "{failed:?}");
+    assert_eq!(moved(run(&mut engine, Request::Undo)), vec![y]);
+    assert_eq!(moved(run(&mut engine, Request::Undo)), vec![x]);
 }
 
 #[test]
@@ -940,6 +962,20 @@ fn a_torn_last_line_is_cut_before_the_journal_grows() {
     drop(engine);
     let mut engine = Engine::open(paths(dir.path())).unwrap();
     assert_eq!(engine.submit(first).unwrap(), outcome);
+
+    // An append cut short while the owner runs, which the next one joins.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .and_then(|mut file| file.write_all(br#"{"record":"end","op":7,"outc"#))
+        .unwrap();
+    let c = dir.path().join("c");
+    std::fs::write(&c, "").unwrap();
+    let next = submission(Origin::Window, rename(&c, "d"));
+    let outcome = engine.submit(next.clone()).unwrap();
+    drop(engine);
+    let mut engine = Engine::open(paths(dir.path())).unwrap();
+    assert_eq!(engine.submit(next).unwrap(), outcome);
     drop(engine);
 
     // Anything else that doesn't read stops the owner instead.
@@ -1447,9 +1483,41 @@ fn trimming_keeps_an_old_job_that_was_continued_lately() {
     drop(shared);
     // Enough finished requests since that once the job is continued, the
     // next opening trims the journal past the job's own records.
-    let journal = paths(dir.path()).state.join(JOURNAL);
+    finish_requests(dir.path(), 2..TRIM_AT as u64 + 1);
+    let shared = jobs::Shared::new(Engine::open(paths(dir.path())).unwrap(), None);
+    let done = continued(&shared, waiting.id, Some(Conflict::KeepBoth));
+    assert_eq!(done.tasks[0].done, Some(Done::To(dest.join("a 2.txt"))));
+    drop(shared);
+
+    let shared = jobs::Shared::new(Engine::open(paths(dir.path())).unwrap(), None);
+    assert_eq!(status(&shared, waiting.id).state, State::Completed);
+    let undone = run(&mut shared.lock(), Request::Undo).unwrap();
+    untrash(&undone.items[0].result.clone().unwrap(), &files);
+    assert!(!dest.join("a 2.txt").exists());
+}
+
+#[test]
+fn trimming_keeps_a_job_that_finished_after_newer_operations() {
+    let (dir, files, engine) = engine();
+    let shared = jobs::Shared::new(engine, None);
+    let (src, dest) = transfer_fixture(&files);
+    let request = copy(&[&src.join("b")], &dest, Conflict::Stop);
+    let queued = run(&mut shared.lock(), request).unwrap().op;
+    finish_requests(dir.path(), queued + 1..queued + TRIM_AT as u64 + 1);
+    jobs::run(&shared, queued);
+    drop(shared);
+
+    let mut engine = Engine::open(paths(dir.path())).unwrap();
+    let undone = run(&mut engine, Request::Undo).unwrap();
+    assert_eq!(undone.title, "Undo Copy");
+    assert!(!dest.join("b").exists());
+}
+
+/// Appends finished requests `ops`, which change nothing, to the journal.
+fn finish_requests(dir: &Path, ops: std::ops::Range<u64>) {
+    let journal = paths(dir).state.join(JOURNAL);
     let mut lines = std::fs::read_to_string(&journal).unwrap();
-    for op in 2..TRIM_AT as u64 + 1 {
+    for op in ops {
         let submission = submission(Origin::Window, Request::Undo);
         let begin = Record::Begin {
             op,
@@ -1478,16 +1546,6 @@ fn trimming_keeps_an_old_job_that_was_continued_lately() {
         }
     }
     std::fs::write(&journal, lines).unwrap();
-    let shared = jobs::Shared::new(Engine::open(paths(dir.path())).unwrap(), None);
-    let done = continued(&shared, waiting.id, Some(Conflict::KeepBoth));
-    assert_eq!(done.tasks[0].done, Some(Done::To(dest.join("a 2.txt"))));
-    drop(shared);
-
-    let shared = jobs::Shared::new(Engine::open(paths(dir.path())).unwrap(), None);
-    assert_eq!(status(&shared, waiting.id).state, State::Completed);
-    let undone = run(&mut shared.lock(), Request::Undo).unwrap();
-    untrash(&undone.items[0].result.clone().unwrap(), &files);
-    assert!(!dest.join("a 2.txt").exists());
 }
 
 #[test]

@@ -874,6 +874,7 @@ impl Pane {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     this.grabbed = true;
+                    this.pressed = this.entries.get(ix).map(|entry| entry.path.clone());
                     // The drag's image, ready by the time the drag starts.
                     if let Some(entry) = this.entries.get(ix) {
                         file_icons::image(entry, IMAGE_SIDE, window, cx);
@@ -883,23 +884,24 @@ impl Pane {
             .on_drag(FileDrag, {
                 let pane = pane.clone();
                 move |_, grabbed, window, cx| {
-                    pane.update(cx, |pane, cx| pane.begin_drag(ix, grabbed, window, cx))
+                    pane.update(cx, |pane, cx| pane.begin_drag(grabbed, window, cx))
                 }
             })
             .external_drag_payload(move |_: &FileDrag, _, cx| pane.read(cx).drag_out())
     }
 
-    /// The drag has started on row `ix`: a row outside the selection joins it
-    /// as a click would, and all of it goes.
+    /// The drag has started on the item pressed: one outside the selection
+    /// joins it as a click would, and all of it goes.
     fn begin_drag(
         &mut self,
-        ix: usize,
         grabbed: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<DragImage> {
-        let entry = self.entries.get(ix).cloned();
-        if let Some(entry) = &entry
+        let pressed = self.pressed.take();
+        let ix = pressed.and_then(|path| self.entries.iter().position(|entry| entry.path == path));
+        let entry = ix.map(|ix| self.entries[ix].clone());
+        if let Some((ix, entry)) = ix.zip(entry.as_ref())
             && !self.selection.contains(&entry.path)
         {
             let keys = window.modifiers();

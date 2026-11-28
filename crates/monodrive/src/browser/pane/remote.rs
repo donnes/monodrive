@@ -118,11 +118,7 @@ impl RemotePage {
     }
 
     fn extend_to(&mut self, ix: usize) {
-        // A listing that shrank may have taken the anchor's row.
-        let anchor = self
-            .anchor
-            .filter(|anchor| *anchor < self.entries.len())
-            .unwrap_or(ix);
+        let anchor = self.anchor.unwrap_or(ix);
         self.anchor = Some(anchor);
         self.selected = self.entries[anchor.min(ix)..=anchor.max(ix)]
             .iter()
@@ -243,6 +239,17 @@ impl Pane {
                             entries.retain(|entry| !entry.name.starts_with('.'));
                         }
                         entries::sort(&mut entries, sort);
+                        // Rows move when the listing changes; the keys' rows
+                        // stay on the same names.
+                        let name_at = |ix: Option<usize>| {
+                            ix.and_then(|ix| page.entries.get(ix))
+                                .map(|e| e.name.clone())
+                        };
+                        let (cursor, anchor) = (name_at(page.cursor), name_at(page.anchor));
+                        let row = |name: Option<String>| {
+                            name.and_then(|name| entries.iter().position(|e| e.name == name))
+                        };
+                        (page.cursor, page.anchor) = (row(cursor), row(anchor));
                         page.entries = entries;
                         page.more = listed.more;
                         page.left_out = listed.left_out;
@@ -257,14 +264,11 @@ impl Pane {
                             page.select_only(ix);
                             page.scroll.scroll_to_item(ix, ScrollStrategy::Center);
                         }
-                        page.cursor =
-                            page.cursor
-                                .filter(|ix| *ix < page.entries.len())
-                                .or_else(|| {
-                                    page.entries
-                                        .iter()
-                                        .position(|e| page.selected.contains(&e.name))
-                                });
+                        page.cursor = page.cursor.or_else(|| {
+                            page.entries
+                                .iter()
+                                .position(|e| page.selected.contains(&e.name))
+                        });
                     }
                     Err(RemoteError::Cancelled) => {}
                     Err(error) => {

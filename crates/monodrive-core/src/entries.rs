@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -211,15 +212,17 @@ impl Key {
 }
 
 /// A name as bytes that order as Finder does: ignoring case, with runs of
-/// digits by value. A run becomes its length then its digits, without leading
-/// zeros, so a longer number sorts after a shorter one. Each starts with `0`,
-/// which sits among other characters where any digit would.
+/// digits by value, and an accented letter decomposed so it sorts beside its
+/// base letter however the name was normalized. A run becomes its length
+/// then its digits, without leading zeros, so a longer number sorts after a
+/// shorter one. Each starts with `0`, which sits among other characters
+/// where any digit would.
 fn push_natural_key(name: &str, key: &mut Vec<u8>) {
-    let lower;
+    let lower: String;
     let name = if name.is_ascii() {
         name
     } else {
-        lower = name.to_lowercase();
+        lower = name.to_lowercase().nfd().collect();
         &lower
     };
     let mut rest = name.as_bytes();
@@ -602,6 +605,7 @@ mod tests {
             "a",
             "B",
             "Écran 2",
+            "e\u{301}cran 3",
             "écran 10",
             "photo99",
             "photo100",
@@ -613,6 +617,9 @@ mod tests {
             [
                 "a",
                 "B",
+                "Écran 2",
+                "e\u{301}cran 3",
+                "écran 10",
                 "file 3.txt",
                 "file0.txt",
                 "file1.txt",
@@ -622,8 +629,6 @@ mod tests {
                 "file_1.txt",
                 "photo99",
                 "photo100",
-                "Écran 2",
-                "écran 10",
             ]
         );
 
@@ -699,7 +704,7 @@ mod tests {
     fn sort_before_keys(entries: &mut [Entry], sort: Sort) {
         use std::cmp::Reverse;
         fn natural_key(name: &str) -> Vec<u8> {
-            let name = name.to_lowercase();
+            let name: String = name.to_lowercase().nfd().collect();
             let mut key = Vec::with_capacity(name.len());
             let mut rest = name.as_bytes();
             while let Some((&byte, after)) = rest.split_first() {

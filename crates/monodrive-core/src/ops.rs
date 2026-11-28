@@ -399,7 +399,9 @@ impl Step {
             ));
         }
         if let Spot::Path(to) = self.spot(done)
-            && disk::id(to).is_some_and(|there| there != self.id && !leaving.contains(&there))
+            && disk::id(to).is_some_and(|there| {
+                !leaving.contains(&there) && (there != self.id || !disk::respelled(here, to))
+            })
         {
             return Err(format!("{} already exists.", to.display()));
         }
@@ -622,23 +624,22 @@ impl Engine {
             records.push(record);
         }
         if engine.finished.len() > TRIM_AT {
-            let mut ends: Vec<u64> = records
+            // The last to end, in the order they ended rather than by id: a
+            // job ends after operations that started long after it, and its
+            // records all carry its first id.
+            let ends: Vec<u64> = records
                 .iter()
                 .filter(|r| matches!(r, Record::End { .. } | Record::Finish { .. }))
                 .map(Record::op)
                 .collect();
-            ends.sort_unstable();
-            let first = ends[ends.len().saturating_sub(KEEP)];
-            // A job continued lately needs its own records too, which carry
-            // its older id.
-            let continued: std::collections::HashSet<u64> = records
+            let keep: std::collections::HashSet<u64> = ends[ends.len().saturating_sub(KEEP)..]
                 .iter()
-                .filter_map(|r| match r {
-                    Record::Continue { op, job, .. } if *op >= first => Some(*job),
-                    _ => None,
-                })
+                .copied()
                 .collect();
-            records.retain(|r| r.op() >= first || continued.contains(&r.op()));
+            records.retain(|r| match r {
+                Record::Continue { job, .. } => keep.contains(job),
+                r => keep.contains(&r.op()),
+            });
             let tmp = at.with_extension("jsonl.tmp");
             let mut file = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
             for record in &records {
@@ -708,14 +709,22 @@ impl Engine {
                 let target = begun
                     .target
                     .and_then(|target| self.history.iter().position(|u| u.op == target));
+                // An undo or redo that moved nothing leaves the operation
+                // where it was, so the next undo tries it again.
+                let moved =
+                    |old: &[Step]| old.iter().zip(&steps).any(|(a, b)| a.applied != b.applied);
                 match (&request, target) {
                     (Request::Undo | Request::UndoOf { .. }, Some(at)) => {
+                        if moved(&self.history[at].steps) {
+                            self.undone = self.history.len() - at;
+                        }
                         self.history[at].steps = steps;
-                        self.undone = self.history.len() - at;
                     }
                     (Request::Redo, Some(at)) => {
+                        if moved(&self.history[at].steps) {
+                            self.undone = self.history.len() - at - 1;
+                        }
                         self.history[at].steps = steps;
-                        self.undone = self.history.len() - at - 1;
                     }
                     (Request::Undo | Request::UndoOf { .. } | Request::Redo, None) => {}
                     _ if steps.is_empty() => {}
@@ -1263,7 +1272,10 @@ impl Engine {
 
 /// Every record in the journal at `at`. A crash mid-append leaves a last
 /// line without its newline; that's cut off before anything is appended
-/// after it. Any other line that doesn't read is an error, not skipped.
+/// after it. An append cut short while the owner runs, by a full disk say,
+/// leaves the start of a record that the next one joins on its line; that
+/// start is dropped. Any other line that doesn't read is an error, not
+/// skipped.
 fn read_journal(at: &Path) -> Result<Vec<Record>, String> {
     let fail = |e: std::io::Error| format!("{}: {e}", at.display());
     let bytes = match std::fs::read(at) {
@@ -1286,8 +1298,14 @@ fn read_journal(at: &Path) -> Result<Vec<Record>, String> {
         .filter(|line| !line.is_empty())
         .enumerate()
         .map(|(n, line)| {
-            serde_json::from_slice(line)
-                .map_err(|e| format!("{} line {}: {e}", at.display(), n + 1))
+            serde_json::from_slice(line).or_else(|e| {
+                let start = br#"{"record":"#;
+                line.windows(start.len())
+                    .rposition(|window| window == start)
+                    .filter(|&joined| joined > 0)
+                    .and_then(|joined| serde_json::from_slice(&line[joined..]).ok())
+                    .ok_or_else(|| format!("{} line {}: {e}", at.display(), n + 1))
+            })
         })
         .collect()
 }

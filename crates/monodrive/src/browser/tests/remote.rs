@@ -122,6 +122,12 @@ fn a_saved_server_opens_in_the_pane_and_back_leaves_it(cx: &mut TestAppContext) 
         toast(&browser, cx),
         Some(("Copied 2 paths".into(), false, false))
     );
+    // A folder that lands above them moves their rows, not where ⇧ works from.
+    std::fs::create_dir(far.join("c")).unwrap();
+    on_pane(&browser, cx, |pane, cx| pane.list(true, cx));
+    cx.run_until_parked();
+    press(cx, "shift-up");
+    assert_eq!(listed(&browser, cx).1, ["c", "docs", ".profile"]);
     // Go › AirDrop leaves the server for the AirDrop page.
     press(cx, "cmd-shift-r");
     assert!(in_pane(&browser, cx, |pane, _| pane.showing_airdrop()));

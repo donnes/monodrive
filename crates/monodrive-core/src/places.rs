@@ -11,7 +11,6 @@ use crate::user_commands::Definition;
 use crate::volumes::{self, Volume, VolumeId};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many recently opened files are kept.
 pub const RECENTS: usize = 50;
@@ -701,16 +700,10 @@ fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<
     change()
 }
 
-/// Writes `value` as JSON under a name of this writer's own, then renames
-/// it into place, so a crash never leaves half a file.
+/// Replaces the file at `path` with `value` as JSON.
 fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    let n = WRITES.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.{}-{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, json).map_err(fail)?;
-    std::fs::rename(&tmp, path).map_err(fail)
+    disk::replace_file(path, &json).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]

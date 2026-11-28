@@ -9,8 +9,8 @@
 //! no writing through a link, whether the archive made it or it was already
 //! there.
 
+use crate::disk;
 use crate::entries::Kind;
-use caseless::Caseless;
 use flate2::bufread::DeflateDecoder;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use unicode_normalization::UnicodeNormalization;
 use zip::write::FullFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
@@ -758,18 +757,12 @@ fn to_dos(seconds: i64) -> DateTime {
     .unwrap_or_default()
 }
 
-/// A path's parts as a volume compares names: whatever their Unicode
-/// normalization, and where it `ignores_case`, with Unicode's full case
-/// folding, which matches σ with ς where lowercasing doesn't. It may match
-/// more than the volume does, which only refuses more; what it misses still
-/// fails when `O_EXCL` finds the name taken.
+/// A path's parts as a volume compares names (see `disk::name_key`). What
+/// it misses still fails when `O_EXCL` finds the name taken.
 fn key(parts: &[&str], ignores_case: bool) -> Vec<String> {
     parts
         .iter()
-        .map(|part| match ignores_case {
-            true => part.nfd().default_case_fold().nfd().collect(),
-            false => part.nfd().collect(),
-        })
+        .map(|part| disk::name_key(part, ignores_case))
         .collect()
 }
 

@@ -4,6 +4,7 @@
 use crate::background::{Effect, Scope};
 use crate::workspace::Terminal;
 use gpui::{App, Global, Task};
+use monodrive_core::disk;
 use monodrive_core::volumes::{Volume, VolumeId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -513,11 +514,7 @@ fn save(path: &Path, prefs: &Preferences) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // Write then rename, so a crash mid-write never leaves half a file.
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(tmp, path);
-    }
+    let _ = disk::replace_file(path, &json);
 }
 
 /// The save waiting out a burst of changes, such as a slider drag.

@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use unicode_normalization::UnicodeNormalization;
 
 /// How each new name is made from the old one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -230,11 +229,7 @@ impl Plan {
             let folded = *ignores_case
                 .entry(folder.clone())
                 .or_insert_with(|| disk::ignores_case(&folder));
-            let key = if folded {
-                row.name.to_lowercase().nfd().collect()
-            } else {
-                row.name.nfd().collect()
-            };
+            let key = disk::name_key(&row.name, folded);
             match taken.entry((folder, key)) {
                 Entry::Occupied(first) => {
                     row.status = Status::Collision(format!(

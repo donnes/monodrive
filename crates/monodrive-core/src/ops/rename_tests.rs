@@ -286,6 +286,15 @@ fn a_names_rule_collides_swaps_refuses_stale_previews_and_undoes_whole() {
     let plan = rename::Plan::new(&paths, &names(["same.txt", "same.txt", ""]));
     assert!(matches!(plan.rows[1].status, rename::Status::Collision(_)));
     assert_eq!(plan.rows[2].status, rename::Status::Unchanged);
+    // Names a volume that ignores case takes as one, though lowercasing
+    // tells them apart.
+    for [one, other] in [["σ.txt", "ς.txt"], ["ß.txt", "ss.txt"], ["ﬁ.txt", "fi.txt"]] {
+        let plan = rename::Plan::new(&paths, &names([one, other, ""]));
+        assert!(
+            matches!(plan.rows[1].status, rename::Status::Collision(_)),
+            "{one} and {other}"
+        );
+    }
 
     let stale = rename::Plan::new(&paths, &names(["x.txt", "y.txt", ""])).fingerprint();
     std::fs::write(&b, "changed since").unwrap();
