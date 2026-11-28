@@ -621,10 +621,23 @@ fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)
 }
 
-/// Opens `path` and flocks it as `operation` says; the lock lasts as long as
-/// the file is open. It's taken as the file opens, so a file just made is
-/// never there unlocked for a sweep to take and remove.
-pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<File> {
+/// A flock held on a file, let go when dropped.
+pub(crate) struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file isn't enough: a process being spawned holds a
+        // copy of every open file until it starts, and the lock stays
+        // with that copy.
+        // SAFETY: the file is open for the call.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// Opens `path` and flocks it as `operation` says, until the `Lock` is
+/// dropped. It's taken as the file opens, so a file just made is never
+/// there unlocked for a sweep to take and remove.
+pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<Lock> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut flags = match operation & libc::LOCK_SH {
         0 => libc::O_EXLOCK,
@@ -639,6 +652,7 @@ pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<File> {
         .write(true)
         .custom_flags(flags)
         .open(path)
+        .map(Lock)
 }
 
 /// Calls `changed` on its own thread each time a file is written, made or
@@ -840,6 +854,18 @@ pub(crate) fn executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_is_free_once_dropped_though_a_copy_of_its_file_is_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.lock");
+        let held = lock(&path, libc::LOCK_EX | libc::LOCK_NB).unwrap();
+        // What a process being spawned meanwhile holds until it starts.
+        let copy = held.0.try_clone().unwrap();
+        drop(held);
+        assert!(lock(&path, libc::LOCK_EX | libc::LOCK_NB).is_ok());
+        drop(copy);
+    }
 
     /// `stamp` and `tally` as they were before the bulk walk: `read_dir` and
     /// an `lstat` per item. Stamps the journal kept were made this way.

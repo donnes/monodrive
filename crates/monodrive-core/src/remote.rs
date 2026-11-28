@@ -1339,7 +1339,7 @@ struct Inner {
     dir: PathBuf,
     lock: PathBuf,
     /// Held for as long as this cache lives, so no other process sweeps it.
-    _held: File,
+    _held: disk::Lock,
     limit: u64,
     used: AtomicU64,
 }

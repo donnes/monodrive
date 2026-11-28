@@ -9,7 +9,7 @@ use crate::disk::{Watch, lock};
 use crate::remote::{Connector, ssh};
 use crate::user_commands::{self, Run, Runs};
 use serde::{Deserialize, Serialize};
-use std::fs::{File, Permissions};
+use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -66,7 +66,7 @@ pub struct Owner {
     woken: UnixStream,
     listener: UnixListener,
     socket: PathBuf,
-    _lock: File,
+    _lock: crate::disk::Lock,
 }
 
 impl Owner {
