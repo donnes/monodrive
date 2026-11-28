@@ -20,7 +20,7 @@ use std::sync::mpsc;
 
 const LISTS: [usize; 3] = [1_000, 10_000, 100_000];
 const SORTED: usize = 10_000;
-/// Files selected at once for Move to Trash.
+/// Files selected at once for Move to Trash, and for a move.
 const TRASHED_FILES: usize = 1_000;
 const IMAGE: &str = "trash.sparseimage";
 const VOLUME: &str = "trash-volume";
@@ -102,6 +102,12 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
     let tree = fixture.join("jobs/node_modules");
     std::fs::create_dir_all(fixture.join("jobs/into")).map_err(io(fixture))?;
     crate::tree::write(&tree, &nodes).map_err(io(&tree))?;
+    let files = fixture.join("jobs/files");
+    std::fs::create_dir(&files).map_err(io(&files))?;
+    for i in 0..TRASHED_FILES {
+        let path = files.join(format!("file {i}.txt"));
+        std::fs::write(&path, i.to_le_bytes()).map_err(io(&path))?;
+    }
 
     // The Trash's own volume: a sparse APFS image, kept out of Finder's
     // sidebar and Spotlight.
@@ -453,6 +459,33 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         entries,
         sample,
         format!("{count} entries moved"),
+    ));
+
+    let files = fixture.join("jobs/files");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&files)
+        .map_err(io(&files))?
+        .map(|item| item.map(|item| item.path()))
+        .collect::<Result<_, _>>()
+        .map_err(io(&files))?;
+    paths.sort();
+    let (sample, done) = measure::here(|| {
+        jobs.run(Request::Move {
+            paths: paths.clone(),
+            into: into.clone(),
+            conflict: Default::default(),
+        })
+    });
+    let moved = done?;
+    for (from, to) in paths.iter().zip(&moved) {
+        std::fs::rename(to, from).map_err(io(to))?;
+    }
+    out.push(measured(
+        "job/move-files",
+        "Move 1,000 selected files to another folder",
+        group,
+        TRASHED_FILES,
+        sample,
+        format!("{} moved", moved.len()),
     ));
 
     trash(fixture, &mut jobs, out)
