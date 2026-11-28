@@ -1332,6 +1332,129 @@ pub(crate) mod tests {
         assert!(refused.contains("has 200001 entries"), "{refused}");
     }
 
+    /// A name an archive might hold: mostly plain, sometimes climbing,
+    /// repeating a part, or starting at the root, in spellings that differ
+    /// only in case or normalization.
+    fn archived_name() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let part = prop_oneof![
+            8 => prop::sample::select(vec!["a", "A", "b", "é", "e\u{301}", "É"]),
+            1 => prop::sample::select(vec!["..", ".", ""]),
+        ];
+        (
+            prop::bool::weighted(0.1),
+            prop::collection::vec(part, 1..4),
+            any::<bool>(),
+        )
+            .prop_map(|(rooted, parts, folder)| {
+                let mut name = String::from(if rooted { "/" } else { "" });
+                name.push_str(&parts.join("/"));
+                if folder {
+                    name.push('/');
+                }
+                name
+            })
+    }
+
+    /// Where a link in an archive might lead, mostly somewhere it shouldn't.
+    fn link_target() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::strategy::Strategy as _;
+        proptest::sample::select(vec![
+            "a",
+            "b/a",
+            "..",
+            "../x",
+            "../../outside",
+            "a/../..",
+            "x",
+            "/tmp",
+            "./..",
+        ])
+        .prop_map(str::to_owned)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(96))]
+
+        /// Whatever names and links an archive holds, extracting what its
+        /// plan accepts writes nothing outside the destination, follows no
+        /// link out of it, and makes no link that climbs or starts at the
+        /// root.
+        #[test]
+        fn extraction_stays_inside_its_destination(
+            items in proptest::collection::vec(
+                (archived_name(), 0..3u8, link_target()),
+                1..6,
+            ),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let (outside, out) = (root.join("outside"), root.join("box/out"));
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::create_dir_all(&out).unwrap();
+            // Where an entry named through it would land outside.
+            std::os::unix::fs::symlink(&outside, out.join("x")).unwrap();
+            // The writer takes each exact name once, a folder's with its
+            // slash; spellings that differ only in case or normalization
+            // still reach the archive.
+            let mut seen = HashSet::new();
+            let entries: Vec<(&str, Item)> = items
+                .iter()
+                .filter(|(name, _, _)| seen.insert(name.trim_end_matches('/')))
+                .map(|(name, kind, target)| {
+                    let item = match kind {
+                        0 => Item::File(b"x"),
+                        1 => Item::Dir,
+                        _ => Item::Link(target),
+                    };
+                    (name.as_str(), item)
+                })
+                .collect();
+            let path = root.join("a.zip");
+            zip(&path, &entries);
+            let (cancel, done) = (AtomicBool::new(false), AtomicU64::new(0));
+            if let Ok(archive) = Archive::open(&path)
+                && let Ok(planned) = archive.plan(&[], None)
+            {
+                for (n, item) in planned.iter().enumerate() {
+                    let to = out.join(n.to_string());
+                    let _ = archive.extract(item, &to, true, &cancel, &done);
+                }
+            }
+            let names = |dir: &Path| -> Vec<String> {
+                let mut names: Vec<String> = std::fs::read_dir(dir)
+                    .unwrap()
+                    .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            };
+            proptest::prop_assert_eq!(names(&root), ["a.zip", "box", "outside"]);
+            proptest::prop_assert_eq!(names(&root.join("box")), ["out"]);
+            proptest::prop_assert!(names(&outside).is_empty());
+            let mut folders = vec![out.clone()];
+            while let Some(folder) = folders.pop() {
+                // An entry may make a folder no one can list.
+                let listable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                std::fs::set_permissions(&folder, listable).unwrap();
+                for item in std::fs::read_dir(&folder).unwrap() {
+                    let path = item.unwrap().path();
+                    let meta = std::fs::symlink_metadata(&path).unwrap();
+                    if meta.is_dir() {
+                        folders.push(path);
+                    } else if meta.file_type().is_symlink() && path != out.join("x") {
+                        let target = std::fs::read_link(&path).unwrap();
+                        proptest::prop_assert!(
+                            target.is_relative()
+                                && !target.components().any(|c| c == std::path::Component::ParentDir),
+                            "{} leads to {}", path.display(), target.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_name_the_duplicate_check_misses_still_fails_when_o_excl_finds_it_taken() {
         let dir = tempfile::tempdir().unwrap();
