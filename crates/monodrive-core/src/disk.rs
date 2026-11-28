@@ -45,6 +45,22 @@ pub struct Stamp {
     digest: u64,
 }
 
+impl Stamp {
+    /// The stamp once the item itself went from `before` to `now`, as a
+    /// rename may change its own times but nothing inside it, so a folder
+    /// needn't be walked again.
+    pub fn moved(self, before: &std::fs::Metadata, now: &std::fs::Metadata) -> Self {
+        Self {
+            entries: self.entries,
+            size: self
+                .size
+                .wrapping_sub(before.size())
+                .wrapping_add(now.size()),
+            digest: self.digest.wrapping_sub(mix(before)).wrapping_add(mix(now)),
+        }
+    }
+}
+
 /// The item at `path` itself, not what a link there points to.
 pub fn id(path: &Path) -> Option<FileId> {
     lookup(path).ok()

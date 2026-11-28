@@ -795,9 +795,15 @@ impl Pane {
             (!self.entries.is_empty()).then_some(0)
         };
         let made = std::mem::take(&mut self.select_after);
-        if self.entries.iter().any(|e| made.contains(&e.path)) {
+        let made: HashSet<&Path> = made.iter().map(PathBuf::as_path).collect();
+        let shown: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| made.contains(e.path.as_path()))
+            .collect();
+        if !shown.is_empty() {
             self.selection.clear();
-            for entry in self.entries.iter().filter(|e| made.contains(&e.path)) {
+            for entry in shown {
                 self.selection.toggle(entry);
             }
         } else if let Some(ix) = first {

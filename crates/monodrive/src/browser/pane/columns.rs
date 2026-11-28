@@ -98,7 +98,7 @@ impl Pane {
     /// shows. Packages and links show a preview instead, as in Finder.
     pub(in crate::browser) fn next_folder(&self) -> Option<PathBuf> {
         let only = self.selection.only()?;
-        let entry = self.entries.iter().find(|e| e.path == only)?;
+        let entry = &self.entries[self.selection.row_of(&self.entries, only)?];
         (entry.kind == Kind::Dir && !workspace::is_package(&entry.path)).then(|| entry.path.clone())
     }
 

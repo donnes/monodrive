@@ -16,7 +16,7 @@ Monodrive can't change what the kernel and APFS charge per call, so it goes fast
 
 - **At most 4 threads for file work.** Past 4 to 5 threads, metadata throughput falls on APFS and on btrfs alike. Where one job walks or changes many files at once, share a limit of 4 rather than one per core. Today nothing in `monodrive-core` runs file work on more threads: finding duplicates reads with 2.
 - **No hard links.** They're the slowest metadata call on this Mac: 1.5 ms each on one thread on 2026-11-09, under load, against 14 µs on donnes-pc. Clone or symlink instead.
-- **No durable sync per item.** `F_FULLFSYNC` took 1.8 to 3.3 ms a call here. The journal syncs once per line, which is fine for one record per change and worth watching on big batches.
+- **No durable sync per item.** `F_FULLFSYNC` took 1.8 to 3.3 ms a call here, and `F_BARRIERFSYNC` 0.38 ms. A job's record before a change needs only to reach the disk before the change does, so on the journal's own volume it takes a barrier, and its record after the change rides with the next one; on another volume only a full sync orders them. Moving 1,000 selected files went from 13.9 s to 1.5 s that way on 2026-11-28. Operations outside jobs still sync each line in full.
 - **No newly written executables on a hot path.** Launching a binary at a path never run before took 45 to 77 ms, against about 1 ms for launching one again, since macOS checks a new executable on its first launch.
 
 Measured and decided:

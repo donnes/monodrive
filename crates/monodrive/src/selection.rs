@@ -17,6 +17,10 @@ pub struct Selection {
     swept: HashMap<PathBuf, u64>,
     anchor: Option<PathBuf>,
     cursor: Option<PathBuf>,
+    /// The row `row_of` last found, tried first next time: what's looked up
+    /// each frame or keystroke rarely moves, and a big folder's rows are
+    /// many.
+    last_row: std::cell::Cell<usize>,
 }
 
 impl Selection {
@@ -62,8 +66,18 @@ impl Selection {
 
     /// The cursor's row in `entries`.
     pub fn cursor_ix(&self, entries: &[Entry]) -> Option<usize> {
-        let cursor = self.cursor.as_deref()?;
-        entries.iter().position(|entry| entry.path == cursor)
+        self.row_of(entries, self.cursor.as_deref()?)
+    }
+
+    /// The row showing `path`.
+    pub fn row_of(&self, entries: &[Entry], path: &Path) -> Option<usize> {
+        let last = self.last_row.get();
+        if entries.get(last).is_some_and(|entry| entry.path == path) {
+            return Some(last);
+        }
+        let row = entries.iter().position(|entry| entry.path == path)?;
+        self.last_row.set(row);
+        Some(row)
     }
 
     /// The selected paths, in no order: for asking about what's selected

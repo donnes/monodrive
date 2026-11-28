@@ -862,10 +862,32 @@ impl Shared {
         Ok(())
     }
 
-    /// Journals a trashed or erased item without waiting for the disk, which
-    /// would take longer than moving or erasing it. A crash may lose it:
-    /// settling finds a trashed item in the Trash by its identity, and
-    /// continuing an Empty Trash finds an erased one gone and skips it.
+    /// Journals an item before it changes something at `changing`, ordered
+    /// ahead of that change on the disk (see `Engine::write_before`).
+    fn record_before(
+        &self,
+        op: u64,
+        index: usize,
+        work: &Work,
+        changing: &Path,
+    ) -> Result<(), String> {
+        let record = Record::Work {
+            op,
+            index,
+            work: work.clone(),
+        };
+        let mut engine = self.lock();
+        engine.write_before(&record, changing)?;
+        engine.fold(&record);
+        Ok(())
+    }
+
+    /// Journals an item after a change without waiting for the disk, which
+    /// would take longer than the change. A crash may lose it: settling
+    /// finds a moved item by its identity where it was going, a trashed one
+    /// in the Trash, and continuing an Empty Trash finds an erased one gone
+    /// and skips it. The next record a barrier or sync takes to the disk
+    /// takes it too.
     fn note(&self, op: u64, index: usize, work: &Work) -> Result<(), String> {
         let record = Record::Work {
             op,
@@ -912,6 +934,7 @@ pub(super) fn run(shared: &Shared, op: u64) {
         return;
     };
     let tally = |path: &Path| disk::tally(path).map_or(0, |(_, bytes)| bytes);
+    let into_volume = std::fs::metadata(&spec.into).map(|meta| meta.dev()).ok();
     let archive = match spec.kind {
         Kind::Extract => opened(shared, op, &spec).ok(),
         _ => None,
@@ -920,6 +943,8 @@ pub(super) fn run(shared: &Shared, op: u64) {
         .into_iter()
         .map(|(i, source)| {
             let bytes = match spec.kind {
+                // A move on one volume is a rename, with no bytes to count.
+                Kind::Move if disk::volume(&source).ok() == into_volume => 0,
                 Kind::Copy | Kind::Move | Kind::Upload => tally(&source),
                 // Only the server can say, so the item asks when it starts.
                 // Weighing what goes to or leaves the Trash would walk every
@@ -975,8 +1000,8 @@ pub(super) fn next(shared: &Shared, op: u64) -> bool {
         Next::Stop(why) | Next::Interrupt(why) => Done::Failed(why),
     });
     let _ = match spec.kind {
-        Kind::Trash | Kind::Erase => shared.note(op, index, &item.work),
-        _ => shared.record(op, index, &item.work),
+        Kind::Download | Kind::Upload => shared.record(op, index, &item.work),
+        _ => shared.note(op, index, &item.work),
     };
     if let Some(state) = stop {
         shared.finish(op, state);
@@ -1143,13 +1168,13 @@ impl Item<'_> {
             Err(next) => return next,
         };
         self.work.to = Some(to.clone());
-        self.work.bytes = disk::tally(&source).map_or(self.work.bytes, |(_, bytes)| bytes);
         // The destination folder may be a link to another volume.
         let into_volume = std::fs::metadata(into).map(|meta| meta.dev());
         let same_volume = disk::volume(&source).ok() == into_volume.ok();
         let result = if self.spec.kind == Kind::Move && same_volume {
             self.move_here(id, stamp, &to, replacing)
         } else {
+            self.work.bytes = disk::tally(&source).map_or(self.work.bytes, |(_, bytes)| bytes);
             self.copy_here(id, stamp, &to, replacing, cancel, copied)
         };
         Next::Done(match result {
@@ -1416,7 +1441,8 @@ impl Item<'_> {
             return Err(format!("{}: already exists.", temp.display()));
         }
         self.work.temp = Some(temp.clone());
-        self.shared.record(self.op, self.index, &self.work)?;
+        self.shared
+            .record_before(self.op, self.index, &self.work, &self.spec.into)?;
         let made = match make(&temp) {
             Err(_) if cancel.load(Ordering::Relaxed) => Err(format!(
                 "{}: cancelled partway.",
@@ -1461,7 +1487,9 @@ impl Item<'_> {
         after: impl FnOnce(&mut Step),
     ) -> Result<PathBuf, String> {
         self.work.steps.push(step.clone());
-        self.shared.record(self.op, self.index, &self.work)?;
+        let changing = step.here().unwrap_or(&self.spec.into).to_path_buf();
+        self.shared
+            .record_before(self.op, self.index, &self.work, &changing)?;
         let moved = step.shift(true);
         match &moved {
             Ok(_) => {
@@ -1474,7 +1502,7 @@ impl Item<'_> {
                 self.work.steps.pop();
             }
         }
-        self.shared.record(self.op, self.index, &self.work)?;
+        self.shared.note(self.op, self.index, &self.work)?;
         moved
     }
 

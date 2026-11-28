@@ -49,6 +49,8 @@ pub(in crate::browser) struct DuplicatesPage {
     /// The line the keys are on.
     selected: Option<Line>,
     lines: ListState,
+    /// What `lines` shows, laid out again as `relines` resets it.
+    items: Vec<Line>,
     /// What the window's card lists next.
     pub(in crate::browser) asking: Option<Review>,
 }
@@ -64,6 +66,7 @@ impl Default for DuplicatesPage {
             trash: BTreeSet::new(),
             selected: None,
             lines: ListState::new(0, ListAlignment::Top, px(400.)),
+            items: Vec::new(),
             asking: None,
         }
     }
@@ -104,7 +107,11 @@ impl DuplicatesPage {
         }
     }
 
-    fn items(&self) -> Vec<Line> {
+    fn items(&self) -> &[Line] {
+        &self.items
+    }
+
+    fn lay_out(&self) -> Vec<Line> {
         let mut items = Vec::new();
         for (g, group) in self.groups().iter().enumerate() {
             if group.matched != Match::Content
@@ -123,8 +130,8 @@ impl DuplicatesPage {
     /// Lays the list out again after its lines changed, where it was.
     fn relines(&mut self) {
         let top = self.lines.logical_scroll_top();
-        let count = self.items().len();
-        self.lines.reset(count);
+        self.items = self.lay_out();
+        self.lines.reset(self.items.len());
         self.lines.scroll_to(top);
     }
 
@@ -318,7 +325,8 @@ impl Pane {
         let items: Vec<(usize, Line)> = self
             .duplicates
             .items()
-            .into_iter()
+            .iter()
+            .copied()
             .enumerate()
             .filter(|(_, line)| *line != Line::Unverified)
             .collect();
