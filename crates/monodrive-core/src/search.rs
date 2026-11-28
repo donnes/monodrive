@@ -989,4 +989,56 @@ mod tests {
             Err("in:src: give a full path or one starting with ~".into())
         );
     }
+
+    /// What someone might type: words, quoted phrases and filters, some
+    /// that don't parse, spaced out or run together.
+    fn typed() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let token = prop_oneof![
+            4 => prop::sample::select(vec![
+                "report", "Report", "a", "é", "日本", "!draft", "'exact", "src/**/*.rs", "a:b",
+                "x,y", "-", "\"two words\"", "\"two  spaces\"", "\"in:~/My Work\"", "\"\"",
+                "\"",
+            ]),
+            3 => prop::sample::select(vec![
+                "kind:image", "kind:pdf", "type:code,video", "ext:rs", "ext:.JPG,png",
+                "size:>1mb", "size:1kb..2kb", "modified:7d", "modified:today", "in:~/Work",
+                "in:\"~/My Photos\"", "contains:todo", "contains:\"a b\"", "contains:size:big",
+            ]),
+        ];
+        let gap = prop_oneof![6 => Just(" "), 1 => Just("  "), 1 => Just("")];
+        prop::collection::vec((gap, token), 0..5).prop_map(|parts| {
+            parts
+                .into_iter()
+                .map(|(gap, token)| format!("{gap}{token}"))
+                .collect()
+        })
+    }
+
+    proptest::proptest! {
+        /// A kept search reopens as one that looks for the same text in the
+        /// same files, wherever it looks.
+        #[test]
+        fn a_kept_search_reopens_as_the_same_search(
+            text in typed(),
+            contents in proptest::prelude::any::<bool>(),
+            folder in proptest::prelude::any::<bool>(),
+        ) {
+            let scope = match folder {
+                true => Scope::Folder("/Users/me/Work".into()),
+                false => Scope::Everywhere,
+            };
+            let looks = match contents {
+                true => Looks::Contents,
+                false => Looks::Names,
+            };
+            let search = Search { text, looks, scope: scope.clone() };
+            let Ok(stored) = search.stored() else {
+                return Ok(());
+            };
+            let back = Search::from_stored(&stored, scope.clone());
+            proptest::prop_assert_eq!(back.parts(), search.parts(), "{}", stored);
+            proptest::prop_assert_eq!(back.scope, scope);
+        }
+    }
 }

@@ -701,3 +701,128 @@ fn a_failure_partway_round_a_cycle_puts_its_items_back() {
         "Nothing to undo."
     );
 }
+
+/// Two names spelled from the same letters, each letter in one of the
+/// spellings APFS may take as the same, or now and then a different letter.
+fn spelled_alike() -> impl proptest::strategy::Strategy<Value = (String, String)> {
+    use proptest::prelude::*;
+    let letters: [&[&str]; 7] = [
+        &["a", "A"],
+        &["σ", "ς", "Σ"],
+        &["ß", "ss", "SS", "ẞ"],
+        &["ﬁ", "fi", "FI"],
+        &["é", "e\u{301}", "É", "E\u{301}"],
+        &["k", "K", "\u{212A}"],
+        &["x", "y", "-"],
+    ];
+    let letter = (
+        0..letters.len(),
+        any::<prop::sample::Index>(),
+        any::<prop::sample::Index>(),
+    )
+        .prop_map(move |(n, one, other)| {
+            let spellings = letters[n];
+            (*one.get(spellings), *other.get(spellings))
+        });
+    prop::collection::vec(letter, 1..4).prop_map(|letters| {
+        letters.into_iter().fold(
+            (String::new(), String::new()),
+            |(mut one, mut other), (a, b)| {
+                one.push_str(a);
+                other.push_str(b);
+                (one, other)
+            },
+        )
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// Whenever APFS takes two names as one, renaming two items to them is
+    /// a collision.
+    #[test]
+    fn new_names_collide_wherever_apfs_says_they_do((one, other) in spelled_alike()) {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe");
+        std::fs::create_dir(&probe).unwrap();
+        File::create_new(probe.join(&one)).unwrap();
+        let same = File::create_new(probe.join(&other)).is_err();
+        let items = touch(dir.path(), &["1", "2"]);
+        let rule = rename::Rule::Names {
+            names: vec![one.clone(), other.clone()],
+        };
+        let plan = rename::Plan::new(&items, &rule);
+        proptest::prop_assert_eq!(&plan.rows[0].status, &rename::Status::Ok);
+        if same {
+            proptest::prop_assert!(
+                matches!(plan.rows[1].status, rename::Status::Collision(_)),
+                "{:?} and {:?}: {:?}",
+                one,
+                other,
+                plan.rows[1].status
+            );
+        }
+    }
+}
+
+/// Up to five items and where each goes: the name of the item at that
+/// place in a shuffle, in capitals or not.
+fn reshuffled() -> impl proptest::strategy::Strategy<Value = (Vec<usize>, Vec<bool>)> {
+    use proptest::prelude::*;
+    (2..=5usize).prop_flat_map(|n| {
+        (
+            Just((0..n).collect::<Vec<_>>()).prop_shuffle(),
+            prop::collection::vec(any::<bool>(), n),
+        )
+    })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+    /// However a batch shuffles its items' names, swaps, cycles and changes
+    /// of case included, each item ends at its new name with its own
+    /// contents, and one Undo puts every name back.
+    #[test]
+    fn a_batch_rename_takes_any_shuffle_and_undoes_it((to, capital) in reshuffled()) {
+        let (_dir, files, mut engine) = engine();
+        let old: Vec<String> = ["a", "b", "c", "d", "e"][..to.len()]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let new: Vec<String> = to
+            .iter()
+            .zip(&capital)
+            .map(|(&j, &capital)| match capital {
+                true => old[j].to_uppercase(),
+                false => old[j].clone(),
+            })
+            .collect();
+        let refs: Vec<&str> = old.iter().map(String::as_str).collect();
+        let items = touch(&files, &refs);
+        let request = Request::RenameMany {
+            paths: items.clone(),
+            rule: rename::Rule::Names { names: new.clone() },
+            preview: None,
+            skip_problems: false,
+        };
+        let outcome = run(&mut engine, request);
+        if new == old {
+            proptest::prop_assert!(outcome.is_err());
+            return Ok(());
+        }
+        moved(outcome);
+        let mut sorted = new.clone();
+        sorted.sort();
+        proptest::prop_assert_eq!(names(&files), sorted);
+        for (old, new) in old.iter().zip(&new) {
+            proptest::prop_assert_eq!(&read(&files.join(new)), old);
+        }
+        moved(run(&mut engine, Request::Undo));
+        proptest::prop_assert_eq!(names(&files), old.clone());
+        for name in &old {
+            proptest::prop_assert_eq!(&read(&files.join(name)), name);
+        }
+    }
+}

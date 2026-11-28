@@ -986,6 +986,72 @@ fn a_torn_last_line_is_cut_before_the_journal_grows() {
     assert!(error.contains("line 1"), "{error}");
 }
 
+/// What undo reaches, as an engine holds it.
+fn history(engine: &Engine) -> Vec<(u64, &'static str, Vec<Step>)> {
+    engine
+        .history
+        .iter()
+        .map(|undoable| (undoable.op, undoable.title, undoable.steps.clone()))
+        .collect()
+}
+
+/// Wherever a crash cuts the journal, it opens with the history up to
+/// there; and an append cut short before the same record is written whole
+/// leaves the history as it was.
+#[test]
+fn a_journal_opens_however_an_append_was_torn() {
+    let (dir, files, mut engine) = engine();
+    for name in ["a", "b", "c"] {
+        let path = files.join(name);
+        std::fs::write(&path, name).unwrap();
+        moved(run(&mut engine, rename(&path, &format!("{name}2"))));
+    }
+    let full = history(&engine);
+    drop(engine);
+    let journal = std::fs::read(paths(dir.path()).state.join(JOURNAL)).unwrap();
+    let opened = |n: usize, bytes: &[u8]| {
+        let trial = dir.path().join(format!("trial {n}"));
+        let paths = paths(&trial);
+        std::fs::write(paths.state.join(JOURNAL), bytes).unwrap();
+        Engine::open(paths).map(|engine| history(&engine))
+    };
+
+    let lines: Vec<&[u8]> = journal.split_inclusive(|&b| b == b'\n').collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some(start)
+        })
+        .collect();
+    // A line's edges and a stride through the rest: opening a journal
+    // with a torn last line syncs the disk.
+    let edges = |len: usize, stride: usize| {
+        (0..len).filter(move |&k| k <= 1 || k + 1 == len || k % stride == 0)
+    };
+    let cuts = starts
+        .iter()
+        .zip(&lines)
+        .flat_map(|(&start, line)| edges(line.len(), 149).map(move |k| start + k))
+        .chain([journal.len()]);
+    for cut in cuts {
+        let got = opened(cut, &journal[..cut]).unwrap_or_else(|e| panic!("cut at {cut}: {e}"));
+        assert_eq!(got[..], full[..got.len()], "cut at {cut}");
+    }
+    for (&start, line) in starts.iter().zip(&lines) {
+        for torn in edges(line.len(), 7).filter(|&k| k > 0) {
+            let mut bytes = journal[..start].to_vec();
+            bytes.extend_from_slice(&line[..torn]);
+            bytes.extend_from_slice(&journal[start..]);
+            let at = start + torn;
+            let got =
+                opened(journal.len() + at, &bytes).unwrap_or_else(|e| panic!("torn at {at}: {e}"));
+            assert_eq!(got, full, "torn at {at}");
+        }
+    }
+}
+
 /// `src/` holding `a.txt`, `b/inner.md` and `c.txt`, and `dest/` holding
 /// its own `a.txt` and `c.txt`.
 pub(super) fn transfer_fixture(files: &Path) -> (PathBuf, PathBuf) {

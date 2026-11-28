@@ -911,4 +911,119 @@ mod tests {
         assert_eq!(tally(&root).unwrap(), tally_before);
         assert_eq!(now.entries, 3_013);
     }
+
+    /// One change made inside a stamped folder.
+    #[derive(Clone, Debug)]
+    enum Change {
+        Nothing,
+        /// The same length of other bytes, modified this long after.
+        Rewrite(proptest::sample::Index, (u64, u32)),
+        Add(proptest::sample::Index, bool),
+        /// Renamed out of the folder.
+        Remove(proptest::sample::Index),
+        /// Renamed into this folder, or within its own.
+        Rename(proptest::sample::Index, proptest::sample::Index),
+    }
+
+    fn change() -> impl proptest::strategy::Strategy<Value = Change> {
+        use proptest::prelude::*;
+        let later = prop_oneof![
+            (Just(0u64), 1..1_000_000_000u32),
+            (1..1_000_000u64, 0..1_000_000_000u32),
+        ];
+        prop_oneof![
+            1 => Just(Change::Nothing),
+            2 => (any::<prop::sample::Index>(), later).prop_map(|(i, t)| Change::Rewrite(i, t)),
+            1 => (any::<prop::sample::Index>(), any::<bool>()).prop_map(|(i, d)| Change::Add(i, d)),
+            1 => any::<prop::sample::Index>().prop_map(Change::Remove),
+            2 => (any::<prop::sample::Index>(), any::<prop::sample::Index>())
+                .prop_map(|(i, to)| Change::Rename(i, to)),
+        ]
+    }
+
+    fn set_modified(path: &Path, (seconds, nanoseconds): (u64, u32)) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::new(seconds, nanoseconds);
+        File::open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// A folder's stamp changes with any one change inside it and only
+        /// then, and a stamp carried through a move of the folder itself
+        /// is the one it would be stamped with afresh.
+        #[test]
+        fn a_folder_stamp_sees_any_change_inside_and_survives_a_move(
+            tree in proptest::collection::vec(
+                (
+                    proptest::prelude::any::<proptest::sample::Index>(),
+                    proptest::prelude::any::<bool>(),
+                    0..64usize,
+                ),
+                0..8,
+            ),
+            change in change(),
+            moved_later in (1..1_000u64, 0..1_000_000_000u32),
+        ) {
+            const MADE: (u64, u32) = (1_600_000_000, 0);
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("first"), "x").unwrap();
+            let mut folders = vec![root.clone()];
+            let mut files = vec![root.join("first")];
+            for (n, (parent, folder, size)) in tree.into_iter().enumerate() {
+                let path = parent.get(&folders).join(n.to_string());
+                if folder {
+                    std::fs::create_dir(&path).unwrap();
+                    folders.push(path);
+                } else {
+                    std::fs::write(&path, vec![b'x'; size]).unwrap();
+                    files.push(path);
+                }
+            }
+            for path in folders.iter().chain(&files) {
+                set_modified(path, MADE);
+            }
+            let (_, before) = stamp(&root).unwrap();
+            let entries: Vec<&PathBuf> = folders[1..].iter().chain(&files).collect();
+            match &change {
+                Change::Nothing => {}
+                Change::Rewrite(file, (seconds, nanoseconds)) => {
+                    let file = file.get(&files);
+                    let size = std::fs::read(file).unwrap().len();
+                    std::fs::write(file, vec![b'y'; size]).unwrap();
+                    set_modified(file, (MADE.0 + seconds, *nanoseconds));
+                }
+                Change::Add(folder, true) => {
+                    std::fs::create_dir(folder.get(&folders).join("new")).unwrap();
+                }
+                Change::Add(folder, false) => {
+                    std::fs::write(folder.get(&folders).join("new"), "").unwrap();
+                }
+                Change::Remove(entry) => {
+                    std::fs::rename(entry.get(&entries), dir.path().join("gone")).unwrap();
+                }
+                Change::Rename(entry, to) => {
+                    let entry = entry.get(&entries);
+                    let into: Vec<&PathBuf> =
+                        folders.iter().filter(|folder| !folder.starts_with(entry)).collect();
+                    std::fs::rename(entry, to.get(&into).join("renamed")).unwrap();
+                }
+            }
+            let (_, after) = stamp(&root).unwrap();
+            if matches!(change, Change::Nothing) {
+                proptest::prop_assert_eq!(after, before);
+            } else {
+                proptest::prop_assert_ne!(after, before);
+            }
+
+            let was = std::fs::symlink_metadata(&root).unwrap();
+            let moved = dir.path().join("moved");
+            std::fs::rename(&root, &moved).unwrap();
+            set_modified(&moved, (MADE.0 + moved_later.0, moved_later.1));
+            let now = std::fs::symlink_metadata(&moved).unwrap();
+            proptest::prop_assert_eq!(after.moved(&was, &now), stamp(&moved).unwrap().1);
+        }
+    }
 }

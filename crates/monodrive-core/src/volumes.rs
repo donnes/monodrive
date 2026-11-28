@@ -468,6 +468,27 @@ mod tests {
         assert_eq!(without_password("smb://nas/a@b"), "smb://nas/a@b");
     }
 
+    proptest::proptest! {
+        /// A remount address loses any password, escaped as a URL escapes
+        /// one, and one without a password stays as it was.
+        #[test]
+        fn a_remount_address_never_keeps_a_password(
+            scheme in proptest::sample::select(vec!["smb", "afp", "nfs"]),
+            user in "[a-z]{0,5}",
+            password in "([a-zA-Z0-9:]|%40|%2F|%25|%3A){0,3}[XZ0-9]([a-zA-Z0-9:]|%40|%2F|%25|%3A){0,3}",
+            host in "[a-z0-9]{1,6}(\\.local)?(:445)?",
+            path in "(/[a-z:@ ]{0,6}){0,2}/?",
+        ) {
+            let bare = format!("{scheme}://{host}{path}");
+            let named = format!("{scheme}://{user}@{host}{path}");
+            proptest::prop_assume!(!named.contains(&password));
+            proptest::prop_assert_eq!(without_password(&bare), bare.clone());
+            proptest::prop_assert_eq!(without_password(&named), named.clone());
+            let kept = without_password(&format!("{scheme}://{user}:{password}@{host}{path}"));
+            proptest::prop_assert!(!kept.contains(&password), "{}", kept);
+        }
+    }
+
     #[test]
     fn the_startup_disk_is_listed_first_with_its_capacity() {
         let volumes = list();

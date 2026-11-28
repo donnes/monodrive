@@ -741,6 +741,54 @@ mod tests {
         }
     }
 
+    /// A name of plain and accented letters, accents composed or not, and
+    /// digits.
+    fn accented() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let piece = prop::sample::select(vec![
+            "a", "e", "E", "o", "n", "z", "1", "10", "é", "É", "ö", "ñ", "Å", "\u{301}", "\u{308}",
+            "\u{303}",
+        ]);
+        prop::collection::vec(piece, 1..6).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest::proptest! {
+        /// A name sorts the same composed or decomposed, so its two forms
+        /// sort side by side among any other names.
+        #[test]
+        fn a_name_sorts_the_same_however_it_is_normalized(
+            name in accented(),
+            others in proptest::collection::vec(accented(), 0..6),
+        ) {
+            let composed: String = name.nfc().collect();
+            let decomposed: String = name.nfd().collect();
+            let key = |name: &str| {
+                let mut key = Vec::new();
+                push_natural_key(name, &mut key);
+                key
+            };
+            proptest::prop_assert_eq!(key(&composed), key(&decomposed));
+            // Told apart by their times, which a sort by name passes over.
+            let mut entries: Vec<Entry> = std::iter::once(entry(&composed, Kind::File, 0, 1))
+                .chain(
+                    others
+                        .iter()
+                        .filter(|other| key(other) != key(&name))
+                        .map(|other| entry(other, Kind::File, 0, 0)),
+                )
+                .chain([entry(&decomposed, Kind::File, 0, 2)])
+                .collect();
+            let by_name = Sort {
+                folders_first: false,
+                ..Sort::default()
+            };
+            sort(&mut entries, by_name);
+            let at = |tag| entries.iter().position(|e| e.modified == tag).unwrap();
+            let apart = at(1).abs_diff(at(2));
+            proptest::prop_assert_eq!(apart, 1, "{:?}", names(&entries));
+        }
+    }
+
     #[test]
     fn folders_lead_in_either_direction_unless_mixed() {
         let mut entries = [

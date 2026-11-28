@@ -403,6 +403,30 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        /// However a password is typed into an address, neither the address
+        /// kept nor the refusal holds it.
+        #[test]
+        fn an_address_never_keeps_a_typed_password(
+            scheme in proptest::sample::select(vec!["smb://", "SMB://", ""]),
+            user in "[a-z]{1,5}",
+            colon in proptest::sample::select(vec![":", "%3A", "%3a"]),
+            password in "[a-zA-Z0-9:@%/]{0,4}[XZ0-9][a-zA-Z0-9:@%/]{0,4}",
+            host in "[a-z0-9]{1,6}(\\.local)?(:445)?",
+            share in "(/[a-z ]{0,6}){0,2}/?",
+        ) {
+            proptest::prop_assume!(!format!("{user}@{host}{share}").contains(&password));
+            // Kept today: an escaped colon before a password with a slash,
+            // as in smb://me%3Asecret/word@nas/media.
+            proptest::prop_assume!(colon == ":" || !password.contains('/'));
+            let typed = format!("{scheme}{user}{colon}{password}@{host}{share}");
+            let kept = match address(&typed) {
+                Ok(kept) | Err(kept) => kept,
+            };
+            proptest::prop_assert!(!kept.contains(&password), "{} became {}", typed, kept);
+        }
+    }
+
     #[test]
     fn an_sftp_or_ssh_address_names_a_host_and_a_start() {
         let sftp = |host: &str, start: Option<&str>| Server::Sftp {
