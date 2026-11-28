@@ -7,7 +7,7 @@
 //! runs, so a run downloads nothing after the first. The project and the
 //! repository live in the fixture.
 
-use crate::format::{Cache, Measured};
+use crate::format::Measured;
 use crate::measure;
 use crate::suites::{delete_fixture, walk_count};
 use std::path::{Path, PathBuf};
@@ -100,17 +100,14 @@ fn measured(
     sample: measure::Sample,
     check: String,
 ) -> Measured {
-    Measured {
-        bench: bench.into(),
-        title: title.into(),
-        group: "Developer work".into(),
-        variant: String::new(),
-        items: Some(items as u64),
-        cache: Cache::Warm,
+    Measured::warm(
+        bench,
+        title,
+        "Developer work",
+        Some(items as u64),
         sample,
         check,
-        peak_bytes: None,
-    }
+    )
 }
 
 fn child(command: &mut Command) -> Result<measure::Sample, String> {

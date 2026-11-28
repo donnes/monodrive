@@ -99,6 +99,10 @@ pub enum Transfer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub id: u64,
+    /// What it does. Owners before this field sent none, and their jobs
+    /// read as copies.
+    #[serde(default)]
+    pub kind: Kind,
     /// "Copy", "Move", "Compress", "Extract", "Download", "Upload", "Move
     /// to Trash" or "Empty Trash".
     pub title: String,
@@ -126,9 +130,9 @@ pub struct Job {
 
 impl Job {
     pub fn transfer(&self) -> Option<Transfer> {
-        match self.title.as_str() {
-            "Download" => Some(Transfer::Download),
-            "Upload" => Some(Transfer::Upload),
+        match self.kind {
+            Kind::Download => Some(Transfer::Download),
+            Kind::Upload => Some(Transfer::Upload),
             _ => None,
         }
     }
@@ -160,9 +164,10 @@ pub enum Done {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Kind {
+pub enum Kind {
+    #[default]
     Copy,
     Move,
     Compress,
@@ -774,6 +779,7 @@ impl Entry {
         };
         Job {
             id: self.id,
+            kind: self.spec.kind,
             title: self.title().into(),
             origin: self.origin.clone(),
             into: self.spec.into.clone(),

@@ -132,6 +132,12 @@ pub struct Level {
 
 /// The folder extracting all of an archive makes when it holds several
 /// items: its name without the extension, as Archive Utility names it.
+/// Whether `path` is named as a ZIP archive, which is how Finder decides.
+pub fn named_zip(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
 pub fn folder_name(archive: &Path) -> std::ffi::OsString {
     archive
         .file_stem()

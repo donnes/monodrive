@@ -118,6 +118,15 @@ pub fn completions(input: &str, show_hidden: bool, limit: usize) -> Vec<PathBuf>
 }
 
 /// `path` with the home folder as `~`, the way people type it.
+/// What `path` is called: its last part, or all of it when it has none, as
+/// `/` does.
+pub fn name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 pub fn abbreviate(path: &Path) -> String {
     let shown = path.display().to_string();
     match std::env::var("HOME") {

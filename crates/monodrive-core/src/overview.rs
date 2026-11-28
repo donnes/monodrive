@@ -597,14 +597,6 @@ pub fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// The name of the last part of `path`.
-fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
 /// `url` as the same text for every way of writing one remote:
 /// `git@github.com:a/b.git` and `https://github.com/a/b` are both
 /// `github.com/a/b`.
@@ -651,7 +643,7 @@ fn build_output(dir: &Path) -> Option<Evidence> {
         std::fs::read(dir.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.starts_with(CACHE_TAG));
     (dir.file_name()? == "target" && tagged && project.join("Cargo.toml").is_file()).then(|| {
         Evidence::BuildOutput {
-            project: name_of(project),
+            project: crate::paths::name(project),
         }
     })
 }
@@ -831,7 +823,7 @@ pub fn read(
             by_remote.insert(remote, stuff.len());
         }
         stuff.push(Group {
-            name: name_of(path),
+            name: crate::paths::name(path),
             kind: Kind::Projects,
             spots: vec![spot],
         });
@@ -865,7 +857,7 @@ pub fn read(
     };
     let (hidden, visible): (Vec<PathBuf>, Vec<PathBuf>) = untaken(&env.home)
         .into_iter()
-        .partition(|path| name_of(path).starts_with('.'));
+        .partition(|path| crate::paths::name(path).starts_with('.'));
     let rest = [
         ("Applications", Kind::Apps, applications),
         ("App data", Kind::Apps, untaken(&library)),
@@ -878,7 +870,7 @@ pub fn read(
     .chain(
         visible
             .into_iter()
-            .map(|path| (name_of(&path), Kind::Documents, vec![path])),
+            .map(|path| (crate::paths::name(&path), Kind::Documents, vec![path])),
     );
     for (name, kind, paths) in rest {
         let mut spots: Vec<Spot> = paths
@@ -1265,7 +1257,7 @@ fn scan_of(volume: &Volume, report: &Report, now: u64) -> Scan {
     let row = |at: &usize| {
         let folder = &report.folders[*at];
         ScanRow {
-            name: name_of(&folder.path),
+            name: crate::paths::name(&folder.path),
             path: folder.path.clone(),
             size: Measured::of(folder.usage, !folder.unreadable, now),
             remote: remote_of(&folder.path),
@@ -1334,7 +1326,10 @@ pub fn check_worktrees(
             .worktrees
             .iter()
             .find(|worktree| worktree.main)
-            .map_or_else(|| name_of(&repo.common_dir), |main| name_of(&main.path));
+            .map_or_else(
+                || crate::paths::name(&repo.common_dir),
+                |main| crate::paths::name(&main.path),
+            );
         let linked = repo.worktrees.iter().filter(|w| !w.main && !w.bare);
         for worktree in linked {
             candidates.push((worktree.path.clone(), repo.common_dir.clone(), name.clone()));

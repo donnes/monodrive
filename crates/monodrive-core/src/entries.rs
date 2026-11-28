@@ -475,11 +475,7 @@ fn i64_at(bytes: &[u8], at: usize) -> Option<i64> {
 /// The entry at `path`, as a listing of its folder would show it.
 pub fn entry_at(path: &Path) -> std::io::Result<Entry> {
     let meta = std::fs::symlink_metadata(path)?;
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    Ok(entry(path.into(), name, &meta))
+    Ok(entry(path.into(), crate::paths::name(path), &meta))
 }
 
 fn entry(path: PathBuf, name: String, meta: &std::fs::Metadata) -> Entry {

@@ -3,11 +3,7 @@ use crate::{ops, places};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 /// A temp folder and its real path, so `pwd -P` matches it.
-fn real_tempdir() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().canonicalize().unwrap();
-    (dir, real)
-}
+use crate::worktrees::tests::real_tempdir;
 
 /// A shell script fixture. Each is written for the test that runs it.
 pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {

@@ -8,7 +8,7 @@
 //! first one unless the index holds the generated entry count. Any failure
 //! kills the server by the PID captured when it started.
 
-use crate::format::{Cache, Measured};
+use crate::format::Measured;
 use crate::measure::{self, Sample};
 use crate::suites::{delete_fixture, search};
 use serde::{Deserialize, Serialize};
@@ -293,17 +293,7 @@ struct Job<'a> {
 }
 
 fn measured(bench: &str, title: &str, sample: Sample, check: String) -> Measured {
-    Measured {
-        bench: bench.into(),
-        title: title.into(),
-        group: "MCP over stdio".into(),
-        variant: String::new(),
-        items: None,
-        cache: Cache::Warm,
-        sample,
-        check,
-        peak_bytes: None,
-    }
+    Measured::warm(bench, title, "MCP over stdio", None, sample, check)
 }
 
 fn lines(text: &str) -> usize {

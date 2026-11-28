@@ -1335,6 +1335,7 @@ fn the_jobs_card_shows_while_the_pointer_rests_on_the_ring_or_the_card(cx: &mut 
     let (browser, cx) = browse(&project, cx);
     let running = ops::Job {
         id: 1,
+        kind: ops::JobKind::Copy,
         title: "Copy".into(),
         origin: Origin::Window,
         into: project.join("docs"),

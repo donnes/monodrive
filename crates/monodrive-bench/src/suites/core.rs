@@ -5,7 +5,7 @@
 //! journal. Trashing happens only on a disk image the runner attaches,
 //! because trashing on the startup disk would fill the user's Trash.
 
-use crate::format::{Cache, Measured};
+use crate::format::Measured;
 use crate::measure::{self, Sample};
 use crate::rng::Rng;
 use crate::suites::{delete_fixture, walk_count};
@@ -175,17 +175,7 @@ fn measured(
     sample: Sample,
     check: String,
 ) -> Measured {
-    Measured {
-        bench: bench.into(),
-        title: title.into(),
-        group: group.into(),
-        variant: String::new(),
-        items: Some(items as u64),
-        cache: Cache::Warm,
-        sample,
-        check,
-        peak_bytes: None,
-    }
+    Measured::warm(bench, title, group, Some(items as u64), sample, check)
 }
 
 fn listing(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {

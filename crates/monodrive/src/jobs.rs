@@ -21,7 +21,7 @@ use gpui::{
 };
 use monodrive_core::Origin;
 use monodrive_core::cloud;
-use monodrive_core::ops::{self, Conflict, Done, Job, Request, State, Transfer};
+use monodrive_core::ops::{self, Conflict, Done, Job, JobKind, Request, State, Transfer};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -178,8 +178,8 @@ impl Jobs {
                     // Cancelling an Empty Trash says how much it had erased.
                     State::Cancelled
                         if matches!(
-                            job.title.as_str(),
-                            "Extract" | "Compress" | MOVE_TO_TRASH | EMPTY_TRASH
+                            job.kind,
+                            JobKind::Extract | JobKind::Compress | JobKind::Trash | JobKind::Erase
                         ) =>
                     {
                         cx.emit(JobsEvent::Finished(job.clone()))
@@ -426,9 +426,9 @@ impl Jobs {
                 format_bytes(job.total_bytes)
             ));
         }
-        if job.state.active() && matches!(job.title.as_str(), MOVE_TO_TRASH | EMPTY_TRASH) {
-            let gone = match job.title.as_str() {
-                EMPTY_TRASH => erased(job),
+        if job.state.active() && matches!(job.kind, JobKind::Trash | JobKind::Erase) {
+            let gone = match job.kind {
+                JobKind::Erase => erased(job),
                 _ => ended(job),
             };
             let gone = grouped(gone as u64);
@@ -781,7 +781,7 @@ impl Render for Jobs {
 /// "Copying 3 items to Inbox", or "Copied" once it's done: what it does,
 /// to what, and where.
 pub fn title(job: &Job) -> String {
-    if job.title == EMPTY_TRASH {
+    if job.kind == JobKind::Erase {
         return match job.state {
             State::Completed => "Emptied the Trash",
             State::Cancelled => "Stopped emptying the Trash",
@@ -795,7 +795,7 @@ pub fn title(job: &Job) -> String {
         State::Cancelled => stopped,
         _ => doing,
     };
-    if job.title == "Compress" {
+    if job.kind == JobKind::Compress {
         // Its one task is the item, or the folder of several.
         return match job.tasks.first() {
             Some(ops::Task {
@@ -839,24 +839,20 @@ pub fn title(job: &Job) -> String {
 
 /// What a job does to an item, has done to it, and stopped doing.
 fn verbs(job: &Job) -> (&'static str, &'static str, &'static str) {
-    match job.title.as_str() {
-        "Move" => ("Moving", "Moved", "Stopped moving"),
-        "Compress" => ("Compressing", "Compressed", "Stopped compressing"),
-        "Extract" => ("Extracting", "Extracted", "Stopped extracting"),
-        MOVE_TO_TRASH => ("Moving", "Moved", "Stopped moving"),
-        EMPTY_TRASH => ("Erasing", "Erased", "Stopped erasing"),
-        _ => ("Copying", "Copied", "Stopped copying"),
+    match job.kind {
+        JobKind::Move | JobKind::Trash => ("Moving", "Moved", "Stopped moving"),
+        JobKind::Compress => ("Compressing", "Compressed", "Stopped compressing"),
+        JobKind::Extract => ("Extracting", "Extracted", "Stopped extracting"),
+        JobKind::Erase => ("Erasing", "Erased", "Stopped erasing"),
+        JobKind::Copy | JobKind::Download | JobKind::Upload => {
+            ("Copying", "Copied", "Stopped copying")
+        }
     }
 }
 
-/// The owner's title for an Empty Trash.
-const EMPTY_TRASH: &str = "Empty Trash";
-/// The owner's title for a Move to Trash of many items.
-const MOVE_TO_TRASH: &str = "Move to Trash";
-
 /// Whether the job moves items to the Trash.
 pub fn trashes(job: &Job) -> bool {
-    job.title == MOVE_TO_TRASH
+    job.kind == JobKind::Trash
 }
 
 /// How many of an Empty Trash's items are erased so far.
@@ -900,7 +896,7 @@ fn emptied(job: &Job) -> String {
 /// What a job's toast says once it ends: its title, and for a stopped one
 /// what it left in the Trash.
 pub fn report(job: &Job) -> String {
-    if job.title == EMPTY_TRASH {
+    if job.kind == JobKind::Erase {
         return emptied(job);
     }
     if trashes(job) && job.state == State::Cancelled {
@@ -945,11 +941,7 @@ fn plain_name(task: &ops::Task) -> String {
 }
 
 pub fn quoted(path: &Path) -> String {
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into(),
-    );
-    format!("\"{name}\"")
+    format!("\"{}\"", monodrive_core::paths::name(path))
 }
 
 fn folder_name(folder: &Path) -> String {
@@ -995,6 +987,7 @@ mod tests {
     fn run(id: u64, run: u64, state: State, started: u64) -> Job {
         Job {
             id,
+            kind: JobKind::Copy,
             title: "Copy".into(),
             origin: Origin::Agent { client: None },
             into: "/Users/me/Inbox".into(),
@@ -1020,7 +1013,8 @@ mod tests {
             name: None,
         });
         Job {
-            title: EMPTY_TRASH.into(),
+            kind: JobKind::Erase,
+            title: "Empty Trash".into(),
             tasks: tasks.collect(),
             ..job(7, state, 150)
         }

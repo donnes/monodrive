@@ -171,10 +171,7 @@ fn locate(path: &str) -> Where {
         let Ok(meta) = archive.symlink_metadata() else {
             continue;
         };
-        let zip = archive
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-        if meta.is_file() && zip {
+        if meta.is_file() && crate::archives::named_zip(archive) {
             let inside = full
                 .strip_prefix(archive)
                 .map(|rest| rest.to_string_lossy().into_owned())
@@ -660,3 +657,13 @@ pub const TOOLS: [Tool; 56] = [
         to the one in Settings. Installs nothing.",
     ),
 ];
+
+/// A size in a disk's terms, as the space tools report it.
+pub(super) fn bytes(n: u64) -> String {
+    let n = n as f64;
+    match n {
+        ..1e9 => format!("{:.0} MB", n / 1e6),
+        ..1e12 => format!("{:.1} GB", n / 1e9),
+        _ => format!("{:.2} TB", n / 1e12),
+    }
+}

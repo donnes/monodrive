@@ -709,6 +709,7 @@ fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktrees::tests::real_tempdir;
 
     fn store(dir: &Path) -> Store {
         Store {
@@ -736,12 +737,6 @@ mod tests {
 
     /// A temp folder and its real path: pins record where a folder really
     /// is, and macOS's temp folder is behind a link.
-    fn real_tempdir() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
-        (dir, real)
-    }
-
     fn paths(store: &Store, volumes: &[Volume]) -> Vec<PathBuf> {
         let places = store.places(volumes).unwrap();
         places

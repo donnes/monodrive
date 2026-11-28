@@ -283,9 +283,7 @@ impl Call for ListDir {
 }
 
 fn is_zip(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        && path.is_file()
+    archives::named_zip(path) && path.is_file()
 }
 
 fn availability(availability: cloud::Availability) -> Option<String> {

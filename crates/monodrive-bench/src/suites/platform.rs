@@ -5,7 +5,7 @@
 //! The fixtures are the suite's own files, so it deletes them with `unlink`,
 //! which is also one of the operations it measures.
 
-use crate::format::{Cache, Measured};
+use crate::format::Measured;
 use crate::measure;
 use std::ffi::CString;
 use std::io;
@@ -251,17 +251,7 @@ fn measured(
     sample: measure::Sample,
     check: String,
 ) -> Measured {
-    Measured {
-        bench,
-        title,
-        group: group.to_string(),
-        variant: String::new(),
-        items: Some(items as u64),
-        cache: Cache::Warm,
-        sample,
-        check,
-        peak_bytes: None,
-    }
+    Measured::warm(bench, title, group, Some(items as u64), sample, check)
 }
 
 fn file_ops(scratch: &Path, out: &mut Vec<Measured>) -> io::Result<()> {

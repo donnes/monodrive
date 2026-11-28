@@ -13,7 +13,7 @@ use crate::system::Places;
 use crate::theme::{self, ButtonLook, content, icon};
 use gpui::{App, Context, FontWeight, Window, div, prelude::*, px};
 use monodrive_core::Origin;
-use monodrive_core::archives::{Archive, Refusal};
+use monodrive_core::archives::{self, Archive, Refusal};
 use monodrive_core::entries::{Entry, Kind};
 use monodrive_core::ops::{Conflict, Request};
 use std::collections::HashMap;
@@ -37,16 +37,10 @@ pub(in crate::browser) struct Archived {
     pub(in crate::browser) claimed: u64,
 }
 
-/// Whether `path` is named as a ZIP archive, which is how Finder decides.
-pub(in crate::browser) fn is_zip(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-}
-
 /// Whether opening `entry` goes into it here: a ZIP, or a link to one,
 /// which another app would extract outside the owner.
 pub(in crate::browser) fn opens_here(entry: &Entry) -> bool {
-    matches!(entry.kind, Kind::File | Kind::Link) && is_zip(&entry.path)
+    matches!(entry.kind, Kind::File | Kind::Link) && archives::named_zip(&entry.path)
 }
 
 /// The archive at `path`, read again only if the file changed since
@@ -152,7 +146,7 @@ impl Pane {
         }
         let archives = self.takes_files(cx)
             && !self.selection.is_empty()
-            && self.selection.paths().all(is_zip);
+            && self.selection.paths().all(archives::named_zip);
         archives.then(|| Extraction {
             label: format!("Extract to {}", level_name(&self.extract_to(self.folder()))),
             refused: None,

@@ -4,7 +4,7 @@
 //! process grew by. Every round is its own process, so the footprint's
 //! high-water mark starts from the round.
 
-use crate::format::{Cache, Measured};
+use crate::format::Measured;
 use crate::measure::{self, Sample};
 use crate::rng::Rng;
 use monodrive_core::storage::{self, Match, Progress};
@@ -97,15 +97,15 @@ fn measured(
     peak_bytes: Option<u64>,
 ) -> Measured {
     Measured {
-        bench: bench.into(),
-        title: title.into(),
-        group: "Storage inspection".into(),
-        variant: String::new(),
-        items: Some(items),
-        cache: Cache::Warm,
-        sample,
-        check,
         peak_bytes,
+        ..Measured::warm(
+            bench,
+            title,
+            "Storage inspection",
+            Some(items),
+            sample,
+            check,
+        )
     }
 }
 

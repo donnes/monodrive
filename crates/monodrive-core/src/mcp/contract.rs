@@ -582,15 +582,15 @@ fn by(origin: &Origin) -> String {
 
 impl JobView {
     pub fn of_job(job: &Job, method: impl Fn(&Path) -> Option<Method>) -> Self {
-        let kind = match job.title.as_str() {
-            "Move" => JobKind::Move,
-            "Compress" => JobKind::Compress,
-            "Extract" => JobKind::Extract,
-            "Download" => JobKind::Download,
-            "Upload" => JobKind::Upload,
-            "Empty Trash" => JobKind::EmptyTrash,
-            "Move to Trash" => JobKind::Trash,
-            _ => JobKind::Copy,
+        let kind = match job.kind {
+            ops::JobKind::Copy => JobKind::Copy,
+            ops::JobKind::Move => JobKind::Move,
+            ops::JobKind::Compress => JobKind::Compress,
+            ops::JobKind::Extract => JobKind::Extract,
+            ops::JobKind::Download => JobKind::Download,
+            ops::JobKind::Upload => JobKind::Upload,
+            ops::JobKind::Erase => JobKind::EmptyTrash,
+            ops::JobKind::Trash => JobKind::Trash,
         };
         let state = match job.state {
             ops::State::Queued => JobState::Queued,

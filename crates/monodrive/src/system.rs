@@ -150,10 +150,7 @@ pub(crate) fn label_of(path: &Path) -> String {
     if path == home() {
         return "Home".into();
     }
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
+    monodrive_core::paths::name(path)
 }
 
 pub(crate) fn glyph_of(path: &Path) -> &'static str {
@@ -175,10 +172,7 @@ pub(crate) fn recent_entries(recents: Vec<PathBuf>) -> (Vec<Entry>, HashSet<Path
             entries::entry_at(&path).unwrap_or_else(|_| {
                 missing.insert(path.clone());
                 Entry {
-                    name: path.file_name().map_or_else(
-                        || path.display().to_string(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
+                    name: monodrive_core::paths::name(&path),
                     path,
                     kind: Kind::Other,
                     size: 0,

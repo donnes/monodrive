@@ -90,10 +90,7 @@ pub fn info(path: &Path) -> Result<Info, String> {
         listed => listed,
     };
     Ok(Info {
-        name: path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        ),
+        name: crate::paths::name(path),
         kind,
         kind_name: known.kind_name.unwrap_or_else(|| {
             match kind {

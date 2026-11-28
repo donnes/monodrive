@@ -2,7 +2,7 @@
 //! and cleanup_duplicates. Each stops at its timeout and says when its
 //! answer is partial.
 
-use super::{Call, local, local_one, scan_timeout, short_timeout};
+use super::{Call, bytes, local, local_one, scan_timeout, short_timeout};
 use crate::cloud;
 use crate::mcp::contract::{Planned, Reply, ToolError, shown};
 use crate::mcp::session::{Preview, Session};
@@ -292,15 +292,6 @@ fn location_kind(kind: &LocationKind) -> &'static str {
 }
 
 /// Finder's decimal units, to a size worth reading for a disk.
-fn bytes(n: u64) -> String {
-    let n = n as f64;
-    match n {
-        ..1e9 => format!("{:.0} MB", n / 1e6),
-        ..1e12 => format!("{:.1} GB", n / 1e9),
-        _ => format!("{:.2} TB", n / 1e12),
-    }
-}
-
 /// The Overview in lines: the startup disk, then each section that has anything.
 fn overview_text(about: &overview::Overview, now: u64) -> String {
     let mut out = String::new();

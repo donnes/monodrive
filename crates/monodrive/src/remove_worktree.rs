@@ -10,7 +10,7 @@ use gpui::{
 };
 use monodrive_core::ops::Request;
 use monodrive_core::worktrees::Removal;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 actions!(remove_worktree, [Cancel, Confirm]);
 
@@ -91,9 +91,9 @@ impl RemoveWorktreeView {
         let removal = match &self.ask {
             Ask::Refused { path, why } => {
                 // The title names it, so the reason does by name too.
-                let why = why.replace(&path.display().to_string(), &quoted(path));
+                let why = why.replace(&path.display().to_string(), &crate::jobs::quoted(path));
                 return Said {
-                    title: format!("{} stays", quoted(path)),
+                    title: format!("{} stays", crate::jobs::quoted(path)),
                     lines: vec![Part::Text(why)],
                     button: ("OK", ButtonLook::Primary),
                 };
@@ -101,7 +101,7 @@ impl RemoveWorktreeView {
             Ask::Remove { removal, .. } => removal,
         };
         let worktree = &removal.worktree;
-        let name = quoted(&worktree.path);
+        let name = crate::jobs::quoted(&worktree.path);
         let branch_stays = worktree
             .branch
             .as_ref()
@@ -190,14 +190,6 @@ fn more(shown: &[String], all: usize) -> Vec<String> {
         lines.push(format!("and {} more", all - shown.len()));
     }
     lines
-}
-
-fn quoted(path: &Path) -> String {
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    format!("\"{name}\"")
 }
 
 impl Render for RemoveWorktreeView {

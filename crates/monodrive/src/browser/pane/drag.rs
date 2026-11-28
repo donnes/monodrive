@@ -162,7 +162,7 @@ pub(in crate::browser) fn decide(
         Target::LocalSendPage(_) => return Decision::ChooseDevice(sources.to_vec()),
     };
     if let Some(source) = sources.iter().find(|source| into.starts_with(source)) {
-        let name = shown_name(source);
+        let name = monodrive_core::paths::name(source);
         return Decision::Nothing(format!("\"{name}\" can't go inside itself."));
     }
     let paths: Vec<PathBuf> = sources
@@ -222,16 +222,9 @@ impl Decision {
 
 pub(in crate::browser) fn count_of(paths: &[PathBuf], noun: &str) -> String {
     match paths {
-        [one] => shown_name(one),
+        [one] => monodrive_core::paths::name(one),
         many => format!("{} {noun}", many.len()),
     }
-}
-
-pub(in crate::browser) fn shown_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 /// What a drop of items from a server would do: a copy down into a folder

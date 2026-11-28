@@ -48,6 +48,31 @@ pub struct Measured {
     pub peak_bytes: Option<u64>,
 }
 
+impl Measured {
+    /// One result of the build itself, from the disk cache, with no memory
+    /// reading.
+    pub fn warm(
+        bench: impl Into<String>,
+        title: impl Into<String>,
+        group: impl Into<String>,
+        items: Option<u64>,
+        sample: Sample,
+        check: String,
+    ) -> Self {
+        Self {
+            bench: bench.into(),
+            title: title.into(),
+            group: group.into(),
+            variant: String::new(),
+            items,
+            cache: Cache::Warm,
+            sample,
+            check,
+            peak_bytes: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Round {
     pub version: u32,

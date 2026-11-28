@@ -381,9 +381,9 @@ impl Session {
 /// How a finished copy's data was written. Copies to or from a server
 /// never clone; moves and archives aren't copies.
 fn method(job: &Job, source: &Path) -> Option<Method> {
-    match job.title.as_str() {
-        "Copy" if ops::clones(source, &job.into) => Some(Method::Clone),
-        "Copy" | "Download" | "Upload" => Some(Method::Copy),
+    match job.kind {
+        ops::JobKind::Copy if ops::clones(source, &job.into) => Some(Method::Clone),
+        ops::JobKind::Copy | ops::JobKind::Download | ops::JobKind::Upload => Some(Method::Copy),
         _ => None,
     }
 }

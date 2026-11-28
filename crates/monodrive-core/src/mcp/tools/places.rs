@@ -2,7 +2,7 @@
 //! connect, disconnect, add_server and forget_server. Servers are smb://
 //! shares, which mount, or SSH servers, browsed as `id:/path`.
 
-use super::{Call, local_one};
+use super::{Call, bytes, local_one};
 use crate::cloud;
 use crate::expand_home;
 use crate::mcp::contract::{Code, Reply, ToolError, shown};
@@ -171,15 +171,6 @@ fn ssh(session: &Session, source: Source) -> Saved {
 }
 
 /// Finder's decimal units, to a size worth reading for a disk.
-fn bytes(n: u64) -> String {
-    let n = n as f64;
-    match n {
-        ..1e9 => format!("{:.0} MB", n / 1e6),
-        ..1e12 => format!("{:.1} GB", n / 1e9),
-        _ => format!("{:.2} TB", n / 1e12),
-    }
-}
-
 /// Each section's paths or names, a line each, with what's worth knowing
 /// in brackets.
 fn places_text(

@@ -749,7 +749,7 @@ impl Pane {
         let selected = page.selected == Some(Line::Group(g));
         let accented = selected && keys_here;
         let (ink, muted) = ink(accented);
-        let name = file_name(&group.members[0].path);
+        let name = monodrive_core::paths::name(&group.members[0].path);
         let extra = extra(group);
         let mut detail = format!(
             "{} of {}",
@@ -820,7 +820,7 @@ impl Pane {
         let trashed = page.trash.contains(&path);
         let verified = group.matched == Match::Content;
         let choosable = page.choosable(g, m);
-        let name = file_name(&path);
+        let name = monodrive_core::paths::name(&path);
         let detail = path.parent().map_or_else(String::new, |folder| {
             format!("in {}", within(folder, self.folder()))
         });
@@ -1132,19 +1132,12 @@ fn counted(n: u64, what: &str) -> String {
     }
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
 /// A folder's name as the page's bar says it.
 fn level(folder: &Path) -> String {
     if folder == Path::new("/") {
         return "/".to_string();
     }
-    file_name(folder)
+    monodrive_core::paths::name(folder)
 }
 
 /// Where `folder` is from the one looked through, as the page's bar names

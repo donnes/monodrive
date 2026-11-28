@@ -26,7 +26,7 @@ use monodrive_core::paths;
 use monodrive_core::storage::{self, Stop};
 use monodrive_core::worktrees::Git;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// How many of a group's folders it lists when opened, largest first.
@@ -195,7 +195,7 @@ impl Pane {
         let Some(env) = self.overview_env(cx) else {
             return;
         };
-        let name = quoted(&dir);
+        let name = crate::jobs::quoted(&dir);
         with_owner(
             window,
             cx,
@@ -227,7 +227,7 @@ impl Pane {
         let Some(env) = self.overview_env(cx) else {
             return;
         };
-        let name = quoted(&path);
+        let name = crate::jobs::quoted(&path);
         with_owner(
             window,
             cx,
@@ -266,7 +266,7 @@ impl Pane {
         let Some(env) = self.overview_env(cx) else {
             return;
         };
-        let name = quoted(&path);
+        let name = crate::jobs::quoted(&path);
         let removed = cx.background_executor().spawn(async move {
             let asked = cloud::remove_download(&path)?;
             overview::forget(&env, &path);
@@ -1030,7 +1030,7 @@ impl Pane {
                 for spot in group.spots.iter().take(shown) {
                     let name = match group.kind {
                         Kind::Projects => spot.location.clone(),
-                        _ => file_name(&spot.path),
+                        _ => monodrive_core::paths::name(&spot.path),
                     };
                     let copy = self.spot_row(
                         name,
@@ -1107,7 +1107,7 @@ impl Pane {
             group
                 .spots
                 .iter()
-                .map(|spot| file_name(&spot.path))
+                .map(|spot| monodrive_core::paths::name(&spot.path))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -1879,15 +1879,4 @@ fn footer(
         .text_size(px(theme::TEXT_SMALL))
         .text_color(content(0.65))
         .child(div().min_w_0().truncate().children(startup))
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
-fn quoted(path: &Path) -> String {
-    format!("\"{}\"", file_name(path))
 }

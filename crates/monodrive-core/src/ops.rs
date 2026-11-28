@@ -11,7 +11,7 @@ pub mod organize;
 mod owner;
 pub mod rename;
 
-pub use jobs::{Conflict, Done, Job, State, Task, Transfer};
+pub use jobs::{Conflict, Done, Job, Kind as JobKind, State, Task, Transfer};
 pub use owner::{Client, Owner, run_owner};
 
 use crate::Origin;

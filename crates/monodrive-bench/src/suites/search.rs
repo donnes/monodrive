@@ -14,7 +14,7 @@
 //! the entry-count checks are what catch that.
 
 use crate::corpus;
-use crate::format::{Cache, Measured};
+use crate::format::Measured;
 use crate::measure::{self, Sample};
 use crate::spotlight::CASES;
 use fsearch::index::Index;
@@ -180,17 +180,7 @@ pub fn prepare_with(fixture: &Path, seed: u64, real: Option<&Path>) -> Result<()
 }
 
 fn measured(bench: String, title: String, group: &str, sample: Sample, check: String) -> Measured {
-    Measured {
-        bench,
-        title,
-        group: group.to_string(),
-        variant: String::new(),
-        items: None,
-        cache: Cache::Warm,
-        sample,
-        check,
-        peak_bytes: None,
-    }
+    Measured::warm(bench, title, group, None, sample, check)
 }
 
 fn query(text: &str) -> Result<fsearch::Query, String> {
