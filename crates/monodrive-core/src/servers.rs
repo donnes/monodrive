@@ -53,7 +53,7 @@ pub fn address(typed: &str) -> Result<String, String> {
             .rsplit_once(':')
             .is_some_and(|(_, port)| !port.chars().all(|c| c.is_ascii_digit()));
     if bad_port
-        || (authority.contains(':') && share.contains('@'))
+        || ((authority.contains(':') || hides_colon(authority)) && share.contains('@'))
         || authority.chars().any(char::is_whitespace)
         || typed.contains(['?', '#'])
         || typed.chars().any(char::is_control)
@@ -416,9 +416,6 @@ mod tests {
             share in "(/[a-z ]{0,6}){0,2}/?",
         ) {
             proptest::prop_assume!(!format!("{user}@{host}{share}").contains(&password));
-            // Kept today: an escaped colon before a password with a slash,
-            // as in smb://me%3Asecret/word@nas/media.
-            proptest::prop_assume!(colon == ":" || !password.contains('/'));
             let typed = format!("{scheme}{user}{colon}{password}@{host}{share}");
             let kept = match address(&typed) {
                 Ok(kept) | Err(kept) => kept,
