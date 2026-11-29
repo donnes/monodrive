@@ -461,6 +461,10 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         format!("{count} entries moved"),
     ));
 
+    // After the Trash's cases, so the 1,000 tasks it leaves in every job
+    // listing don't weigh on theirs, which a build without it never carries.
+    trash(fixture, &mut jobs, out)?;
+
     let files = fixture.join("jobs/files");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&files)
         .map_err(io(&files))?
@@ -487,8 +491,7 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         sample,
         format!("{} moved", moved.len()),
     ));
-
-    trash(fixture, &mut jobs, out)
+    Ok(())
 }
 
 pub(super) fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
