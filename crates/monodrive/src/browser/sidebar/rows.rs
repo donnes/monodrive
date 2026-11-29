@@ -257,7 +257,7 @@ impl Browser {
         let folder = &self.sidebar.cloud[at];
         let hidden = self.hidden(Row::Cloud(at), cx);
         let selected = self.is_open(Row::Cloud(at), here);
-        let drive = Drive::Path(folder.path.clone());
+        let drive = Location::Drive(Drive::Path(folder.path.clone()));
         let name = sidebar_name(&drive, &folder.name, cx).to_owned();
         let space = self
             .sidebar
@@ -310,7 +310,7 @@ impl Browser {
             .map(|d| self.drop_row(d, ix, Some(target)))
     }
 
-    /// A drive's or cloud folder's name as a field, fitting inside its row.
+    /// A location's name as a field, fitting inside its row.
     fn location_name_field(renaming: &LocationRenaming, cx: &mut Context<Self>) -> gpui::Div {
         let mut fill = theme::pane_fill();
         fill.a = 1.;
@@ -339,25 +339,26 @@ impl Browser {
     }
 
     /// The row's name, or the field it's typed in while it's renamed.
-    fn location_name(&self, drive: &Drive, name: &str, cx: &mut Context<Self>) -> gpui::Div {
-        match (self.sidebar.renaming.as_ref()).filter(|renaming| renaming.drive.drive == *drive) {
+    fn location_name(&self, location: &Location, name: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let renaming = self.sidebar.renaming.as_ref();
+        match renaming.filter(|renaming| renaming.own.location == *location) {
             Some(renaming) => Self::location_name_field(renaming, cx),
             None => div().flex_1().min_w_0().truncate().child(name.to_owned()),
         }
     }
 
-    /// Rename Location: the drive or cloud folder's row takes a field with
-    /// its name, and an empty field goes back to the name macOS gives it.
+    /// Rename Location: the row takes a field with its name, and an empty
+    /// field goes back to its own.
     pub(super) fn rename_location(
         &mut self,
-        drive: NamedDrive,
+        own: LocationName,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = sidebar_name(&drive.drive, &drive.name, cx).to_owned();
+        let name = sidebar_name(&own.location, &own.name, cx).to_owned();
         let field = cx.new(|cx| {
             let mut field =
-                TextField::new("Name", drive.name.clone(), cx).with_font_size(theme::TEXT_TITLE);
+                TextField::new("Name", own.name.clone(), cx).with_font_size(theme::TEXT_TITLE);
             field.set_text(&name, 0..name.len(), cx);
             field
         });
@@ -367,27 +368,29 @@ impl Browser {
         });
         window.focus(&focus, cx);
         self.sidebar.renaming = Some(LocationRenaming {
-            drive,
+            own,
             field,
             _blur: blur,
         });
         cx.notify();
     }
 
-    /// ↩ or clicking away keeps the name; an empty one, or the drive's own,
-    /// forgets it.
+    /// ↩ or clicking away keeps the name; an empty one, or the location's
+    /// own, forgets it.
     pub(super) fn commit_location_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = &self.sidebar.renaming else {
             return;
         };
         let name = renaming.field.read(cx).text().trim().to_owned();
-        let own = renaming.drive.clone();
+        let own = renaming.own.clone();
         preferences::update(cx, |prefs| {
-            prefs.drive_names.retain(|named| named.drive != own.drive);
+            prefs
+                .location_names
+                .retain(|named| named.location != own.location);
             if !name.is_empty() && name != own.name {
-                prefs.drive_names.push(NamedDrive {
+                prefs.location_names.push(LocationName {
                     name,
-                    drive: own.drive,
+                    location: own.location,
                 });
             }
         });
@@ -416,7 +419,7 @@ impl Browser {
         let hidden = self.hidden(Row::Volume(vol), cx);
         let selected = self.is_open(Row::Volume(vol), here);
         let mount = volume.mount.clone();
-        let drive = Drive::of(volume);
+        let drive = Location::Drive(Drive::of(volume));
         let name = sidebar_name(&drive, &volume.name, cx).to_owned();
         let glyph = if volume.network {
             "server"
@@ -531,6 +534,8 @@ impl Browser {
             _ => None,
         };
         let id = source.id.clone();
+        let location = Location::Server(id.clone());
+        let name = sidebar_name(&location, &id, cx).to_owned();
         let row = self
             .location_frame(ix, selected, false, cursor)
             .h(px(if failed.is_some() {
@@ -541,7 +546,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap_2()
-            .children(self.location_handle(ix, &source.id))
+            .children(self.location_handle(ix, &name))
             .child(icon("server", 16.).text_color(glyph_ink(selected, false)))
             .child(
                 div()
@@ -549,7 +554,7 @@ impl Browser {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().child(source.id.clone()))
+                    .child(self.location_name(&location, &name, cx))
                     .children(failed.map(|why| {
                         div()
                             .debug_selector(move || format!("server-failed-{at}"))
@@ -589,7 +594,7 @@ impl Browser {
                 },
             );
         self.location_slot(ix, selected, cx)
-            .aria_label(source.id.clone())
+            .aria_label(name)
             .child(row)
     }
 

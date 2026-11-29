@@ -8,6 +8,7 @@ use super::*;
 use crate::browser::pane::remote::Listing;
 use crate::browser::sidebar::Row;
 use crate::browser::*;
+use crate::preferences::{Location, LocationName, Preferences};
 use crate::system::Link;
 use gpui::{TestAppContext, VisualTestContext};
 use monodrive_core::remote::RemoteError;
@@ -195,6 +196,37 @@ fn disconnecting_waits_to_be_asked_and_forgetting_leaves_the_server_alone(cx: &m
     assert!(!connected(cx));
     assert!(far.join("a.txt").exists() && far.join("docs/inner.md").exists());
     assert_eq!(browser.read_with(cx, |b, _| b.sidebar.remotes.len()), 0);
+}
+
+#[gpui::test]
+fn a_server_goes_by_the_name_it_was_given_and_keeps_its_id(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let world = world(vec![startup()], cx);
+    world
+        .store
+        .add_remote("box.example", Some("box"), None)
+        .unwrap();
+    let (browser, cx) = open(&world, &project, cx);
+    let row = server_row(&browser, 0, cx);
+    let at = center(cx, &row);
+    right_click(cx, at);
+    assert!(menu(&browser, cx).unwrap().0.contains(&"Rename Location"));
+    press(cx, "escape");
+    cx.dispatch_action(RenameLocation);
+    cx.simulate_input("PC");
+    press(cx, "enter");
+    let names = cx.update(|_, cx| cx.global::<Preferences>().location_names.clone());
+    assert_eq!(
+        names,
+        [LocationName {
+            name: "PC".into(),
+            location: Location::Server("box".into()),
+        }]
+    );
+    assert_eq!(
+        world.store.remote("box").map(|source| source.id),
+        Ok("box".into())
+    );
 }
 
 #[gpui::test]

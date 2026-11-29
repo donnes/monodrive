@@ -7,7 +7,7 @@ use crate::browser::pane::Unavailable;
 use crate::browser::sidebar::Row;
 use crate::browser::*;
 use crate::palette::{Page, PaletteView};
-use crate::preferences::{Drive, NamedDrive, View};
+use crate::preferences::{Drive, Location, LocationName, View};
 use crate::session::{self, PaneState, Session, Shows, StopState};
 use crate::system::Drives;
 use gpui::{Action, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext, point};
@@ -457,12 +457,12 @@ fn a_cloud_folder_takes_a_name_of_its_own_and_gives_it_back(cx: &mut TestAppCont
     }];
     let (browser, cx) = open(&world, &project, cx);
     let names = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.global::<Preferences>().drive_names.clone())
+        cx.update(|_, cx| cx.global::<Preferences>().location_names.clone())
     };
     let named = |name: &str| {
-        vec![NamedDrive {
+        vec![LocationName {
             name: name.into(),
-            drive: Drive::Path(drive.clone()),
+            location: Location::Drive(Drive::Path(drive.clone())),
         }]
     };
     let renaming =
@@ -528,12 +528,12 @@ fn a_drive_keeps_the_name_it_was_given_wherever_it_mounts(cx: &mut TestAppContex
     cx.dispatch_action(RenameLocation);
     cx.simulate_input("Backup");
     press(cx, "enter");
-    let names = cx.update(|_, cx| cx.global::<Preferences>().drive_names.clone());
+    let names = cx.update(|_, cx| cx.global::<Preferences>().location_names.clone());
     assert_eq!(
         names,
-        [NamedDrive {
+        [LocationName {
             name: "Backup".into(),
-            drive: Drive::Volume(VolumeId::Uuid("B".into())),
+            location: Location::Drive(Drive::Volume(VolumeId::Uuid("B".into()))),
         }]
     );
     // Mounted somewhere else, it's the same drive, so it keeps the name:
@@ -616,9 +616,9 @@ fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_
     let docs = project.join("docs");
     cx.update(|_, cx| {
         crate::preferences::update(cx, |p| {
-            p.drive_names.push(NamedDrive {
+            p.location_names.push(LocationName {
                 name: "Personal".into(),
-                drive: Drive::Path(docs),
+                location: Location::Drive(Drive::Path(docs)),
             });
         })
     });

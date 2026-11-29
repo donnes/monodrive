@@ -22,7 +22,7 @@ use crate::home;
 use crate::lock;
 use crate::motion::Slide;
 use crate::preferences::{
-    self, Collapsed, Drive, Location, NamedDrive, Preferences, SIDEBAR_WIDTHS,
+    self, Collapsed, Drive, Location, LocationName, NamedDrive, Preferences, SIDEBAR_WIDTHS,
 };
 use crate::session::RemoteAt;
 use crate::session::Shows;
@@ -106,20 +106,20 @@ impl Sidebar {
     }
 }
 
-/// A drive's or cloud folder's sidebar name being typed in place of it.
+/// A location's sidebar name being typed in place of it.
 pub(super) struct LocationRenaming {
-    /// The drive, by the name macOS gives it.
-    drive: NamedDrive,
+    /// The location, by its own name.
+    own: LocationName,
     field: Entity<TextField>,
     _blur: Subscription,
 }
 
-/// What the sidebar calls `drive`: the name given to it, else `own`.
-fn sidebar_name<'a>(drive: &Drive, own: &'a str, cx: &'a App) -> &'a str {
+/// What the sidebar calls `location`: the name given to it, else `own`.
+fn sidebar_name<'a>(location: &Location, own: &'a str, cx: &'a App) -> &'a str {
     cx.global::<Preferences>()
-        .drive_names
+        .location_names
         .iter()
-        .find(|named| named.drive == *drive)
+        .find(|named| named.location == *location)
         .map_or(own, |named| &named.name)
 }
 
@@ -335,7 +335,8 @@ impl Browser {
                         continue;
                     };
                     if this.toast.is_none() {
-                        let name = sidebar_name(&Drive::of(volume), &volume.name, cx);
+                        let drive = Location::Drive(Drive::of(volume));
+                        let name = sidebar_name(&drive, &volume.name, cx);
                         let said = format!("{name} was disconnected.");
                         this.toast(said, false, None, cx);
                     }
@@ -672,11 +673,28 @@ impl Browser {
         }
     }
 
+    /// The location `row` stands for, by its own name, to rename.
+    fn renameable(&self, row: Row) -> Option<LocationName> {
+        if let Row::Server(ix) = row {
+            let id = self.sidebar.remotes.get(ix)?.id.clone();
+            return Some(LocationName {
+                name: id.clone(),
+                location: Location::Server(id),
+            });
+        }
+        let drive = self.drive(row)?;
+        Some(LocationName {
+            name: drive.name,
+            location: Location::Drive(drive.drive),
+        })
+    }
+
     /// The drive or cloud folder `row` stands for, by the name the sidebar
     /// gives it, to hide or show.
     fn hideable(&self, row: Row, cx: &App) -> Option<NamedDrive> {
         let mut drive = self.drive(row)?;
-        drive.name = sidebar_name(&drive.drive, &drive.name, cx).to_owned();
+        let location = Location::Drive(drive.drive.clone());
+        drive.name = sidebar_name(&location, &drive.name, cx).to_owned();
         Some(drive)
     }
 
@@ -1169,11 +1187,11 @@ impl Browser {
                     .when_some(
                         at_cursor
                             .filter(|_| self.sidebar.renaming.is_none())
-                            .and_then(|row| self.drive(row)),
-                        |d, drive| {
+                            .and_then(|row| self.renameable(row)),
+                        |d, own| {
                             d.on_action(cx.listener(
                                 move |this, _: &super::RenameLocation, window, cx| {
-                                    this.rename_location(drive.clone(), window, cx)
+                                    this.rename_location(own.clone(), window, cx)
                                 },
                             ))
                         },

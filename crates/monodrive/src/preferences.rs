@@ -89,22 +89,32 @@ pub struct NamedDrive {
     pub drive: Drive,
 }
 
-/// `drive_names` as it's saved, or as `cloud_names` was: cloud folders'
-/// names by path, before drives could have one.
-fn drive_names<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<NamedDrive>, D::Error> {
+/// A row in the sidebar's Locations, and the name it goes by there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocationName {
+    pub name: String,
+    #[serde(flatten)]
+    pub location: Location,
+}
+
+/// `location_names` as it's saved, or as `cloud_names` was: cloud folders'
+/// names by path, before other locations could have one.
+fn location_names<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Vec<LocationName>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Saved {
-        Drives(Vec<NamedDrive>),
+        Locations(Vec<LocationName>),
         Cloud(BTreeMap<PathBuf, String>),
     }
     Ok(match Saved::deserialize(from)? {
-        Saved::Drives(names) => names,
+        Saved::Locations(names) => names,
         Saved::Cloud(names) => names
             .into_iter()
-            .map(|(path, name)| NamedDrive {
+            .map(|(path, name)| LocationName {
                 name,
-                drive: Drive::Path(path),
+                location: Location::Drive(Drive::Path(path)),
             })
             .collect(),
     })
@@ -223,9 +233,13 @@ pub struct Preferences {
     pub update_channel: monodrive_core::updates::Channel,
     /// The onboarding last finished; a later version can show itself again.
     pub onboarding_version: u32,
-    /// Names the sidebar gives drives and cloud folders instead of their own.
-    #[serde(alias = "cloud_names", deserialize_with = "drive_names")]
-    pub drive_names: Vec<NamedDrive>,
+    /// Names Locations' rows go by in the sidebar instead of their own.
+    #[serde(
+        alias = "drive_names",
+        alias = "cloud_names",
+        deserialize_with = "location_names"
+    )]
+    pub location_names: Vec<LocationName>,
     /// LocalSend is in the sidebar, the menus and Share…, and agents can use
     /// it. Off, Monodrive makes no LocalSend key and never looks for devices.
     pub localsend: bool,
@@ -314,7 +328,7 @@ impl Default for Preferences {
             agents_all_tools: false,
             update_channel: Default::default(),
             onboarding_version: 0,
-            drive_names: Vec::new(),
+            location_names: Vec::new(),
             localsend: false,
             localsend_receive: false,
             localsend_folder: None,
@@ -420,7 +434,7 @@ impl Preferences {
             agents_all_tools: self.agents_all_tools,
             update_channel: self.update_channel,
             onboarding_version: self.onboarding_version,
-            drive_names: std::mem::take(&mut self.drive_names),
+            location_names: std::mem::take(&mut self.location_names),
             localsend: self.localsend,
             localsend_receive: self.localsend_receive,
             localsend_folder: self.localsend_folder.take(),
@@ -580,30 +594,39 @@ mod tests {
     }
 
     #[test]
-    fn cloud_names_an_older_file_saved_read_as_drive_names_and_drive_names_read_back() {
+    fn names_older_files_saved_read_as_location_names_and_read_back() {
+        let cloud = LocationName {
+            name: "Work".into(),
+            location: Location::Drive(Drive::Path("/cloud/Drive".into())),
+        };
         let older: Preferences = serde_json::from_str(
             r#"{"cloud_names": {"/cloud/Drive": "Work"}, "show_hidden": true}"#,
         )
         .unwrap();
-        let cloud = NamedDrive {
-            name: "Work".into(),
-            drive: Drive::Path("/cloud/Drive".into()),
-        };
-        assert_eq!(older.drive_names, std::slice::from_ref(&cloud));
+        assert_eq!(older.location_names, std::slice::from_ref(&cloud));
         assert!(older.show_hidden);
+        let drives: Preferences = serde_json::from_str(
+            r#"{"drive_names": [{"name": "Work", "drive": {"path": "/cloud/Drive"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(drives.location_names, std::slice::from_ref(&cloud));
         let named = Preferences {
-            drive_names: vec![
+            location_names: vec![
                 cloud,
-                NamedDrive {
+                LocationName {
                     name: "Backup".into(),
-                    drive: Drive::Volume(VolumeId::Uuid("B".into())),
+                    location: Location::Drive(Drive::Volume(VolumeId::Uuid("B".into()))),
+                },
+                LocationName {
+                    name: "PC".into(),
+                    location: Location::Server("donnes-pc".into()),
                 },
             ],
             ..Default::default()
         };
         let saved = serde_json::to_vec(&named).unwrap();
         let read: Preferences = serde_json::from_slice(&saved).unwrap();
-        assert_eq!(read.drive_names, named.drive_names);
+        assert_eq!(read.location_names, named.location_names);
     }
 
     #[test]
