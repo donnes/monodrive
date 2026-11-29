@@ -302,6 +302,33 @@ fn list_dir_lists_folders_first_a_page_at_a_time() {
     );
     assert_eq!(text(&rest), "b.txt\n");
     assert!(data(&rest).get("next_cursor").is_none());
+    // A file that lands between pages is on the next one.
+    std::fs::write(dir.path().join("c.txt"), "").unwrap();
+    let rest = call(
+        &mut server,
+        "list_dir",
+        json!({"path": dir.path(), "limit": 2, "cursor": cursor}),
+    );
+    assert_eq!(text(&rest), "b.txt\nc.txt\n");
+    // An edit in place leaves the folder's time alone, and still shows.
+    std::fs::write(dir.path().join("b.txt"), "xyz").unwrap();
+    let rest = call(
+        &mut server,
+        "list_dir",
+        json!({"path": dir.path(), "limit": 2, "cursor": cursor}),
+    );
+    assert_eq!(data(&rest)["items"][0]["size"], 3);
+    // Nor does taking read permission away, which a fresh listing refuses.
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+    mode(0o111).unwrap();
+    let refused = call(
+        &mut server,
+        "list_dir",
+        json!({"path": dir.path(), "limit": 2, "cursor": cursor}),
+    );
+    mode(0o755).unwrap();
+    assert!(failed(&refused), "{refused}");
     assert!(server.session.started_index().is_none());
 }
 

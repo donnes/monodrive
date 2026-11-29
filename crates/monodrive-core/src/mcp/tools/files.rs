@@ -227,10 +227,10 @@ impl Call for ListDir {
                     descending: self.descending,
                     folders_first: self.folders_first,
                 };
-                let list = entries::list_dir(&folder, self.show_hidden, order)
+                let (list, next) = session
+                    .listed_page(&folder, self.show_hidden, order, &page)
                     .map_err(|e| ToolError::from(e).at(self.path.clone()))?;
                 let partly = entries::partly_downloaded(&list);
-                let (list, next) = page.take(list);
                 let items = list
                     .into_iter()
                     .map(|e| Item {

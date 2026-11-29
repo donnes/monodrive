@@ -1,8 +1,10 @@
 //! What a session's tools share: its connections, its index once started,
 //! and the plans its dry runs kept.
 
-use super::contract::{self, Code, JobView, Method, Reply, ToolError};
+use super::contract::{self, Code, JobView, Method, Page, Reply, ToolError};
 use crate::Origin;
+use crate::disk::FileId;
+use crate::entries::{self, Entry};
 use crate::index::{self, Index, Status};
 use crate::localsend::{self, Device};
 use crate::ops::{self, Job, Request, organize, rename};
@@ -14,7 +16,7 @@ use crate::worktrees::Git;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long a call may hold its reply for a job.
 const MOST_WAIT: u64 = 60;
@@ -44,6 +46,19 @@ pub(super) struct Session {
     localsend: Option<Arc<crate::localsend::Identity>>,
     /// The LocalSend devices this session listed, which it may send to.
     nearby: Vec<Device>,
+    /// The folder `list_dir` last read whole, for the pages after its first.
+    listed: Option<Listed>,
+}
+
+/// A folder as `list_dir` read it, and how, when it was the item `id` and its
+/// own modification time was `modified`.
+struct Listed {
+    folder: PathBuf,
+    id: FileId,
+    hidden: bool,
+    order: entries::Sort,
+    modified: SystemTime,
+    entries: Vec<Entry>,
 }
 
 struct Kept {
@@ -86,7 +101,61 @@ impl Session {
             git: None,
             localsend: None,
             nearby: Vec::new(),
+            listed: None,
         }
+    }
+
+    /// `page` of `folder` as `list_dir` pages it, and the cursor for the
+    /// next. A page after the first of a listing by name or kind takes its
+    /// rows from the listing the one before it read, while the folder is
+    /// the same and its modification time says nothing was added, removed
+    /// or renamed in it, and reads each row it returns again, since an edit
+    /// in place leaves the folder's time alone. So paging through a big
+    /// folder lists it once rather than once a page. Sizes and dates change
+    /// without the folder's time, so those orders list it each page.
+    pub(super) fn listed_page(
+        &mut self,
+        folder: &Path,
+        hidden: bool,
+        order: entries::Sort,
+        page: &Page,
+    ) -> std::io::Result<(Vec<Entry>, Option<String>)> {
+        let meta = std::fs::metadata(folder)?;
+        let (id, modified) = (FileId::of(&meta), meta.modified()?);
+        let reuse = page.offset > 0
+            && matches!(order.by, entries::SortBy::Name | entries::SortBy::Kind)
+            && self.listed.as_ref().is_some_and(|listed| {
+                listed.folder == folder
+                    && listed.id == id
+                    && listed.hidden == hidden
+                    && listed.order == order
+                    && listed.modified == modified
+            });
+        let listed = match self.listed.take() {
+            Some(listed) if reuse => {
+                // Taking read permission away changes neither the folder's
+                // identity nor its time; a fresh listing would be refused.
+                std::fs::File::open(folder)?;
+                listed
+            }
+            _ => Listed {
+                folder: folder.to_path_buf(),
+                id,
+                hidden,
+                order,
+                modified,
+                entries: entries::list_dir(folder, hidden, order)?,
+            },
+        };
+        let (rows, next) = page.of(&self.listed.insert(listed).entries);
+        let rows = rows
+            .iter()
+            .map(|row| match reuse {
+                true => entries::entry_at(&row.path).unwrap_or_else(|_| row.clone()),
+                false => row.clone(),
+            })
+            .collect();
+        Ok((rows, next))
     }
 
     pub(super) fn origin(&self) -> Origin {

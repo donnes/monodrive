@@ -1069,7 +1069,10 @@ impl Engine {
         match request {
             Request::Trash { paths } => each(paths, &plan_trash),
             Request::TrashDuplicates { groups } => groups.iter().flat_map(plan_copies).collect(),
-            Request::PutBack { paths } => each(paths, &|path| self.plan_put_back(path)),
+            Request::PutBack { paths } => {
+                let from = self.trashed_from();
+                each(paths, &|path| Self::plan_put_back(path, &from))
+            }
             Request::Rename { path, name } => vec![(path.clone(), plan_rename(path, name))],
             Request::NewFolder { path } => vec![(path.clone(), plan_new(path, Make::Folder))],
             Request::NewFile { path } => vec![(path.clone(), plan_new(path, Make::File))],
@@ -1101,35 +1104,37 @@ impl Engine {
         }
     }
 
-    /// Where Monodrive's history says the item `id`, at `path` in the Trash,
-    /// came from.
-    fn origin(&self, path: &Path, id: FileId) -> Option<PathBuf> {
-        let trashed = Spot::Trash(Some(path.to_path_buf()));
-        self.history
-            .iter()
-            .rev()
-            .flat_map(|u| &u.steps)
-            .filter(|step| step.id == id && *step.spot(step.applied) == trashed)
-            .find_map(|step| match step.spot(!step.applied) {
-                Spot::Path(original) => Some(original.clone()),
-                Spot::Trash(_) => None,
-            })
+    /// Where each item Monodrive's history left in the Trash was before, by
+    /// its identity and where it is there, the latest move winning: one
+    /// walk of the history however many items are asked about.
+    fn trashed_from(&self) -> HashMap<(FileId, &Path), &Path> {
+        let mut from = HashMap::new();
+        for step in self.history.iter().rev().flat_map(|u| &u.steps) {
+            if let (Spot::Trash(Some(trashed)), Spot::Path(original)) =
+                (step.spot(step.applied), step.spot(!step.applied))
+            {
+                from.entry((step.id, trashed.as_path()))
+                    .or_insert(original.as_path());
+            }
+        }
+        from
     }
 
     /// What `plan_put_back` would find for each path, reading only each
     /// item's identity.
     fn origins(&self, paths: &[PathBuf]) -> Vec<Option<PathBuf>> {
+        let from = self.trashed_from();
         paths
             .iter()
-            .map(|path| self.origin(path, disk::id(path)?))
+            .map(|path| Some(from.get(&(disk::id(path)?, path.as_path()))?.to_path_buf()))
             .collect()
     }
 
     /// Puts back an item from where Monodrive's history last left it in
     /// the Trash.
-    fn plan_put_back(&self, path: &Path) -> Result<Plan, String> {
+    fn plan_put_back(path: &Path, from: &HashMap<(FileId, &Path), &Path>) -> Result<Plan, String> {
         let (id, stamp) = existing(path)?;
-        let original = self.origin(path, id).ok_or_else(|| {
+        let original = from.get(&(id, path)).map(|from| from.to_path_buf()).ok_or_else(|| {
             format!(
                 "{}: Monodrive didn't move this to the Trash, so it doesn't know where it came from.",
                 path.display()

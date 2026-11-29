@@ -4,7 +4,8 @@
 //! keys onto it, so the list and the grid select alike.
 
 use monodrive_core::entries::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Default)]
@@ -207,24 +208,42 @@ impl Selection {
     /// closes; the anchor and cursor go with them. What stays takes its
     /// size as listed now, since a refresh can change it.
     pub fn retain(&mut self, entries: &[Entry]) {
-        let shown: HashMap<&Path, u64> = entries
-            .iter()
-            .map(|entry| (entry.path.as_path(), entry.listed_size()))
+        // Rows are looked up in what's selected, usually little, rather than
+        // the other way round, by their bytes: both come from the same
+        // listings, and hashing a `Path` walks its parts, which in a big
+        // folder costs more than the rest.
+        let wanted: HashSet<&OsStr> = self
+            .paths
+            .keys()
+            .chain(self.swept.keys())
+            .chain(&self.anchor)
+            .chain(&self.cursor)
+            .map(|path| path.as_os_str())
             .collect();
-        let keep = |path: &PathBuf, size: &mut u64| match shown.get(path.as_path()) {
-            Some(now) => {
-                *size = *now;
-                true
+        if wanted.is_empty() {
+            return;
+        }
+        let (mut paths, mut swept) = (HashMap::new(), HashMap::new());
+        let (mut anchor, mut cursor) = (false, false);
+        for entry in entries {
+            let path = &entry.path;
+            if !wanted.contains(path.as_os_str()) {
+                continue;
             }
-            None => false,
-        };
-        self.paths.retain(keep);
-        self.swept.retain(keep);
-        let gone = |path: &Option<PathBuf>| path.as_deref().is_some_and(|p| !shown.contains_key(p));
-        if gone(&self.anchor) {
+            if self.paths.contains_key(path) {
+                paths.insert(path.clone(), entry.listed_size());
+            }
+            if self.swept.contains_key(path) {
+                swept.insert(path.clone(), entry.listed_size());
+            }
+            anchor |= self.anchor.as_ref() == Some(path);
+            cursor |= self.cursor.as_ref() == Some(path);
+        }
+        (self.paths, self.swept) = (paths, swept);
+        if !anchor {
             self.anchor = None;
         }
-        if gone(&self.cursor) {
+        if !cursor {
             self.cursor = None;
         }
     }

@@ -785,6 +785,14 @@ impl Page {
         self.offset.saturating_add(self.limit).saturating_add(1)
     }
 
+    /// This page of `all`, borrowed, and the cursor for the next one.
+    pub fn of<'a, T>(&self, all: &'a [T]) -> (&'a [T], Option<String>) {
+        let start = self.offset.min(all.len());
+        let end = self.offset.saturating_add(self.limit).min(all.len());
+        let next = (all.len() > end).then(|| end.to_string());
+        (&all[start..end], next)
+    }
+
     /// This page of `all`, and the cursor for the next one.
     pub fn take<T>(&self, all: Vec<T>) -> (Vec<T>, Option<String>) {
         let more = all.len() > self.offset + self.limit;
