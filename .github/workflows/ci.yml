@@ -76,9 +76,6 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The merge commit and its parents, so the base is here to build.
-          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
       # No rust-cache: main never runs this job, so a PR's first run finds no
       # cache, and a later one would restore target/bench's stale baseline.
@@ -86,7 +83,12 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           BENCH_ROUNDS: "12"
-        run: scripts/bench --against "$BASE" core search
+        # The base by its own id: a PR stacked on another one is merged
+        # onto its base merged into main, which puts the base deeper than
+        # the merge commit's parents.
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          scripts/bench --against "$BASE" core search
       - name: Report
         id: report
         env:
