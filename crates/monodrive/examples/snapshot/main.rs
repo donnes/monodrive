@@ -107,7 +107,7 @@ use monodrive::finder;
 use monodrive::native::{self, Native, SizeDone};
 use monodrive::onboarding::{Onboarding, Setup, Step};
 use monodrive::preferences::{
-    Collapsed, Drive, HiddenDrive, Preferences, Theme, View, WorkspaceStyle,
+    Collapsed, Drive, NamedDrive, Preferences, Theme, View, WorkspaceStyle,
 };
 use monodrive::session::{PaneState, Shows, StopState, TabState, WindowState};
 use monodrive::sharing::{AirDrop, Discoverable};
@@ -390,7 +390,7 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
                 favorites: true,
                 locations: false,
             },
-            hidden_drives: vec![HiddenDrive {
+            hidden_drives: vec![NamedDrive {
                 name: "Installer".into(),
                 drive: Drive::Volume(VolumeId::Uuid("Installer".into())),
             }],

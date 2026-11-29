@@ -82,13 +82,32 @@ pub enum WorkspaceStyle {
     Boxy,
 }
 
-/// A drive or cloud folder taken out of the sidebar's Locations. It stays
-/// mounted and opens by its path as before.
+/// A drive or cloud folder in the sidebar's Locations, and a name for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HiddenDrive {
-    /// What it was called, for Settings to list it while it isn't connected.
+pub struct NamedDrive {
     pub name: String,
     pub drive: Drive,
+}
+
+/// `drive_names` as it's saved, or as `cloud_names` was: cloud folders'
+/// names by path, before drives could have one.
+fn drive_names<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<NamedDrive>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Drives(Vec<NamedDrive>),
+        Cloud(BTreeMap<PathBuf, String>),
+    }
+    Ok(match Saved::deserialize(from)? {
+        Saved::Drives(names) => names,
+        Saved::Cloud(names) => names
+            .into_iter()
+            .map(|(path, name)| NamedDrive {
+                name,
+                drive: Drive::Path(path),
+            })
+            .collect(),
+    })
 }
 
 /// Which drive or cloud folder is hidden, wherever it mounts next.
@@ -135,8 +154,10 @@ pub struct Preferences {
     pub show_path_bar: bool,
     /// The Worktrees page has a row in the sidebar. ⌥⌘G opens it either way.
     pub show_worktrees: bool,
-    /// What Locations leaves out, in the order it was hidden.
-    pub hidden_drives: Vec<HiddenDrive>,
+    /// What Locations leaves out, in the order it was hidden, each with
+    /// what it was called, for Settings to list it while it isn't connected.
+    /// A hidden drive stays mounted and opens by its path as before.
+    pub hidden_drives: Vec<NamedDrive>,
     /// The order Locations' Edit put its rows in. Rows it doesn't name
     /// follow, in the order Locations lists them by default.
     pub location_order: Vec<Location>,
@@ -202,8 +223,9 @@ pub struct Preferences {
     pub update_channel: monodrive_core::updates::Channel,
     /// The onboarding last finished; a later version can show itself again.
     pub onboarding_version: u32,
-    /// Names the sidebar gives cloud folders instead of their own, by path.
-    pub cloud_names: BTreeMap<PathBuf, String>,
+    /// Names the sidebar gives drives and cloud folders instead of their own.
+    #[serde(alias = "cloud_names", deserialize_with = "drive_names")]
+    pub drive_names: Vec<NamedDrive>,
     /// LocalSend is in the sidebar, the menus and Share…, and agents can use
     /// it. Off, Monodrive makes no LocalSend key and never looks for devices.
     pub localsend: bool,
@@ -292,7 +314,7 @@ impl Default for Preferences {
             agents_all_tools: false,
             update_channel: Default::default(),
             onboarding_version: 0,
-            cloud_names: BTreeMap::new(),
+            drive_names: Vec::new(),
             localsend: false,
             localsend_receive: false,
             localsend_folder: None,
@@ -398,7 +420,7 @@ impl Preferences {
             agents_all_tools: self.agents_all_tools,
             update_channel: self.update_channel,
             onboarding_version: self.onboarding_version,
-            cloud_names: std::mem::take(&mut self.cloud_names),
+            drive_names: std::mem::take(&mut self.drive_names),
             localsend: self.localsend,
             localsend_receive: self.localsend_receive,
             localsend_folder: self.localsend_folder.take(),
@@ -555,6 +577,33 @@ mod tests {
         );
         let apple: Terminal = serde_json::from_str(r#""terminal""#).unwrap();
         assert_eq!(apple, Terminal::Apple);
+    }
+
+    #[test]
+    fn cloud_names_an_older_file_saved_read_as_drive_names_and_drive_names_read_back() {
+        let older: Preferences = serde_json::from_str(
+            r#"{"cloud_names": {"/cloud/Drive": "Work"}, "show_hidden": true}"#,
+        )
+        .unwrap();
+        let cloud = NamedDrive {
+            name: "Work".into(),
+            drive: Drive::Path("/cloud/Drive".into()),
+        };
+        assert_eq!(older.drive_names, std::slice::from_ref(&cloud));
+        assert!(older.show_hidden);
+        let named = Preferences {
+            drive_names: vec![
+                cloud,
+                NamedDrive {
+                    name: "Backup".into(),
+                    drive: Drive::Volume(VolumeId::Uuid("B".into())),
+                },
+            ],
+            ..Default::default()
+        };
+        let saved = serde_json::to_vec(&named).unwrap();
+        let read: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(read.drive_names, named.drive_names);
     }
 
     #[test]

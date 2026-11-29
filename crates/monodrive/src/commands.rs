@@ -454,7 +454,8 @@ pub fn all() -> Vec<Command> {
             &[Scope::Selection, Scope::Folder],
             command("Get Info", File, &["cmd-i"], BROWSER, || Box::new(GetInfo)),
         ),
-        // A cloud folder's name in the sidebar alone; Return opens there.
+        // A drive's or cloud folder's name in the sidebar alone; Return
+        // opens there.
         on(
             &[Scope::Sidebar],
             separated(command(

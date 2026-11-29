@@ -257,12 +257,8 @@ impl Browser {
         let folder = &self.sidebar.cloud[at];
         let hidden = self.hidden(Row::Cloud(at), cx);
         let selected = self.is_open(Row::Cloud(at), here);
-        let name = cloud_name(folder, cx).to_owned();
-        let renaming = self
-            .sidebar
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.path == folder.path);
+        let drive = Drive::Path(folder.path.clone());
+        let name = sidebar_name(&drive, &folder.name, cx).to_owned();
         let space = self
             .sidebar
             .cloud_free
@@ -287,10 +283,7 @@ impl Browser {
                     .h(px(24.))
                     .children(self.location_handle(ix, &name))
                     .child(icon("cloud", 16.).text_color(glyph_ink(selected, hidden)))
-                    .map(|d| match renaming {
-                        Some(renaming) => d.child(Self::cloud_name_field(renaming, cx)),
-                        None => d.child(div().flex_1().min_w_0().truncate().child(name.clone())),
-                    })
+                    .child(self.location_name(&drive, &name, cx))
                     .children(self.eye_button(Row::Cloud(at), ix, hidden, cx)),
             )
             // The line keeps its room until the provider answers.
@@ -317,21 +310,21 @@ impl Browser {
             .map(|d| self.drop_row(d, ix, Some(target)))
     }
 
-    /// The cloud row's name as a field, fitting inside the row.
-    pub(super) fn cloud_name_field(renaming: &CloudRenaming, cx: &mut Context<Self>) -> gpui::Div {
+    /// A drive's or cloud folder's name as a field, fitting inside its row.
+    fn location_name_field(renaming: &LocationRenaming, cx: &mut Context<Self>) -> gpui::Div {
         let mut fill = theme::pane_fill();
         fill.a = 1.;
         theme::field(accent())
-            .debug_selector(|| "cloud-name-field".into())
+            .debug_selector(|| "location-name-field".into())
             .key_context("Rename")
             .on_action(
                 cx.listener(|this, _: &crate::browser::CommitRename, window, cx| {
-                    this.commit_cloud_name(window, cx)
+                    this.commit_location_name(window, cx)
                 }),
             )
             .on_action(
                 cx.listener(|this, _: &crate::browser::CancelRename, window, cx| {
-                    this.end_cloud_name(window, cx)
+                    this.end_location_name(window, cx)
                 }),
             )
             // A click in the name places the caret; it doesn't open the row.
@@ -345,58 +338,63 @@ impl Browser {
             .child(renaming.field.clone())
     }
 
-    /// Rename Location: the cloud row the keys are on takes a field with its
-    /// name, and an empty field goes back to the folder's own.
-    pub(super) fn rename_cloud(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.sidebar.cloud.get(at) else {
-            return;
-        };
-        let path = folder.path.clone();
-        let own = folder.name.clone();
-        let name = cloud_name(folder, cx).to_owned();
+    /// The row's name, or the field it's typed in while it's renamed.
+    fn location_name(&self, drive: &Drive, name: &str, cx: &mut Context<Self>) -> gpui::Div {
+        match (self.sidebar.renaming.as_ref()).filter(|renaming| renaming.drive.drive == *drive) {
+            Some(renaming) => Self::location_name_field(renaming, cx),
+            None => div().flex_1().min_w_0().truncate().child(name.to_owned()),
+        }
+    }
+
+    /// Rename Location: the drive or cloud folder's row takes a field with
+    /// its name, and an empty field goes back to the name macOS gives it.
+    pub(super) fn rename_location(
+        &mut self,
+        drive: NamedDrive,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = sidebar_name(&drive.drive, &drive.name, cx).to_owned();
         let field = cx.new(|cx| {
-            let mut field = TextField::new("Name", own, cx).with_font_size(theme::TEXT_TITLE);
+            let mut field =
+                TextField::new("Name", drive.name.clone(), cx).with_font_size(theme::TEXT_TITLE);
             field.set_text(&name, 0..name.len(), cx);
             field
         });
         let focus = field.focus_handle(cx);
         let blur = cx.on_blur(&focus, window, |this, window, cx| {
-            this.commit_cloud_name(window, cx)
+            this.commit_location_name(window, cx)
         });
         window.focus(&focus, cx);
-        self.sidebar.renaming = Some(CloudRenaming {
-            path,
+        self.sidebar.renaming = Some(LocationRenaming {
+            drive,
             field,
             _blur: blur,
         });
         cx.notify();
     }
 
-    /// ↩ or clicking away keeps the name; an empty one, or the folder's own,
+    /// ↩ or clicking away keeps the name; an empty one, or the drive's own,
     /// forgets it.
-    pub(super) fn commit_cloud_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn commit_location_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = &self.sidebar.renaming else {
             return;
         };
         let name = renaming.field.read(cx).text().trim().to_owned();
-        let path = renaming.path.clone();
-        let own = self
-            .sidebar
-            .cloud
-            .iter()
-            .find(|folder| folder.path == path)
-            .map(|folder| folder.name.clone());
+        let own = renaming.drive.clone();
         preferences::update(cx, |prefs| {
-            if name.is_empty() || own.as_ref() == Some(&name) {
-                prefs.cloud_names.remove(&path);
-            } else {
-                prefs.cloud_names.insert(path, name);
+            prefs.drive_names.retain(|named| named.drive != own.drive);
+            if !name.is_empty() && name != own.name {
+                prefs.drive_names.push(NamedDrive {
+                    name,
+                    drive: own.drive,
+                });
             }
         });
-        self.end_cloud_name(window, cx);
+        self.end_location_name(window, cx);
     }
 
-    pub(super) fn end_cloud_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn end_location_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(renaming) = self.sidebar.renaming.take()
             && renaming.field.focus_handle(cx).is_focused(window)
         {
@@ -418,6 +416,8 @@ impl Browser {
         let hidden = self.hidden(Row::Volume(vol), cx);
         let selected = self.is_open(Row::Volume(vol), here);
         let mount = volume.mount.clone();
+        let drive = Drive::of(volume);
+        let name = sidebar_name(&drive, &volume.name, cx).to_owned();
         let glyph = if volume.network {
             "server"
         } else {
@@ -435,15 +435,9 @@ impl Browser {
                     .items_center()
                     .gap_2()
                     .h(px(24.))
-                    .children(self.location_handle(ix, &volume.name))
+                    .children(self.location_handle(ix, &name))
                     .child(icon(glyph, 16.).text_color(glyph_ink(selected, hidden)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(volume.name.clone()),
-                    )
+                    .child(self.location_name(&drive, &name, cx))
                     .when(volume.read_only, |d| {
                         d.child(
                             div()
@@ -486,9 +480,9 @@ impl Browser {
                 )
             }));
         // A drive that can't be written to takes nothing.
-        let folder = (!volume.read_only).then(|| (volume.mount.clone(), volume.name.clone()));
+        let folder = (!volume.read_only).then(|| (volume.mount.clone(), name.clone()));
         self.location_slot(ix, selected, cx)
-            .aria_label(volume.name.clone())
+            .aria_label(name)
             .child(row)
             .map(|d| self.drop_row(d, ix, folder))
     }

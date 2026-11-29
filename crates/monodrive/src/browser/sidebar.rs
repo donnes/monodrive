@@ -22,7 +22,7 @@ use crate::home;
 use crate::lock;
 use crate::motion::Slide;
 use crate::preferences::{
-    self, Collapsed, Drive, HiddenDrive, Location, Preferences, SIDEBAR_WIDTHS,
+    self, Collapsed, Drive, Location, NamedDrive, Preferences, SIDEBAR_WIDTHS,
 };
 use crate::session::RemoteAt;
 use crate::session::Shows;
@@ -85,8 +85,8 @@ pub(super) struct Sidebar {
     pub(super) worktrees: bool,
     /// LocalSend has a row in Locations once Settings turns it on.
     pub(super) localsend: bool,
-    /// The cloud folder whose name is being typed in its row.
-    pub(super) renaming: Option<CloudRenaming>,
+    /// The drive or cloud folder whose name is being typed in its row.
+    pub(super) renaming: Option<LocationRenaming>,
     /// The sections folded under their headings, whose rows the keys skip.
     pub(super) collapsed: Collapsed,
     load_volumes: Option<Task<()>>,
@@ -106,19 +106,21 @@ impl Sidebar {
     }
 }
 
-/// A cloud folder's sidebar name being typed in place of it.
-pub(super) struct CloudRenaming {
-    path: PathBuf,
+/// A drive's or cloud folder's sidebar name being typed in place of it.
+pub(super) struct LocationRenaming {
+    /// The drive, by the name macOS gives it.
+    drive: NamedDrive,
     field: Entity<TextField>,
     _blur: Subscription,
 }
 
-/// What the sidebar calls `folder`: the name given to it, else its own.
-fn cloud_name<'a>(folder: &'a CloudFolder, cx: &'a App) -> &'a str {
+/// What the sidebar calls `drive`: the name given to it, else `own`.
+fn sidebar_name<'a>(drive: &Drive, own: &'a str, cx: &'a App) -> &'a str {
     cx.global::<Preferences>()
-        .cloud_names
-        .get(&folder.path)
-        .map_or(&folder.name, |name| name)
+        .drive_names
+        .iter()
+        .find(|named| named.drive == *drive)
+        .map_or(own, |named| &named.name)
 }
 
 /// A row the sidebar's keys can land on, in order on screen.
@@ -333,7 +335,8 @@ impl Browser {
                         continue;
                     };
                     if this.toast.is_none() {
-                        let said = format!("{} was disconnected.", volume.name);
+                        let name = sidebar_name(&Drive::of(volume), &volume.name, cx);
+                        let said = format!("{name} was disconnected.");
                         this.toast(said, false, None, cx);
                     }
                     pane.update(cx, |pane, cx| pane.navigate(home(), cx));
@@ -653,20 +656,28 @@ impl Browser {
         });
     }
 
-    /// The drive or cloud folder `row` stands for, to hide or show.
-    fn hideable(&self, row: Row, cx: &App) -> Option<HiddenDrive> {
+    /// The drive or cloud folder `row` stands for, by the name macOS gives it.
+    fn drive(&self, row: Row) -> Option<NamedDrive> {
         match row {
-            Row::Volume(ix) => self.sidebar.volumes.get(ix).map(|volume| HiddenDrive {
+            Row::Volume(ix) => self.sidebar.volumes.get(ix).map(|volume| NamedDrive {
                 name: volume.name.clone(),
                 drive: Drive::of(volume),
             }),
-            Row::Cloud(ix) => self.sidebar.cloud.get(ix).map(|folder| HiddenDrive {
-                name: cloud_name(folder, cx).to_owned(),
+            Row::Cloud(ix) => self.sidebar.cloud.get(ix).map(|folder| NamedDrive {
+                name: folder.name.clone(),
                 drive: Drive::Path(folder.path.clone()),
             }),
             Row::Server(_) | Row::AirDrop | Row::LocalSend => None,
             Row::Overview | Row::Recents | Row::Worktrees | Row::Favorite(_) => None,
         }
+    }
+
+    /// The drive or cloud folder `row` stands for, by the name the sidebar
+    /// gives it, to hide or show.
+    fn hideable(&self, row: Row, cx: &App) -> Option<NamedDrive> {
+        let mut drive = self.drive(row)?;
+        drive.name = sidebar_name(&drive.drive, &drive.name, cx).to_owned();
+        Some(drive)
     }
 
     /// The eye on an edited drive's row: hides it, or shows it again.
@@ -737,7 +748,7 @@ impl Browser {
 
     /// The drive or cloud folder the sidebar's keys are on, to hide, unless
     /// it's hidden already and shows only while Locations is edited.
-    fn hideable_at_cursor(&self, cx: &App) -> Option<HiddenDrive> {
+    fn hideable_at_cursor(&self, cx: &App) -> Option<NamedDrive> {
         let drive = self.hideable(self.row_at(self.sidebar_cursor)?, cx)?;
         let hidden = &cx.global::<Preferences>().hidden_drives;
         (!hidden.iter().any(|h| h.drive == drive.drive)).then_some(drive)
@@ -746,7 +757,7 @@ impl Browser {
     /// Hide from Sidebar: Locations leaves the drive out until Edit or
     /// Settings shows it again. Nothing is ejected, and its path opens as
     /// before.
-    fn hide_drive(&mut self, hidden: HiddenDrive, cx: &mut Context<Self>) {
+    fn hide_drive(&mut self, hidden: NamedDrive, cx: &mut Context<Self>) {
         let said = format!(
             "Hid {} from the sidebar. Edit Locations shows it again.",
             hidden.name
@@ -1156,14 +1167,13 @@ impl Browser {
                         },
                     )
                     .when_some(
-                        match at_cursor {
-                            Some(Row::Cloud(at)) if self.sidebar.renaming.is_none() => Some(at),
-                            _ => None,
-                        },
-                        |d, at| {
+                        at_cursor
+                            .filter(|_| self.sidebar.renaming.is_none())
+                            .and_then(|row| self.drive(row)),
+                        |d, drive| {
                             d.on_action(cx.listener(
                                 move |this, _: &super::RenameLocation, window, cx| {
-                                    this.rename_cloud(at, window, cx)
+                                    this.rename_location(drive.clone(), window, cx)
                                 },
                             ))
                         },

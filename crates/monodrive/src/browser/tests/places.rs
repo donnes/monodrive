@@ -7,7 +7,7 @@ use crate::browser::pane::Unavailable;
 use crate::browser::sidebar::Row;
 use crate::browser::*;
 use crate::palette::{Page, PaletteView};
-use crate::preferences::View;
+use crate::preferences::{Drive, NamedDrive, View};
 use crate::session::{self, PaneState, Session, Shows, StopState};
 use crate::system::Drives;
 use gpui::{Action, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext, point};
@@ -457,7 +457,13 @@ fn a_cloud_folder_takes_a_name_of_its_own_and_gives_it_back(cx: &mut TestAppCont
     }];
     let (browser, cx) = open(&world, &project, cx);
     let names = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.global::<Preferences>().cloud_names.clone())
+        cx.update(|_, cx| cx.global::<Preferences>().drive_names.clone())
+    };
+    let named = |name: &str| {
+        vec![NamedDrive {
+            name: name.into(),
+            drive: Drive::Path(drive.clone()),
+        }]
     };
     let renaming =
         |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.sidebar.renaming.is_some());
@@ -479,13 +485,13 @@ fn a_cloud_folder_takes_a_name_of_its_own_and_gives_it_back(cx: &mut TestAppCont
     press(cx, "enter");
     assert!(!renaming(cx));
     assert!(in_pane(&browser, cx, |pane, _| pane.query.is_empty()));
-    assert_eq!(names(cx), [(drive.clone(), "acme".to_string())].into());
+    assert_eq!(names(cx), named("acme"));
     // Esc leaves it as it was.
     cx.dispatch_action(RenameLocation);
     cx.simulate_input("Other");
     press(cx, "escape");
     assert!(!renaming(cx));
-    assert_eq!(names(cx), [(drive.clone(), "acme".to_string())].into());
+    assert_eq!(names(cx), named("acme"));
     // An empty name goes back to the folder's own.
     cx.dispatch_action(RenameLocation);
     press(cx, "backspace enter");
@@ -496,9 +502,51 @@ fn a_cloud_folder_takes_a_name_of_its_own_and_gives_it_back(cx: &mut TestAppCont
     cx.dispatch_action(ToggleSidebar);
     cx.run_until_parked();
     assert!(!renaming(cx));
-    assert_eq!(names(cx), [(drive.clone(), "Work".to_string())].into());
+    assert_eq!(names(cx), named("Work"));
     let list = in_pane(&browser, cx, |pane, _| pane.list_focus.clone());
     assert!(cx.update(|window, _| list.is_focused(window)));
+}
+
+#[gpui::test]
+fn a_drive_keeps_the_name_it_was_given_wherever_it_mounts(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mount, remount) = (
+        one.path().canonicalize().unwrap(),
+        two.path().canonicalize().unwrap(),
+    );
+    let world = world(
+        vec![startup(), volume("Untitled", &mount, "B", 1000, 250)],
+        cx,
+    );
+    let (browser, cx) = open(&world, &project, cx);
+    let backup = favorites(&browser, cx).len() + 3;
+    let row = center(cx, &format!("place-{backup}"));
+    right_click(cx, row);
+    assert!(menu(&browser, cx).unwrap().0.contains(&"Rename Location"));
+    press(cx, "escape");
+    cx.dispatch_action(RenameLocation);
+    cx.simulate_input("Backup");
+    press(cx, "enter");
+    let names = cx.update(|_, cx| cx.global::<Preferences>().drive_names.clone());
+    assert_eq!(
+        names,
+        [NamedDrive {
+            name: "Backup".into(),
+            drive: Drive::Volume(VolumeId::Uuid("B".into())),
+        }]
+    );
+    // Mounted somewhere else, it's the same drive, so it keeps the name:
+    // hiding it lists it by that name.
+    world.fake.volumes.lock().unwrap()[1].mount = remount;
+    world.volumes_changed.try_send(()).unwrap();
+    cx.run_until_parked();
+    cx.dispatch_action(HideFromSidebar);
+    let hidden = cx.update(|_, cx| cx.global::<Preferences>().hidden_drives.clone());
+    assert_eq!(
+        hidden.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        ["Backup"]
+    );
 }
 
 #[gpui::test]
@@ -568,7 +616,10 @@ fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_
     let docs = project.join("docs");
     cx.update(|_, cx| {
         crate::preferences::update(cx, |p| {
-            p.cloud_names.insert(docs, "Personal".into());
+            p.drive_names.push(NamedDrive {
+                name: "Personal".into(),
+                drive: Drive::Path(docs),
+            });
         })
     });
     assert!(hide(first + 1, cx));
@@ -939,7 +990,12 @@ fn add_to_sidebar_takes_a_folder_and_remove_forgets_it(cx: &mut TestAppContext) 
     assert_eq!(menu_on(0, cx), ["Open", "Open in New Tab"]);
     assert_eq!(
         menu_on(rows + 2, cx),
-        ["Open", "Open in New Tab", "Hide from Sidebar"]
+        [
+            "Open",
+            "Open in New Tab",
+            "Rename Location",
+            "Hide from Sidebar"
+        ]
     );
 
     // The gap under a row answers as the row does.
