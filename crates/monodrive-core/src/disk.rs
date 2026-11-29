@@ -46,6 +46,11 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    /// Whether it covers items inside a folder, which only a walk reads.
+    pub fn holds_items(&self) -> bool {
+        self.entries > 0
+    }
+
     /// The stamp once the item itself went from `before` to `now`, as a
     /// rename may change its own times but nothing inside it, so a folder
     /// needn't be walked again.

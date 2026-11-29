@@ -426,7 +426,14 @@ impl Step {
 
     /// Moves the item from `from` to its `done` (or `undone`) spot, unchecked.
     fn place(&mut self, from: &Path, done: bool) -> Result<PathBuf, String> {
-        let before = std::fs::symlink_metadata(from);
+        // A folder's own share of its stamp is swapped after the move rather
+        // than walking what it holds again; anything else takes one lstat
+        // either way.
+        let before = self
+            .stamp
+            .holds_items()
+            .then(|| std::fs::symlink_metadata(from).ok())
+            .flatten();
         let to = match self.spot(done) {
             Spot::Path(to) => {
                 disk::rename_new(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
@@ -439,9 +446,10 @@ impl Step {
             }
         };
         self.applied = done;
-        match (before, std::fs::symlink_metadata(&to)) {
-            (Ok(before), Ok(now)) => self.stamp = self.stamp.moved(&before, &now),
-            _ => self.restamp(&to),
+        let now = before.and_then(|before| Some((before, std::fs::symlink_metadata(&to).ok()?)));
+        match now {
+            Some((before, now)) => self.stamp = self.stamp.moved(&before, &now),
+            None => self.restamp(&to),
         }
         Ok(to)
     }
