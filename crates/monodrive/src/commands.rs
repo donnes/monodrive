@@ -11,7 +11,7 @@ use crate::preferences::{Preferences, Shortcuts};
 use crate::text_field;
 use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem,
-    OsAction, actions,
+    OperatingSystem, OsAction, actions,
 };
 use monodrive_core::entries::SortBy;
 use std::rc::Rc;
@@ -821,7 +821,7 @@ pub fn all() -> Vec<Command> {
 }
 
 fn valid(keys: &str) -> bool {
-    !keys.trim().is_empty() && keys.split_whitespace().all(|k| Keystroke::parse(k).is_ok())
+    !keys.trim().is_empty() && keys.split_whitespace().all(|k| parse(k).is_some())
 }
 
 /// Contexts drawn inside others, whose keys therefore compete: the list,
@@ -915,10 +915,14 @@ pub(crate) fn favorite_shortcut(fav: usize, cx: &App) -> Option<String> {
     shortcut_label(action().name(), cx)
 }
 
+fn parse(keystroke: &str) -> Option<Keystroke> {
+    Keystroke::parse_with_os(keystroke, OperatingSystem::Mac).ok()
+}
+
 /// A shortcut as macOS shows it: "cmd-shift-p" is "⇧⌘P".
 pub fn label(keys: &str) -> String {
     keys.split_whitespace()
-        .filter_map(|k| Keystroke::parse(k).ok())
+        .filter_map(parse)
         .map(|k| {
             let m = k.modifiers;
             let mut out = String::new();
@@ -1042,7 +1046,7 @@ pub fn apply(cx: &mut App, view_keys: fn(&mut App)) {
                 predicate.clone(),
                 false,
                 None,
-                &gpui::DummyKeyboardMapper,
+                cx,
             ) {
                 bindings.push(binding);
             }

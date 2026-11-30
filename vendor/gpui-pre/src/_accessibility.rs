@@ -15,7 +15,7 @@
 //! GPUI integrates with [AccessKit] to provide programmatic accessibility
 //! features (referred to as simply "accessibility" for the rest of this guide).
 //!
-//! A minimal example is available in the [upstream Zed snapshot](https://github.com/zed-industries/zed/blob/93d745668805029476e6d7fbb19652116fed51de/crates/gpui/examples/a11y.rs).
+//! A minimal example is available in the [upstream Zed snapshot](https://github.com/zed-industries/zed/blob/a36d4850f3c087bfef8a3552e2e15d72d97efdf4/crates/gpui/examples/a11y.rs).
 //!
 //! ## Background
 //!

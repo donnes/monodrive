@@ -106,7 +106,7 @@ pub(super) fn press(cx: &mut VisualTestContext, keys: &str) {
 
 /// Presses `key` without running what it started, so a check sees what's
 /// drawn before a listing it began lands.
-fn press_unlanded(cx: &mut VisualTestContext, key: &str) {
+fn press_unlanded(cx: &mut VisualTestContext, key: &'static str) {
     cx.update(|window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx));
 }
 
@@ -605,7 +605,7 @@ fn a_change_refreshes_only_the_folders_on_screen() {
 
 #[test]
 fn only_plain_typing_starts_a_search() {
-    let key = |source: &str, text: Option<&str>| {
+    let key = |source: &'static str, text: Option<&str>| {
         let mut keystroke = Keystroke::parse(source).unwrap();
         keystroke.key_char = text.map(str::to_owned);
         keystroke

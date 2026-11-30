@@ -13,7 +13,7 @@
 
 use gpui::{
     BenchAppContext, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px,
+    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px,
 };
 use monodrive::browser::Browser;
 use monodrive::commands::{SelectNext, ToggleSidebar};
@@ -86,11 +86,12 @@ fn scroll(view: View, show_inspector: bool, cx: &mut BenchAppContext) {
                 _ => size.width * 0.6,
             };
             window.dispatch_event(
-                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                PlatformInput::Scroll(ScrollEvent {
                     position: point(x, size.height * 0.5),
                     delta: ScrollDelta::Pixels(point(px(0.), px(-STEP))),
                     modifiers: Modifiers::default(),
                     touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
                 }),
                 cx,
             );

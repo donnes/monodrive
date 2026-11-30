@@ -15,11 +15,8 @@ serde_json = "1"
 # No crates.io release yet, so it's pinned to a commit. Bump deliberately.
 fsearch = { git = "https://github.com/donnes/fsearch", rev = "5b622e669c19975901a828cdc5d563350cece5cb" }
 
-# Monocode's patched GPUI: the Apple renderer's alpha and font-matching fixes,
-# and no screen-capture dependency. Sync these from Monocode, don't edit them here.
-# Skip the Windows backend when syncing: Monodrive never targets Windows.
-# The macOS backend is crates.io's 0.3.9 plus Monodrive's own drag image, which
-# Monocode doesn't have yet; keep that patch when syncing.
+# gpui-pre 0.3.15 with Monodrive's patches, which began as Monocode's. See
+# AGENTS.md rule 4 before changing them. The Windows backend isn't vendored.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

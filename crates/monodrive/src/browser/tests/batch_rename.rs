@@ -333,7 +333,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 /// Sends a key without running the executor.
-fn key_unanswered(cx: &mut VisualTestContext, key: &str, text: Option<&str>) {
+fn key_unanswered(cx: &mut VisualTestContext, key: &'static str, text: Option<&str>) {
     let mut keystroke = gpui::Keystroke::parse(key).unwrap();
     keystroke.key_char = text.map(str::to_string);
     cx.update(|window, cx| {

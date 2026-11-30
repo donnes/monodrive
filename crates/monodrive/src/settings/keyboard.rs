@@ -190,7 +190,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let keys = keystroke.unparse();
+        let keys = keystroke.unparse(cx.platform_info().os);
         if let Some(other) = commands::conflict(keystroke, id, context, cx) {
             self.recording_error = Some(format!(
                 "{} is already used by {other}.",

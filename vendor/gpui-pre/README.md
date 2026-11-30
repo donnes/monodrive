@@ -48,7 +48,7 @@ The features on `gpui_platform` are platform-specific, so the list above is a sa
 - [Accessibility](src/_accessibility.rs)
 
 This vendored copy omits upstream examples and demo assets. The examples remain
-available in the [upstream Zed snapshot](https://github.com/zed-industries/zed/tree/93d745668805029476e6d7fbb19652116fed51de/crates/gpui/examples).
+available in the [upstream Zed snapshot](https://github.com/zed-industries/zed/tree/a36d4850f3c087bfef8a3552e2e15d72d97efdf4/crates/gpui/examples).
 
 ### Dependencies
 

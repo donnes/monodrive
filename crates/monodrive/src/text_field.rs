@@ -8,9 +8,9 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, HighlightStyle, InspectorElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollWheelEvent, ShapedLine,
-    SharedString, Style, TextAlign, TextRun, TextStyle, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollEvent, ShapedLine, SharedString,
+    Style, TextAlign, TextRun, TextStyle, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -389,7 +389,7 @@ impl TextField {
         self.insert("\n", cx);
     }
 
-    fn scrolled(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scrolled(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let height = px(line_height(self.font_size));
         self.scroll_y -= event.delta.pixel_delta(height).y;
         cx.notify();
@@ -769,14 +769,6 @@ struct Prepaint {
     scroll_x: Pixels,
 }
 
-impl IntoElement for FieldElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FieldElement {
     type RequestLayoutState = ();
     type PrepaintState = Prepaint;
@@ -922,14 +914,6 @@ struct AreaElement {
 struct AreaPrepaint {
     lines: Vec<(usize, WrappedLine)>,
     scroll_y: Pixels,
-}
-
-impl IntoElement for AreaElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for AreaElement {
@@ -1159,7 +1143,7 @@ impl Render for TextField {
             .map(|d| {
                 let field = cx.entity();
                 if self.rows.is_some() {
-                    d.on_scroll_wheel(cx.listener(Self::scrolled))
+                    d.on_scroll(cx.listener(Self::scrolled))
                         .child(AreaElement { field })
                 } else {
                     d.child(FieldElement { field })

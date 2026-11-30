@@ -543,7 +543,6 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
     let window = open(&mut cx, folder)?;
     cx.run_until_parked();
     dispatch(&mut cx, window, &OpenSettings)?;
-    settle();
     save(&mut cx, window, out, "settings-general")?;
     // Tab onto the page list, whose arrows change pages.
     let next = named(&mut cx, "settings::FocusNext")?;
@@ -562,7 +561,6 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
     let window = open(&mut cx, folder)?;
     cx.run_until_parked();
     dispatch(&mut cx, window, &OpenSettings)?;
-    settle();
     dispatch(&mut cx, window, &*next)?;
     press(&mut cx, window, "down")?;
     press(&mut cx, window, "down")?;
@@ -1136,10 +1134,10 @@ fn shoot_search(cx: &mut Cx, out: &Path, folder: &Path, base: &Preferences) -> g
     Ok(())
 }
 
-/// Lets the Settings sheet finish fading in, which goes by the clock.
+/// Lets work on other threads finish, which goes by the wall clock.
 #[expect(
     clippy::disallowed_methods,
-    reason = "A picture of a sheet or a toast, not a test; the entrance has no event to wait on."
+    reason = "A picture, not a test; that work has no event to wait on."
 )]
 fn settle() {
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1169,7 +1167,7 @@ fn named(cx: &mut Cx, name: &str) -> gpui::Result<Box<dyn Action>> {
 }
 
 /// Sends a key with no text to what has focus.
-fn press(cx: &mut Cx, window: gpui::WindowHandle<Browser>, key: &str) -> gpui::Result<()> {
+fn press(cx: &mut Cx, window: gpui::WindowHandle<Browser>, key: &'static str) -> gpui::Result<()> {
     let keystroke = Keystroke::parse(key).map_err(std::io::Error::other)?;
     cx.update_window(window.into(), |_, window, cx| {
         window.dispatch_keystroke(keystroke, cx);
@@ -1185,6 +1183,8 @@ fn save(
     out: &Path,
     name: &str,
 ) -> gpui::Result<()> {
+    // Entrances run on the executor's clock, which only moves when told to.
+    cx.advance_clock(std::time::Duration::from_millis(400));
     cx.update_window(window.into(), |_, window, _| window.refresh())?;
     cx.run_until_parked();
     let path = out.join(format!("{name}.png"));

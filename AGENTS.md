@@ -27,7 +27,7 @@ These are good defaults, not hard rules. If one fights the task in front of you,
 1. **Killing by pattern.** Never `pkill -f`, `killall monodrive`, or kill a PID you found by matching a name or path. The user may be running Monodrive, Monocode or fsearch while you work. Kill only a PID you captured when you started the process.
 2. **Damaging the live index.** `~/Library/Application Support/FSearch` is shared by the installed Monodrive, its `monodrive mcp` and the fsearch CLI. Never delete it, edit its files, or point a test at it. Only `scripts/release` builds open it. Every other build is a dev build and keeps its index in `Monodrive (Dev)/FSearch`, cloned from the live one on first run. Stop what you started.
 3. **Crawling the disk by accident.** Starting the index on a machine without one crawls the whole disk: minutes of CPU and several hundred MB of disk and memory. The app starts it at launch, as Spacedrive does, so every window you open loads or builds it; only onboarding holds it back, on a Mac with no saved index and no Full Disk Access, until the access is granted or onboarding closes. Run the app only when you need it, and stop it by PID. Tests must never call `Index::start`, and the MCP server starts it on its first search, since each agent session runs its own server.
-4. **Editing `vendor/`.** `vendor/gpui-pre*` is Monocode's patched GPUI. Sync it from Monocode when bumping GPUI; don't fix things in place.
+4. **Editing `vendor/`.** `vendor/gpui-pre*` is gpui-pre, a weekly crates.io snapshot of Zed's GPUI, with Monodrive's patches, which began as Monocode's: the Metal renderer's backdrop blur, background compositing and drop-shadow clipping, content zoom, the file drag's hand-off and image, the pointing hand for clickable roles, font-weight matching, and no screen capture. Patch it only for something Monodrive needs, say so in the file's header, and bump it by merging the next gpui-pre release over the patched copy, with the published crates as the merge base.
 5. **Driving the user's copy.** `agent-desktop --app Monodrive` can match the app the user has open. Only target the name `scripts/agent-app start` prints, and never pass `--headed`, or use `focus-window`, `launch --activate` or `close-app`: they take the user's focus or quit their app. Opening a file, Reveal in Finder, Open in Terminal and Open With bring another app forward, so avoid them too. The app's Copy and agent-desktop's clipboard commands change the user's real clipboard.
 
 ## Hit every surface
@@ -48,7 +48,7 @@ The most common defect is a change that works on the path you tested and is miss
 - `website/` is monodrive.app, an Astro site built with bun. `.github/workflows/website.yml` typechecks it on pull requests and deploys it to Cloudflare from main. Its `WindowDemo` redraws the app's window from `DESIGN.md` over sample files, so a change to the window's layout may need it too.
 - `crates/monodrive-bench` compares Monodrive with what people use instead, through `scripts/bench`. It has no GPUI and never starts the index.
 - `assets/` holds the app icon, its Icon Composer project and the PNGs `scripts/icons` exports from it, and the installer window's background. See `assets/README.md`.
-- `vendor/` is the patched GPUI from Monocode (see rule 4).
+- `vendor/` is the patched GPUI (see rule 4).
 
 ## Design
 
@@ -56,7 +56,7 @@ Read `DESIGN.md` before any UI work. It sets the shapes, sizes, type, colors and
 
 ## Reusing Monocode
 
-The look comes from Monocode's GPUI app, `crates/monocode-gpui` on the `mc/migrate-monocode-to-gpui` branch. `vendor/` was synced from that branch at 7a6ea059. Prefer porting its components (`popover.rs`, `modal.rs`, the settings palettes) over writing new ones, strip their Monocode-specific dependencies when you do, and rebuild them on `theme.rs`'s controls. Keep its conventions where `DESIGN.md` doesn't say otherwise: content ink at varying alpha (`theme::content`) instead of fixed greys, 32 pt sidebar rows, 24 pt chrome buttons, and the 40 pt title bar. Monocode's radii don't carry over.
+The look comes from Monocode's GPUI app, `crates/monocode-gpui` on the `mc/migrate-monocode-to-gpui` branch. Prefer porting its components (`popover.rs`, `modal.rs`, the settings palettes) over writing new ones, strip their Monocode-specific dependencies when you do, and rebuild them on `theme.rs`'s controls. Keep its conventions where `DESIGN.md` doesn't say otherwise: content ink at varying alpha (`theme::content`) instead of fixed greys, 32 pt sidebar rows, 24 pt chrome buttons, and the 40 pt title bar. Monocode's radii don't carry over.
 
 ## Running
 

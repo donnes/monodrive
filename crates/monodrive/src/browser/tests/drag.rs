@@ -7,8 +7,8 @@ use crate::browser::pane::drag::{SPRING_DELAY, Spot};
 use crate::browser::pane::rows::grid_cell;
 use crate::browser::*;
 use gpui::{
-    ExternalDragPayload, ExternalPaths, FileDropEvent, Modifiers, ScrollDelta, ScrollWheelEvent,
-    TestAppContext, TouchPhase, VisualTestContext, point,
+    ExternalDragPayload, ExternalPaths, FileDropEvent, Modifiers, ScrollDelta, ScrollEvent,
+    ScrollSource, TestAppContext, TouchPhase, VisualTestContext, point,
 };
 
 /// Draws a frame, as the test platform doesn't on its own: what offers a
@@ -371,11 +371,12 @@ fn scrolling_under_a_resting_drag_retargets_it_and_a_stale_target_takes_nothing(
     let (browser, cx) = browse(&tall, cx);
     let (source, over) = (row(&browser, 1, cx), row(&browser, 5, cx));
     let scroll = |down: f32, cx: &mut VisualTestContext| {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: over,
             delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
         });
         draw(cx);
     };

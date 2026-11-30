@@ -327,7 +327,8 @@ impl LocalSend {
         if let Some(receiver) = self.receiver.take() {
             for offer in self.offers.drain(..) {
                 receiver.answer(&offer.id, false);
-                cx.dismiss_system_notification(&offer_tag(&offer.id));
+                cx.dismiss_system_notification(&offer_tag(&offer.id))
+                    .detach();
             }
             self.retiring
                 .lock()
@@ -350,7 +351,7 @@ impl LocalSend {
             Event::Withdrawn(id) => {
                 if let Some(at) = self.offers.iter().position(|offer| offer.id == id) {
                     let offer = self.offers.remove(at);
-                    cx.dismiss_system_notification(&offer_tag(&id));
+                    cx.dismiss_system_notification(&offer_tag(&id)).detach();
                     self.say(format!("{} stopped asking.", offer.from), false, None, cx);
                 }
             }
@@ -459,7 +460,7 @@ impl LocalSend {
             return;
         };
         let offer = self.offers.remove(at);
-        cx.dismiss_system_notification(&offer_tag(id));
+        cx.dismiss_system_notification(&offer_tag(id)).detach();
         if let Some(receiver) = &self.receiver {
             receiver.answer(id, accept);
         }

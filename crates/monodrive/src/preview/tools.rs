@@ -1640,7 +1640,7 @@ impl PreviewView {
                     }
                 }),
             )
-            .on_scroll_wheel(cx.listener(move |this, event, _, cx| {
+            .on_scroll(cx.listener(move |this, event, _, cx| {
                 this.scrolled(event, source, cx);
             }))
             // Cropping, the picture steps in from the edges, so the frame's

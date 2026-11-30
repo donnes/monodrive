@@ -779,7 +779,7 @@ impl PreviewView {
                     gpui::CursorStyle::OpenHand
                 })
             })
-            .on_scroll_wheel(cx.listener(move |this, event, _, cx| {
+            .on_scroll(cx.listener(move |this, event, _, cx| {
                 this.scrolled(event, source, cx);
             }))
             .on_mouse_down(
@@ -835,7 +835,7 @@ impl PreviewView {
     /// ⌘-scroll zooms what's shown, and scrolling moves it once zoomed.
     pub(super) fn scrolled(
         &mut self,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         image: (f32, f32),
         cx: &mut Context<Self>,
     ) {

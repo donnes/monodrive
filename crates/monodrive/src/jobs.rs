@@ -611,7 +611,7 @@ impl Jobs {
         .track_scroll(scroll)
         .h(px(count.min(ITEMS_SHOWN) as f32 * theme::ROW_HEIGHT))
         .mb(px(theme::ROW_GAP))
-        .on_scroll_wheel(cx.listener(move |this, _, _, _| {
+        .on_scroll(cx.listener(move |this, _, _, _| {
             if let Some(listed) = this.listed.get_mut(&id) {
                 listed.follows = false;
             }

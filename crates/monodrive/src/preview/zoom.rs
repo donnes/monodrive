@@ -3,7 +3,7 @@
 //! land on the same frame and can stand in for each other.
 
 use block2::RcBlock;
-use gpui::{Bounds, Pixels, Point, ScrollWheelEvent, Window, point, px};
+use gpui::{Bounds, Pixels, Point, ScrollEvent, Window, point, px};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -108,7 +108,7 @@ impl Zoom {
     /// `None` leaves the scroll to whatever's under it.
     pub fn scrolled(
         self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         bounds: Bounds<Pixels>,
         image: (f32, f32),
     ) -> Option<Self> {

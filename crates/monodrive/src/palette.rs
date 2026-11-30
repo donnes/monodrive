@@ -20,8 +20,8 @@ use crate::theme::{self, ButtonLook, Elevation, content, icon, row_icon_button};
 use crate::workspace;
 use gpui::{
     Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    KeyContext, MouseButton, Role, ScrollHandle, SharedString, Task, Window, actions, div, point,
-    prelude::*, px,
+    KeyBindingContextPredicate, KeyContext, MouseButton, Role, ScrollHandle, SharedString, Task,
+    Window, actions, div, point, prelude::*, px,
 };
 use monodrive_core::cloud::CloudFolder;
 use monodrive_core::entries::{Entry, Kind};
@@ -33,6 +33,7 @@ use monodrive_core::servers;
 use monodrive_core::volumes::Volume;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 actions!(palette, [Up, Down, Run, Dismiss, OpenPage, Leave, Forget]);
@@ -55,9 +56,16 @@ pub fn bind(cx: &mut App) {
         ),
     ]);
     // The Browser context, where Eject is bound, gives way to a sheet.
-    for keys in commands::shortcuts_of(Eject.name(), cx) {
-        cx.bind_keys([KeyBinding::new(&keys, Eject, context)]);
-    }
+    let palette = KeyBindingContextPredicate::parse("Palette")
+        .ok()
+        .map(Rc::new);
+    let eject: Vec<_> = commands::shortcuts_of(Eject.name(), cx)
+        .iter()
+        .filter_map(|keys| {
+            KeyBinding::load(keys, Box::new(Eject), palette.clone(), false, None, cx).ok()
+        })
+        .collect();
+    cx.bind_keys(eject);
 }
 
 pub enum PaletteEvent {

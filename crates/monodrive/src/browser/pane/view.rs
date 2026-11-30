@@ -30,8 +30,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, Entity,
     FocusHandle, Focusable, FontWeight, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollStrategy, ScrollWheelEvent, Subscription, Window, canvas,
-    div, px, uniform_list,
+    MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription, Window, canvas, div,
+    px, uniform_list,
 };
 use monodrive_core::cloud::CloudFolder;
 use monodrive_core::entries::{Sort, SortBy};
@@ -529,7 +529,7 @@ impl Pane {
                 // A trackpad scroll mid-drag moves the rows under the
                 // rectangle; sweep again once the list has scrolled.
                 let scrolled = this.clone();
-                window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, _| {
+                window.on_mouse_event(move |_: &ScrollEvent, phase, window, _| {
                     if phase == DispatchPhase::Bubble {
                         let scrolled = scrolled.clone();
                         window.on_next_frame(move |_, cx| {
