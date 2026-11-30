@@ -5046,16 +5046,6 @@ impl Window {
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
-        let element = self.cover_bounds(bounds);
-        // Modified by Monodrive: drop shadows don't use their corner radii, so
-        // they carry the element's bounds there, for the Metal shader to leave
-        // the element's own area unpainted as CSS does.
-        let element = Corners {
-            top_left: element.origin.x,
-            top_right: element.origin.y,
-            bottom_right: element.size.width,
-            bottom_left: element.size.height,
-        };
         for shadow in shadows {
             if shadow.inset {
                 continue;
@@ -5072,7 +5062,7 @@ impl Window {
                 // Leave room for the tail of the blur.
                 bounds: shape_bounds.dilate(blur_radius * 3.),
                 content_mask,
-                corner_radii: element,
+                corner_radii: Corners::default(),
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
                 shape_corner_radii: corner_radii.scale(scale_factor),

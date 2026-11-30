@@ -376,20 +376,16 @@ impl SettingsView {
         let id = id.into();
         let handle = self.handle(id.clone(), cx).tab_stop(enabled);
         let probes = self.probes.clone();
-        control
-            .relative()
-            .track_focus(&handle)
-            .focus_visible(|s| s.shadow(focus_ring()))
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        probes.borrow_mut().insert(id.clone(), bounds);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
+        focus_ring(control.relative().track_focus(&handle), &handle).child(
+            canvas(
+                move |bounds, _, _| {
+                    probes.borrow_mut().insert(id.clone(), bounds);
+                },
+                |_, _, _, _| {},
             )
+            .absolute()
+            .size_full(),
+        )
     }
 
     /// Scrolls the page so the focused control shows, after Tab moved to it.
@@ -1119,7 +1115,7 @@ fn toggle(
     on: bool,
     set: fn(&mut Preferences, bool),
 ) -> Stateful<Div> {
-    theme::switch(on)
+    theme::switch(on, true)
         .id(id)
         .role(Role::Switch)
         .aria_label(label)

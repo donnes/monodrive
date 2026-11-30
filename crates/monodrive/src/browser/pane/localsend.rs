@@ -831,7 +831,7 @@ impl Pane {
             .border_color(content(0.06))
             .text_size(px(theme::TEXT_SMALL))
             .child(
-                theme::switch(on)
+                theme::switch(on, true)
                     .id("localsend-receive")
                     .role(Role::Switch)
                     .aria_label("Receive files")

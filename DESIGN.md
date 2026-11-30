@@ -211,7 +211,7 @@ Ink is the theme's content color at a fixed alpha, through `content()`. Nothing 
 |---|---|
 | Hover | A filled button goes from 0.08 to 0.14, or to 0.9 opacity if it's accent or red. A bare control gains the 0.08 fill. Rows gain 0.08. |
 | Pressed | Buttons only: 0.2 fill, or 0.8 opacity. |
-| Keyboard focus | `focus_ring()`, 2.5 pt of accent outside the shape. Fields show it as an accent outline. Every Tab stop shows one. |
+| Keyboard focus | `focus_ring`, 2.5 pt of accent outside the shape. Fields show it as an accent outline. Every Tab stop shows one. |
 | Selected, where the keys are | Accent fill, `on_accent` ink. |
 | Selected, keys elsewhere | 0.14 fill, primary ink, as Finder greys its selection. |
 | You are here (sidebar, Settings pages) | 0.14 fill, primary ink. |
@@ -274,12 +274,12 @@ A button that shows only an icon names itself while the pointer rests on it, as 
 All in `theme.rs`, except motion, which `motion.rs` holds and Motion describes. Each returns an element the caller extends.
 
 - `RADIUS_ROW`, `RADIUS_CARD`, `RADIUS_THUMB`; `TEXT_CAPTION`, `TEXT_SMALL`, `TEXT_BODY`, `TEXT_TITLE`; `TITLE_BAR_HEIGHT`, `PATH_BAR_HEIGHT`, `PANE_INSET`, `CARD_INSET`, `CARD_PADDING`, `CARD_TEXT_PADDING`, `ROW_HEIGHT`, `TALL_ROW_HEIGHT`, `SIDEBAR_ROW_HEIGHT`, `ROW_GAP`, `BUTTON_HEIGHT`, `FIELD_HEIGHT`.
-- `content`, `accent`, `on_accent`, `danger`, `danger_fill`, `on_danger`, `success`, `scrim`, `well`, `knob`, `raised`, `card_fill`: colors. `focus_ring`, `knob_shadow`, `raised_shadow`: shadows.
+- `content`, `accent`, `on_accent`, `danger`, `danger_fill`, `on_danger`, `success`, `scrim`, `well`, `knob`, `raised`, `card_fill`: colors. `knob_shadow`, `raised_shadow`: shadows. `focus_ring(control, focus)` rings a Tab stop.
 - `text_button(id, label, look)`: the usual button. `button(id, look)` is its frame, for a label with an icon or one that changes. `ButtonLook` is `Secondary`, `Primary`, `Destructive`, `Caution`, `Ghost` or `Disabled`.
 - `icon_button(id, label, path, enabled)` in chrome, `row_icon_button(id, label, path, ink)` inside a row, `circle_button(id, label, side)` for a circle with other contents, such as the jobs ring.
 - `pane_bar(height)`: a bar at a pane's top or bottom.
 - `field(border)`: a text field's outline.
-- `switch(on)`: a switch's look, without its role or handlers.
+- `switch(on, enabled)`: a switch's look, without its role or handlers. A disabled one is dimmed.
 - `checkbox(on)`: a checkbox's 14 pt box, without its role, label or handlers. It goes inside a ghost `button` whose label follows it, as the preview's Prettify does.
 - `row_slot(id)`: where a stacked row's role and handlers go, gap included. `row(active)`: the row inside it, in a menu, picker or popover. `row_muted(active)` is its secondary ink. `destructive_row(active)` and `destructive_ink(active)` are the same for a command marked `destructive`.
 - `drop_outline()`: what a drop would land on, over it; the caller gives it the shape's radius. `insertion_line()`: where a drop would land between stacked rows, in the gap under the row above.

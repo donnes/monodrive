@@ -661,9 +661,7 @@ impl Onboarding {
             .entry(id)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        control
-            .track_focus(&handle)
-            .focus_visible(|s| s.shadow(theme::focus_ring()))
+        theme::focus_ring(control.track_focus(&handle), &handle)
     }
 
     fn button(

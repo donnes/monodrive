@@ -1,7 +1,7 @@
 // Copyright 2022 - 2025 Zed Industries, Inc.
 // SPDX-License-Identifier: Apache-2.0
-// Modified by Monocode and Monodrive for shadow clipping, dash rhythm,
-// backdrop blur and background compositing.
+// Modified by Monocode and Monodrive for dash rhythm, backdrop blur and
+// background compositing.
 #include <metal_stdlib>
 #include <simd/simd.h>
 
@@ -611,15 +611,6 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     float element_distance =
         quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
     alpha *= saturate(0.5 - element_distance);
-  } else {
-    // A drop shadow carries its element's bounds in its corner radii, and like
-    // CSS box-shadow it paints only outside the element, so it never tints a
-    // translucent or unfilled box from below.
-    Corners_ScaledPixels carried = shadow.corner_radii;
-    Bounds_ScaledPixels element = {{carried.top_left, carried.top_right},
-                                   {carried.bottom_right, carried.bottom_left}};
-    alpha *= saturate(0.5 + quad_sdf(input.position.xy, element,
-                                     shadow.shape_corner_radii));
   }
 
   return input.color * float4(1., 1., 1., alpha);

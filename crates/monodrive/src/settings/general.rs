@@ -265,12 +265,11 @@ impl SettingsView {
             self.focusable(
                 "show-in-finder",
                 enabled,
-                theme::switch(on)
+                theme::switch(on, enabled)
                     .id("show-in-finder")
                     .role(Role::Switch)
                     .aria_label(LABEL)
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .when(!enabled, |d| d.opacity(0.4))
                     .when(enabled, |d| {
                         d.cursor_pointer().on_click(
                             cx.listener(move |_, _, _, cx| Self::ask_finder(Some(!on), cx)),
@@ -335,12 +334,11 @@ impl SettingsView {
         let switch = if enabled {
             toggle(id, label, on, set)
         } else {
-            theme::switch(on)
+            theme::switch(on, false)
                 .id(id)
                 .role(Role::Switch)
                 .aria_label(label)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .opacity(0.4)
         };
         self.focusable(id, enabled, switch, cx)
     }

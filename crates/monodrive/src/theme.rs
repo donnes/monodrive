@@ -5,9 +5,9 @@
 use crate::palettes::{self, Syntax};
 use crate::preferences::{Preferences, Theme};
 use gpui::{
-    Bounds, BoxShadow, Context, Div, ElementId, FontWeight, Hsla, MouseButton, PathBuilder, Pixels,
-    Role, SharedString, Stateful, Svg, Window, WindowBackgroundAppearance, WindowControlArea,
-    canvas, div, point, prelude::*, px, rgb, svg,
+    AbsoluteLength, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, ElementId, FocusHandle,
+    FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Role, SharedString, Stateful, Svg, Window,
+    WindowBackgroundAppearance, WindowControlArea, canvas, div, point, prelude::*, px, rgb, svg,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -276,9 +276,46 @@ pub fn blurred_letter() -> Vec<BoxShadow> {
     ]
 }
 
-/// The keyboard focus ring: the accent, just outside the control's shape.
-pub fn focus_ring() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(0.), accent().opacity(0.8)).spread_radius(px(2.5))]
+/// Shows the keyboard focus ring around `control` while `focus` has the
+/// keyboard's focus: the accent, just outside the control's shape. A ring
+/// rather than a shadow, which would show through a translucent fill.
+pub fn focus_ring(mut control: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
+    const WIDTH: Pixels = px(2.5);
+    let radii = control.style().corner_radii.clone();
+    if control.style().position.is_none() {
+        control = control.relative();
+    }
+    let focus = focus.clone();
+    control.child(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                if !focus.is_focused(window) || !window.last_input_was_keyboard() {
+                    return;
+                }
+                let rem = window.rem_size();
+                let outside = |radius: Option<AbsoluteLength>| {
+                    radius.map_or(WIDTH, |r| r.to_pixels(rem) + WIDTH)
+                };
+                window.paint_quad(
+                    gpui::outline(
+                        bounds.dilate(WIDTH),
+                        accent().opacity(0.8),
+                        BorderStyle::Solid,
+                    )
+                    .border_widths(WIDTH)
+                    .corner_radii(Corners {
+                        top_left: outside(radii.top_left),
+                        top_right: outside(radii.top_right),
+                        bottom_right: outside(radii.bottom_right),
+                        bottom_left: outside(radii.bottom_left),
+                    }),
+                );
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 pub fn knob_shadow() -> Vec<BoxShadow> {
@@ -578,7 +615,7 @@ pub fn checkbox(on: bool) -> Div {
 }
 
 /// A switch's look: its handlers and role belong to whoever uses it.
-pub fn switch(on: bool) -> Div {
+pub fn switch(on: bool, enabled: bool) -> Div {
     div()
         .relative()
         .flex_shrink_0()
@@ -586,6 +623,7 @@ pub fn switch(on: bool) -> Div {
         .h(px(20.))
         .rounded_full()
         .bg(if on { accent() } else { content(0.2) })
+        .when(!enabled, |d| d.opacity(0.4))
         .child(
             div()
                 .absolute()
@@ -594,7 +632,15 @@ pub fn switch(on: bool) -> Div {
                 .size(px(16.))
                 .rounded_full()
                 .bg(knob())
-                .shadow(knob_shadow()),
+                // A dimmed knob would show its shadow through, so it keeps
+                // only the shadow's outline, drawn on top.
+                .map(|d| {
+                    if enabled {
+                        d.shadow(knob_shadow())
+                    } else {
+                        d.border_1().border_color(black(0.25))
+                    }
+                }),
         )
 }
 

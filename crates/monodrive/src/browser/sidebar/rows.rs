@@ -876,12 +876,14 @@ impl Browser {
                         cx,
                     ))
                     .child(
-                        theme::tip(
-                            icon_button("settings", "Settings", "settings", true),
-                            "Settings",
+                        theme::focus_ring(
+                            theme::tip(
+                                icon_button("settings", "Settings", "settings", true),
+                                "Settings",
+                            )
+                            .track_focus(&self.settings_focus),
+                            &self.settings_focus,
                         )
-                        .track_focus(&self.settings_focus)
-                        .focus_visible(|s| s.shadow(theme::focus_ring()))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(OpenSettings), cx)
                         }),

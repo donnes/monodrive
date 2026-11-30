@@ -196,9 +196,7 @@ impl BatchRename {
             .entry(id)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        control
-            .track_focus(&handle)
-            .focus_visible(|s| s.shadow(theme::focus_ring()))
+        theme::focus_ring(control.track_focus(&handle), &handle)
     }
 
     /// What `path`'s row shows, once a preview has it.
@@ -1377,7 +1375,7 @@ impl Pane {
                             cx.notify();
                         }
                     }))
-                    .child(theme::switch(!off))
+                    .child(theme::switch(!off, true))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
