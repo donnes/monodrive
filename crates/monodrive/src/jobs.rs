@@ -74,6 +74,9 @@ pub struct Jobs {
     _heard: Option<Task<()>>,
     /// The owner is asked again each `CHECK`.
     watching: bool,
+    /// The journal changed while the owner was being asked, so its answer
+    /// may be older than the change.
+    poked: bool,
     watch: Option<Task<()>>,
     /// Repaints a Download button as its download starts and ends.
     _downloads: Option<Subscription>,
@@ -125,7 +128,9 @@ impl Jobs {
 
     /// Something changed the owner's journal, maybe an agent's new job.
     fn poke(&mut self, cx: &mut Context<Self>) {
-        if !self.watching {
+        if self.watching {
+            self.poked = true;
+        } else {
             self.watch(cx);
         }
     }
@@ -148,7 +153,9 @@ impl Jobs {
                     .await;
                 let more = this.update(cx, |this, cx| {
                     this.take(jobs, cx);
-                    this.watching = this.open || this.jobs.iter().any(|job| job.state.active());
+                    this.watching = std::mem::take(&mut this.poked)
+                        || this.open
+                        || this.jobs.iter().any(|job| job.state.active());
                     this.watching
                 });
                 if !matches!(more, Ok(true)) {
@@ -978,6 +985,7 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use monodrive_core::ops::Task as Item;
+    use std::sync::{Arc, Mutex};
 
     fn job(id: u64, state: State, started: u64) -> Job {
         run(id, id, state, started)
@@ -1103,5 +1111,45 @@ mod tests {
         assert!(shown(cx));
         cx.executor().advance_clock(LINGER);
         assert!(!shown(cx));
+    }
+
+    #[gpui::test]
+    fn an_agent_job_queued_while_the_window_checks_still_shows(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ops::Paths {
+            state: dir.path().join("state"),
+            settings: dir.path().join("settings.json"),
+            trash: dir.path().join("Trash"),
+        };
+        let owner = ops::Owner::bind(paths.clone()).unwrap();
+        let serving = std::thread::spawn(move || owner.serve());
+        let window = ops::Client::new(paths.clone(), None);
+        cx.update(|cx| cx.set_global(Operations(Arc::new(Mutex::new(window)))));
+        let (draft, inbox) = (dir.path().join("draft.txt"), dir.path().join("Inbox"));
+        std::fs::write(&draft, "draft").unwrap();
+        std::fs::create_dir(&inbox).unwrap();
+        let jobs = cx.new(|_| Jobs::new());
+        // The window asks, and the owner answers before the agent's copy.
+        jobs.update(cx, |jobs, cx| jobs.watch(cx));
+        cx.executor().tick();
+        cx.executor().tick();
+        let mut agent = ops::Client::new(paths, None);
+        let copy = Request::Copy {
+            paths: vec![draft],
+            into: inbox,
+            conflict: Conflict::default(),
+        };
+        agent.submit(Origin::Agent { client: None }, copy).unwrap();
+        // The copy's journal change reaches the window before that answer.
+        jobs.update(cx, |jobs, cx| jobs.poke(cx));
+        cx.run_until_parked();
+        let listed = |cx: &mut TestAppContext| jobs.read_with(cx, |jobs, _| jobs.jobs.len());
+        assert_eq!(listed(cx), 0);
+        cx.executor().advance_clock(CHECK);
+        cx.run_until_parked();
+        assert_eq!(listed(cx), 1);
+        drop(agent);
+        cx.update(|cx| drop(cx.remove_global::<Operations>()));
+        serving.join().unwrap().unwrap();
     }
 }
