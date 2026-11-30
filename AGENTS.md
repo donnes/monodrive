@@ -1,6 +1,6 @@
 # Monodrive
 
-Monodrive is a fast file manager for macOS, with Linux and then Windows planned ([RFC #145](https://github.com/donnes/monodrive/issues/145)), in the spirit of Spacedrive and a replacement for Finder. It is a native Rust app built with GPUI, styled like Monocode, and searches the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents get the same index instead of Spotlight or `find`.
+Monodrive is a fast file manager for macOS, with Linux ([RFC #145](https://github.com/donnes/monodrive/issues/145)) and then Windows ([RFC #149](https://github.com/donnes/monodrive/issues/149)) planned, in the spirit of Spacedrive and a replacement for Finder. It is a native Rust app built with GPUI, styled like Monocode, and searches the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents get the same index instead of Spotlight or `find`.
 
 ## What we never compromise on
 
