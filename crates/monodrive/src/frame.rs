@@ -4,7 +4,6 @@
 use crate::preferences::{Frame, WindowSize};
 use crate::traffic_lights;
 use gpui::{App, Bounds, Pixels, Size, Window, point, px};
-use objc2_app_kit::NSEvent;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 pub const MIN_WIDTH: f32 = 720.;
@@ -152,11 +151,6 @@ fn resize(size: WindowSize, in_place: bool, window: &Window, cx: &App) {
     cx.foreground_executor()
         .spawn(async move { ns_window.setFrame_display_animate(rect, true, false) })
         .detach();
-}
-
-/// Whether a mouse button is down, as it is all through a window drag.
-pub fn mouse_held() -> bool {
-    NSEvent::pressedMouseButtons() != 0
 }
 
 fn bounds(rect: NSRect) -> Bounds<Pixels> {

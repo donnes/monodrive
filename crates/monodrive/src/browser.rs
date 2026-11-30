@@ -997,7 +997,7 @@ impl Browser {
         self.display_fit = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(FRAME_SETTLE).await;
-                if !crate::frame::mouse_held() {
+                if !crate::held::any_button() {
                     break;
                 }
             }

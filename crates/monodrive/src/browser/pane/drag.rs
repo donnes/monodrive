@@ -24,7 +24,6 @@ use gpui::{
 use monodrive_core::entries::{Entry, Kind};
 use monodrive_core::localsend::Device;
 use monodrive_core::remote::RemotePath;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -293,12 +292,7 @@ pub(in crate::browser) fn held_keys(window: &Window) -> Modifiers {
     if crate::traffic_lights::ns_window(window).is_none() {
         return window.modifiers();
     }
-    let flags = NSEvent::modifierFlags_class();
-    Modifiers {
-        alt: flags.contains(NSEventModifierFlags::Option),
-        platform: flags.contains(NSEventModifierFlags::Command),
-        ..Modifiers::default()
-    }
+    crate::held::drop_keys()
 }
 
 impl Session {

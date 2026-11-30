@@ -7,6 +7,7 @@ mod markdown;
 mod media;
 mod selection;
 mod syntax;
+mod system;
 mod tools;
 mod zoom;
 
@@ -14,7 +15,6 @@ pub use tools::Saved;
 
 use crate::commands::{ClearSearch, OpenSelected};
 use crate::downloads::{self, Changed, State};
-use crate::native_view::Host;
 use crate::theme::{self, ButtonLook, content, danger, text_button};
 use gpui::{
     App, Asset, Bounds, Context, CursorStyle, Div, FontWeight, HighlightStyle, InteractiveText,
@@ -29,11 +29,6 @@ use monodrive_core::archives::Archive;
 use monodrive_core::cloud;
 use monodrive_core::preview::{self, Kind, TEXT_LIMIT};
 use monodrive_core::thumbnails;
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_foundation::{NSRect, NSString, NSURL};
-use objc2_quick_look_ui::QLPreviewView;
 use selection::{Caret, Selection, highlighted, line, word};
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -43,6 +38,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use syntax::{Line, Spans};
+use system::SystemView;
 use zoom::{Zoom, place};
 
 /// Pixels asked for at 100%, as a picture's own size isn't known beforehand.
@@ -114,7 +110,6 @@ enum Body {
     Html,
 }
 
-type SystemView = (Host<QLPreviewView>, PathBuf);
 type Secrets = Arc<Vec<Option<Range<usize>>>>;
 
 pub struct PreviewView {
@@ -157,7 +152,6 @@ pub struct PreviewView {
     dragging_text: bool,
     /// The edit row's width, which decides what fits in it.
     row_width: Rc<Cell<f32>>,
-    /// The system's view, and the file it's on.
     native: Rc<RefCell<Option<SystemView>>>,
     player: Rc<RefCell<Option<Player>>>,
     page: Rc<RefCell<Option<Page>>>,
@@ -423,8 +417,8 @@ impl PreviewView {
         if self.covered != covered {
             self.covered = covered;
             if covered {
-                if let Some((host, _)) = self.native.borrow().as_ref() {
-                    host.hide();
+                if let Some(native) = self.native.borrow().as_ref() {
+                    native.hide();
                 }
                 if let Some(player) = self.player.borrow().as_ref() {
                     player.hide();
@@ -1186,15 +1180,10 @@ impl PreviewView {
                 }
                 let mut native = native.borrow_mut();
                 if native.is_none() {
-                    *native = quick_look_view(window).map(|host| (host, PathBuf::new()));
+                    *native = SystemView::new(window);
                 }
-                if let Some((host, shown)) = native.as_mut() {
-                    // Paint runs often, and setting it reloads the file.
-                    if *shown != path {
-                        set_item(&host.view, &path, folder);
-                        shown.clone_from(&path);
-                    }
-                    host.place(bounds, window);
+                if let Some(native) = native.as_mut() {
+                    native.show(&path, folder, bounds, window);
                 }
             },
         )
@@ -1287,24 +1276,6 @@ fn drop_body(body: Body, cx: &mut App) {
 /// app's windows, as `drop_image` can't reach it during its own update.
 pub(super) fn give_back_image(image: Arc<RenderImage>, cx: &mut App) {
     cx.defer(move |cx| cx.drop_image(image, None));
-}
-
-/// `None` without a window on the main thread, as in tests.
-fn quick_look_view(window: &Window) -> Option<Host<QLPreviewView>> {
-    let mtm = MainThreadMarker::new()?;
-    let zero = NSRect::ZERO;
-    // SAFETY: the designated initializer, on the main thread.
-    let view = unsafe { QLPreviewView::initWithFrame(QLPreviewView::alloc(mtm), zero) }?;
-    Host::new(view, true, window)
-}
-
-fn set_item(view: &Retained<QLPreviewView>, path: &Path, folder: bool) {
-    let path = NSString::from_str(&path.to_string_lossy());
-    let url = NSURL::fileURLWithPath_isDirectory(&path, folder);
-    let item: Retained<ProtocolObject<dyn objc2_quick_look_ui::QLPreviewItem>> =
-        ProtocolObject::from_retained(url);
-    // SAFETY: paint runs on the main thread, and a URL is a preview item.
-    unsafe { view.setPreviewItem(Some(&item)) };
 }
 
 fn read(path: &Path, side: u32) -> Body {

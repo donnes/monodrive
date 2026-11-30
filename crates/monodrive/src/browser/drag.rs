@@ -14,7 +14,6 @@ use gpui::{
     Context, Div, DragMoveEvent, Entity, ExternalPaths, FontWeight, Window, div, prelude::*, px,
 };
 use monodrive_core::localsend::Outgoing;
-use objc2_app_kit::NSEvent;
 use std::path::PathBuf;
 
 impl Browser {
@@ -240,8 +239,7 @@ impl Browser {
         let watch = cx.spawn_in(window, async move |_, cx| {
             loop {
                 cx.background_executor().timer(BUTTON_CHECK).await;
-                let held = NSEvent::pressedMouseButtons() & 1 != 0;
-                if !held {
+                if !crate::held::left_button() {
                     let _ = cx.update(release_lost_drag);
                     return;
                 }

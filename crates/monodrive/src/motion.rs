@@ -8,6 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) fn system_reduces() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Appearing: a sheet, a toast.
 pub(crate) const ENTER: Duration = Duration::from_millis(200);
 /// Leaving, faster than appearing: the person has moved on.

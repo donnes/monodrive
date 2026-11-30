@@ -16,6 +16,7 @@ pub mod finder;
 pub mod format;
 mod frame;
 mod goto;
+mod held;
 mod jobs;
 mod localsend;
 mod localsend_ask;
@@ -252,9 +253,7 @@ pub fn run(folder: Option<PathBuf>) {
         .detach();
         // Read at launch. GPUI's animations and the sidebar's slide skip
         // to where they end with it.
-        cx.set_reduce_motion(
-            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
-        );
+        cx.set_reduce_motion(motion::system_reduces());
         let index: SharedIndex = SharedIndex(Arc::default());
         let setup = Arc::new(onboarding::System::new(index.0.clone()));
         cx.set_global(index);
