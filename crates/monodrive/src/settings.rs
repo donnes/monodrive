@@ -23,8 +23,8 @@ use crate::preferences::{
     WindowSize, WorkspaceStyle,
 };
 use crate::theme::{
-    self, ButtonLook, Elevation, accent, content, focus_ring, icon, icon_button, knob, knob_shadow,
-    on_accent, text_button,
+    self, ButtonLook, Elevation, accent, content, focus_ring, icon, icon_button, knob, on_accent,
+    text_button,
 };
 use crate::workspace::Terminal;
 use gpui::{
@@ -855,7 +855,7 @@ impl SettingsView {
                                 .size(px(KNOB))
                                 .rounded_full()
                                 .bg(knob())
-                                .shadow(knob_shadow()),
+                                .map(|d| theme::knob_depth(d, disabled)),
                         )
                         .when(!disabled, |d| {
                             d.cursor_pointer().on_mouse_down(
@@ -1115,7 +1115,17 @@ fn toggle(
     on: bool,
     set: fn(&mut Preferences, bool),
 ) -> Stateful<Div> {
-    theme::switch(on, true)
+    dimmable_toggle(id, label, on, true, set)
+}
+
+fn dimmable_toggle(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    enabled: bool,
+    set: fn(&mut Preferences, bool),
+) -> Stateful<Div> {
+    theme::switch(on, enabled)
         .id(id)
         .role(Role::Switch)
         .aria_label(label)

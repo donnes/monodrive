@@ -171,17 +171,18 @@ impl SettingsView {
                     row(
                         "Main pane glass",
                         Some("Lets the file list show the desktop too."),
-                        div().when(light, |d| d.opacity(0.4)).child(self.focusable(
+                        self.focusable(
                             "main-pane-glass",
                             !light,
-                            toggle(
+                            dimmable_toggle(
                                 "main-pane-glass",
                                 "Main pane glass",
                                 p.main_pane_glass,
+                                !light,
                                 |p, on| p.main_pane_glass = on,
                             ),
                             cx,
-                        )),
+                        ),
                     ),
                 ],
             ),

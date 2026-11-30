@@ -5,9 +5,10 @@
 use crate::palettes::{self, Syntax};
 use crate::preferences::{Preferences, Theme};
 use gpui::{
-    AbsoluteLength, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, ElementId, FocusHandle,
-    FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Role, SharedString, Stateful, Svg, Window,
-    WindowBackgroundAppearance, WindowControlArea, canvas, div, point, prelude::*, px, rgb, svg,
+    AbsoluteLength, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, ElementId,
+    FocusHandle, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Role, SharedString, Stateful,
+    Svg, Window, WindowBackgroundAppearance, WindowControlArea, canvas, div, point, prelude::*, px,
+    rgb, svg,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -282,6 +283,7 @@ pub fn blurred_letter() -> Vec<BoxShadow> {
 pub fn focus_ring(mut control: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
     const WIDTH: Pixels = px(2.5);
     let radii = control.style().corner_radii.clone();
+    let borders = control.style().border_widths.clone();
     if control.style().position.is_none() {
         control = control.relative();
     }
@@ -294,28 +296,45 @@ pub fn focus_ring(mut control: Stateful<Div>, focus: &FocusHandle) -> Stateful<D
                     return;
                 }
                 let rem = window.rem_size();
-                let outside = |radius: Option<AbsoluteLength>| {
-                    radius.map_or(WIDTH, |r| r.to_pixels(rem) + WIDTH)
+                let length = |length: Option<AbsoluteLength>| {
+                    length.map_or(Pixels::ZERO, |length| length.to_pixels(rem))
                 };
+                // The canvas fills the control inside its border.
+                let ring = bounds
+                    .extend(Edges {
+                        top: length(borders.top),
+                        right: length(borders.right),
+                        bottom: length(borders.bottom),
+                        left: length(borders.left),
+                    })
+                    .dilate(WIDTH);
+                let radii = Corners {
+                    top_left: length(radii.top_left) + WIDTH,
+                    top_right: length(radii.top_right) + WIDTH,
+                    bottom_right: length(radii.bottom_right) + WIDTH,
+                    bottom_left: length(radii.bottom_left) + WIDTH,
+                }
+                .clamp_radii_for_quad_size(ring.size);
                 window.paint_quad(
-                    gpui::outline(
-                        bounds.dilate(WIDTH),
-                        accent().opacity(0.8),
-                        BorderStyle::Solid,
-                    )
-                    .border_widths(WIDTH)
-                    .corner_radii(Corners {
-                        top_left: outside(radii.top_left),
-                        top_right: outside(radii.top_right),
-                        bottom_right: outside(radii.bottom_right),
-                        bottom_left: outside(radii.bottom_left),
-                    }),
+                    gpui::outline(ring, accent().opacity(0.8), BorderStyle::Solid)
+                        .border_widths(WIDTH)
+                        .corner_radii(radii),
                 );
             },
         )
         .absolute()
         .inset_0(),
     )
+}
+
+/// A knob's shadow, or on a dimmed control only the shadow's outline, drawn
+/// on top: a dimmed knob would show its shadow through.
+pub fn knob_depth(knob: Div, dimmed: bool) -> Div {
+    if dimmed {
+        knob.border_1().border_color(black(0.25))
+    } else {
+        knob.shadow(knob_shadow())
+    }
 }
 
 pub fn knob_shadow() -> Vec<BoxShadow> {
@@ -632,15 +651,7 @@ pub fn switch(on: bool, enabled: bool) -> Div {
                 .size(px(16.))
                 .rounded_full()
                 .bg(knob())
-                // A dimmed knob would show its shadow through, so it keeps
-                // only the shadow's outline, drawn on top.
-                .map(|d| {
-                    if enabled {
-                        d.shadow(knob_shadow())
-                    } else {
-                        d.border_1().border_color(black(0.25))
-                    }
-                }),
+                .map(|d| knob_depth(d, !enabled)),
         )
 }
 
