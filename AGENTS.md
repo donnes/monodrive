@@ -1,6 +1,6 @@
 # Monodrive
 
-Monodrive is a fast file manager for macOS, and only macOS for now (Linux may come later; Windows never will), in the spirit of Spacedrive and a replacement for Finder. It is a native Rust app built with GPUI, styled like Monocode, and searches the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents get the same index instead of Spotlight or `find`.
+Monodrive is a fast file manager for macOS, with Linux and then Windows planned ([RFC #145](https://github.com/donnes/monodrive/issues/145)), in the spirit of Spacedrive and a replacement for Finder. It is a native Rust app built with GPUI, styled like Monocode, and searches the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents get the same index instead of Spotlight or `find`.
 
 ## What we never compromise on
 
@@ -38,7 +38,7 @@ The most common defect is a change that works on the path you tested and is miss
 - **MCP contract.** A tool's name, profile, schemas and error codes are a promise to agents (`docs/mcp.md`). Add, never rename or remove; `cargo test -p monodrive-core contract` says when a change breaks one, and refreshes `contract/v1.json` when it only adds. Commit the refreshed file.
 - **Entry points.** Something reachable by mouse usually needs a keybinding, and later a menu item and the command palette.
 - **Reverse states.** If you add a way in, add the way out and a way to see it. Search needs a way to clear it; going into a folder needs Back.
-- **macOS only.** Monodrive targets macOS alone for now and will never support Windows, so use AppKit and fsearch directly without `cfg` gates or fallbacks for other platforms. Match macOS conventions: ⌘ shortcuts, Finder's sizes and sort order, Trash instead of delete.
+- **macOS first.** Monodrive ships on macOS alone for now; Linux and then Windows are planned. Keep AppKit and other system calls in the boundary modules that hold them (`disk`, `workspace`, `traffic_lights` and the rest [RFC #145](https://github.com/donnes/monodrive/issues/145) lists), never in views or MCP tools, so a port adds a sibling there. Don't add `cfg` gates or fallbacks before a port needs them. Match macOS conventions: ⌘ shortcuts, Finder's sizes and sort order, Trash instead of delete.
 - **Permissions.** Without Full Disk Access, fsearch skips consent-gated folders instead of prompting. Features must degrade the same way, never block on a privacy prompt.
 
 ## Where code lives
@@ -110,4 +110,4 @@ The look comes from Monocode's GPUI app, `crates/monocode-gpui` on the `mc/migra
 
 ## Documentation
 
-Most changes need no documentation. Agents can read the code. Add a doc only for a decision or constraint that spans components and that the code can't show, and rewrite it when the decision changes instead of appending to it. Plans live in `.plans/`. Don't commit research notes or agent scratch files.
+Most changes need no documentation. Agents can read the code. Add a doc only for a decision or constraint that spans components and that the code can't show, and rewrite it when the decision changes instead of appending to it. Plans live in `.plans/`, which Git ignores; a proposal that needs discussion goes in a GitHub issue labeled `rfc`. Don't commit research notes or agent scratch files.

@@ -106,7 +106,7 @@ fsearch finds an accented word typed without its accent only at the start of a n
 
 On 2026-11-01 Spotlight found 0 of 5 names for `日本語` on the 10,000-entry corpus, through both `MDQuery` and `mdfind`, while `find` and `fd` found all 5. The same predicate found every such name on a home folder and on a 10-entry volume, so this is unexplained and may come from the benchmark, not Spotlight. The report keeps the query and the post image leaves it out until someone finds the cause.
 
-Still to build: content search, whole-disk first-index time, a new file becoming findable, memory and disk use, and what a person sees from keystroke to pixels, which needs screen capture and so a sign-off. The plan is [plan 24](../.plans/24-benchmarks-and-reports.md).
+Still to build: content search, whole-disk first-index time, a new file becoming findable, memory and disk use, and what a person sees from keystroke to pixels, which needs screen capture and so a sign-off.
 
 ## Remote sources
 

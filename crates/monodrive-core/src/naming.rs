@@ -1,6 +1,6 @@
 //! Names read from what text-based files say. No model: every source here is
-//! under 2 ms a file, and the fastest local model measured took over 600 ms
-//! (see `.plans/30-local-organize.md`). A name goes through the same checks as
+//! under 2 ms a file, and the fastest local model measured took over 600 ms.
+//! A name goes through the same checks as
 //! any rename, and nothing treats a file's text as an instruction.
 
 use crate::cloud;

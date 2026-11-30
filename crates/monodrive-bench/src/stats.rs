@@ -1,4 +1,4 @@
-//! What samples say. See the rules in `.plans/24-benchmarks-and-reports.md`.
+//! What samples say.
 
 use crate::format::SuiteRun;
 use crate::rng::Rng;

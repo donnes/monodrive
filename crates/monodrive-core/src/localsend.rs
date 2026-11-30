@@ -1,7 +1,6 @@
 //! LocalSend: finding devices nearby, sending them files, and receiving
 //! theirs, through LocalSend's own protocol core (v2.2). The window and the
-//! MCP server both call this. `.plans/31-localsend.md` and
-//! `docs/localsend.md` say how it fits together.
+//! MCP server both call this. `docs/localsend.md` says how it fits together.
 
 mod messages;
 mod nearby;
