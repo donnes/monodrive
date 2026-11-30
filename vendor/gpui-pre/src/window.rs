@@ -5204,6 +5204,12 @@ impl Window {
         if !has_background && !has_border {
             return;
         }
+        // Modified by Monodrive: split, an effect marker would reach the
+        // renderer once per piece.
+        if crate::scene::is_effect_marker(&quad) {
+            self.next_frame.scene.insert_primitive(quad);
+            return;
+        }
 
         let is_rectangle =
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();

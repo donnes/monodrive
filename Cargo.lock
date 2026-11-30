@@ -3444,7 +3444,6 @@ dependencies = [
  "chrono",
  "criterion",
  "gpui-pre",
- "gpui-pre-apple",
  "gpui-pre-platform",
  "image",
  "libc",

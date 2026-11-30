@@ -321,7 +321,7 @@ impl Backdrop {
 
     /// Brackets the image so the renderer fades, rounds and hazes it.
     fn mask(begin: bool, look: &Look) -> impl IntoElement {
-        let marker = gpui_apple::metal_renderer::background_mask_marker(
+        let marker = gpui::background_mask_marker(
             begin,
             look.empty,
             look.effect == Effect::Haze,

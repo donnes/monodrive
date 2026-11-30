@@ -911,6 +911,60 @@ pub fn backdrop_blur_sigma(quad: &Quad) -> Option<f32> {
         .then_some(color.l * BACKDROP_MAX_SIGMA)
 }
 
+// Modified by Monodrive: a background image, bracketed by two quads carrying
+// this marker. The renderer mixes what is drawn between them into what was
+// drawn before, with a fade, rounded corners and an optional haze.
+const BACKGROUND_BEGIN_HUE: f32 = 0.223_607;
+const BACKGROUND_END_HUE: f32 = 0.244_949;
+
+/// The border colour for the quads that begin and end a background image
+/// layer. Give them the layer's bounds and corner radii, and a 1px left border
+/// to carry the display scale.
+pub fn background_mask_marker(
+    begin: bool,
+    empty: bool,
+    haze: bool,
+    preview: bool,
+    opacity: f32,
+) -> Hsla {
+    let mode = if !haze {
+        if empty { 1. } else { 2. }
+    } else if preview {
+        5.
+    } else if empty {
+        3.
+    } else {
+        4.
+    };
+    Hsla {
+        h: if begin {
+            BACKGROUND_BEGIN_HUE
+        } else {
+            BACKGROUND_END_HUE
+        },
+        s: mode / 8.,
+        l: opacity.clamp(0., 1.),
+        a: 0.,
+    }
+}
+
+/// Whether `quad` begins (`true`) or ends (`false`) a background image layer,
+/// if it carries [`background_mask_marker`].
+pub fn background_marker(quad: &Quad) -> Option<bool> {
+    match quad.border_color {
+        Hsla { a, .. } if a != 0. => None,
+        Hsla { h, .. } if h == BACKGROUND_BEGIN_HUE => Some(true),
+        Hsla { h, .. } if h == BACKGROUND_END_HUE => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the renderer reads `quad` as an effect marker, whose bounds, radii
+/// and border widths it needs in one piece.
+pub(crate) fn is_effect_marker(quad: &Quad) -> bool {
+    backdrop_blur_sigma(quad).is_some() || background_marker(quad).is_some()
+}
+
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 #[expect(missing_docs)]

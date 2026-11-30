@@ -6,8 +6,8 @@ use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, DevicePixels, Hsla, PaintSurface, PaintedPath,
-    PrimitiveBatch, Quad, ScaledPixels, Scene, Size, backdrop_blur_sigma, point, quad_depth,
+    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
+    Quad, ScaledPixels, Scene, Size, backdrop_blur_sigma, background_marker, point, quad_depth,
     quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -1149,10 +1149,15 @@ impl MetalRenderer {
                     )
                 };
                 // A background may appear inside another layer.
-                while self.background_blurs.len() <= depth {
+                while self.background_blurs.len() < depth {
                     self.background_blurs.push((make()?, make()?));
                 }
-                self.background_blurs[depth] = (make()?, make()?);
+                let pair = (make()?, make()?);
+                if depth == self.background_blurs.len() {
+                    self.background_blurs.push(pair);
+                } else {
+                    self.background_blurs[depth] = pair;
+                }
             }
             touch(&mut self.background_blur_used, depth);
             let (soft, strong) = &self.background_blurs[depth];
@@ -1944,14 +1949,9 @@ fn effect(quad: &Quad) -> Option<Effect> {
     if let Some(sigma) = backdrop_blur_sigma(quad) {
         return Some(Effect::Backdrop(sigma));
     }
-    let color = quad.border_color;
-    if color.a != 0. {
-        return None;
-    }
-    match color.h {
-        BACKGROUND_BEGIN => Some(Effect::BackgroundBegin),
-        BACKGROUND_END => Some(Effect::BackgroundEnd),
-        _ => None,
+    match background_marker(quad)? {
+        true => Some(Effect::BackgroundBegin),
+        false => Some(Effect::BackgroundEnd),
     }
 }
 
@@ -1960,40 +1960,6 @@ struct BackgroundLayer {
     bounds: Bounds<ScaledPixels>,
     region: Option<Bounds<ScaledPixels>>,
     depth: usize,
-}
-
-const BACKGROUND_BEGIN: f32 = 0.223607;
-const BACKGROUND_END: f32 = 0.244949;
-
-/// A source-image layer with a view-local fade, four rounded corners and
-/// optional haze. Bracket the image with quads carrying this marker, and give
-/// them a 1px left border to carry the display scale.
-pub fn background_mask_marker(
-    begin: bool,
-    empty: bool,
-    haze: bool,
-    preview: bool,
-    opacity: f32,
-) -> Hsla {
-    let mode = if !haze {
-        if empty { 1. } else { 2. }
-    } else if preview {
-        5.
-    } else if empty {
-        3.
-    } else {
-        4.
-    };
-    Hsla {
-        h: if begin {
-            BACKGROUND_BEGIN
-        } else {
-            BACKGROUND_END
-        },
-        s: mode / 8.,
-        l: opacity.clamp(0., 1.),
-        a: 0.,
-    }
 }
 
 #[repr(C)]
