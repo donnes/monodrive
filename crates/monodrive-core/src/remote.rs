@@ -462,10 +462,13 @@ impl crate::entries::Sorted for RemoteEntry {
 }
 
 fn kind_of(attrs: Attrs) -> Kind {
-    match attrs.permissions.map(|mode| mode & u32::from(libc::S_IFMT)) {
-        Some(mode) if mode == u32::from(libc::S_IFDIR) => Kind::Dir,
-        Some(mode) if mode == u32::from(libc::S_IFREG) => Kind::File,
-        Some(mode) if mode == u32::from(libc::S_IFLNK) => Kind::Link,
+    match attrs
+        .permissions
+        .map(|mode| mode & crate::entries::mode::TYPE)
+    {
+        Some(mode) if mode == crate::entries::mode::DIR => Kind::Dir,
+        Some(mode) if mode == crate::entries::mode::FILE => Kind::File,
+        Some(mode) if mode == crate::entries::mode::LINK => Kind::Link,
         _ => Kind::Other,
     }
 }

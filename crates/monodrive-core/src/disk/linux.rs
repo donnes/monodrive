@@ -26,12 +26,18 @@ pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
     })?;
     let files = trash.root.join("files");
     let info = trash.root.join("info");
-    for dir in [&files, &info] {
-        std::fs::DirBuilder::new()
-            .recursive(true)
+    // The root is checked before anything is made inside it.
+    for (dir, recursive) in [(&trash.root, true), (&files, false), (&info, false)] {
+        let made = std::fs::DirBuilder::new()
+            .recursive(recursive)
             .mode(0o700)
-            .create(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+            .create(dir);
+        match made {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(format!("{}: {e}", dir.display()));
+            }
+            _ => owned_folder(dir)?,
+        }
     }
     let name = path
         .file_name()
@@ -70,7 +76,7 @@ pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
         match moved {
             Ok(()) => return Ok(landed),
             Err(e) => {
-                let _ = std::fs::remove_file(&info_path);
+                remove_record(&info_path);
                 if e.kind() != io::ErrorKind::AlreadyExists {
                     return Err(fail(e));
                 }
@@ -78,6 +84,22 @@ pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
         }
     }
     unreachable!("names run out before numbers do")
+}
+
+/// Refuses a Trash folder that's a link or someone else's, which would
+/// hand what's trashed to whoever made it.
+fn owned_folder(dir: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    if meta.is_dir() && meta.uid() == uid {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: isn't a Trash folder of yours, so nothing was moved.",
+            dir.display()
+        ))
+    }
 }
 
 struct TrashDir {
@@ -112,13 +134,20 @@ fn trash_info(landed: &Path) -> Option<PathBuf> {
         .then(|| files.parent().map(|root| root.join("info").join(name)))?
 }
 
-/// Removes the `.trashinfo` of an item Empty Trash erased from `landed`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the record of an item Empty Trash already erased"
-)]
+/// Removes the `.trashinfo` of an item that left the Trash at `landed`:
+/// erased, put back or undone.
 pub(crate) fn forget_trashed(landed: &Path) {
     if let Some(info) = trash_info(landed) {
+        remove_record(&info);
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a .trashinfo record, never the user's file"
+)]
+fn remove_record(info: &Path) {
+    if info.extension().is_some_and(|ext| ext == "trashinfo") {
         let _ = std::fs::remove_file(info);
     }
 }
@@ -270,7 +299,7 @@ fn copy_item(from: &Path, to: &Path, meter: Option<&Meter>, copied: &mut u64) ->
             format!("{}: can't copy a pipe, socket or device", from.display()),
         ));
     }
-    keep_metadata(to, &meta)
+    keep_metadata(from, to, &meta)
 }
 
 fn copy_file(from: &Path, to: &Path, meter: Option<&Meter>, copied: &mut u64) -> io::Result<()> {
@@ -359,7 +388,9 @@ fn report(meter: Option<&Meter>, copied: u64) {
 
 /// Gives the copy at `to` the permissions and times `meta` has. A link
 /// keeps its own permissions, which Linux ignores.
-fn keep_metadata(to: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+fn keep_metadata(from: &Path, to: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    // While the copy is still writable: a read-only one takes no attributes.
+    copy_xattrs(from, to)?;
     if !meta.file_type().is_symlink() {
         std::fs::set_permissions(to, std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
     }
@@ -390,6 +421,47 @@ fn keep_metadata(to: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
     }
 }
 
+/// Gives `to` the user attributes and POSIX ACLs `from` has. A filesystem
+/// that keeps neither, such as FAT, takes the copy without them.
+fn copy_xattrs(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: a NUL-terminated path; a null buffer asks only for the size.
+    let size = unsafe { libc::llistxattr(from.as_ptr(), std::ptr::null_mut(), 0) };
+    let unsupported = |e: &io::Error| e.raw_os_error() == Some(libc::EOPNOTSUPP);
+    if size < 0 {
+        let error = io::Error::last_os_error();
+        return if unsupported(&error) {
+            Ok(())
+        } else {
+            Err(error)
+        };
+    }
+    let mut names = vec![0u8; size as usize];
+    // SAFETY: the buffer holds the length given.
+    let listed = unsafe { libc::llistxattr(from.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+    names.truncate(usize::try_from(listed).map_err(|_| io::Error::last_os_error())?);
+    let names: Vec<&[u8]> = names.split(|&b| b == 0).collect();
+    // User attributes first: an access ACL can make the copy read-only.
+    let user = names.iter().filter(|name| name.starts_with(b"user."));
+    let acls = names
+        .iter()
+        .filter(|name| name.starts_with(b"system.posix_acl_"));
+    for name in user.chain(acls) {
+        let name = CString::new(*name).map_err(io::Error::other)?;
+        let Some(value) = super::xattr(&from, &name, 64 << 10) else {
+            continue;
+        };
+        if let Err(error) = super::set_xattr(&to, &name, &value) {
+            // Linux keeps no user attributes on links.
+            let on_link = error.raw_os_error() == Some(libc::EPERM);
+            if !unsupported(&error) && !on_link {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The bytes this user may still write on the filesystem `path` is on.
 pub fn free(path: &Path) -> io::Result<u64> {
     let path = c_path(path)?;
@@ -404,6 +476,7 @@ pub fn free(path: &Path) -> io::Result<u64> {
 /// Whether names in `folder` match whatever their case: on FAT and exFAT,
 /// which removable drives use. Linux's own filesystems tell case apart.
 pub fn ignores_case(folder: &Path) -> bool {
+    const MSDOS_SUPER_MAGIC: i64 = 0x4D44;
     const EXFAT_SUPER_MAGIC: i64 = 0x2011_BAB0;
     let Ok(folder) = c_path(folder) else {
         return false;
@@ -415,7 +488,7 @@ pub fn ignores_case(folder: &Path) -> bool {
     }
     #[allow(clippy::unnecessary_cast)]
     let kind = fs.f_type as i64;
-    kind == libc::MSDOS_SUPER_MAGIC as i64 || kind == EXFAT_SUPER_MAGIC
+    kind == MSDOS_SUPER_MAGIC || kind == EXFAT_SUPER_MAGIC
 }
 
 /// Opens `path` and flocks it as `operation` says, until the `Lock` is
@@ -619,12 +692,11 @@ pub(crate) fn set_xattr(path: &CString, name: &std::ffi::CStr, value: &[u8]) -> 
     }
 }
 
-/// Whether the filesystem `path` is on clones files through `FICLONE`:
-/// Btrfs, XFS made with reflinks, and bcachefs. XFS without them fails the
-/// clone, and the copy writes the bytes instead.
+/// Whether the filesystem `path` is on always clones files through
+/// `FICLONE`: Btrfs and bcachefs. XFS clones only when made with reflinks,
+/// which its type doesn't say, so it isn't counted.
 pub(crate) fn clones_on(path: &Path) -> bool {
     const BTRFS: i64 = 0x9123_683E;
-    const XFS: i64 = 0x5846_5342;
     const BCACHEFS: i64 = 0xCA45_1A4E;
     let Ok(path) = c_path(path) else {
         return false;
@@ -636,7 +708,7 @@ pub(crate) fn clones_on(path: &Path) -> bool {
     }
     #[allow(clippy::unnecessary_cast)]
     let kind = stats.f_type as i64;
-    [BTRFS, XFS, BCACHEFS].contains(&kind)
+    [BTRFS, BCACHEFS].contains(&kind)
 }
 
 /// What deleting the file at `path` would free, which Linux's filesystems
@@ -704,12 +776,35 @@ mod tests {
         let from = dir.path().join("from");
         std::fs::create_dir_all(from.join("inner")).unwrap();
         std::fs::write(from.join("inner/file"), vec![1u8; 100_000]).unwrap();
-        std::fs::set_permissions(
-            from.join("inner/file"),
-            std::fs::Permissions::from_mode(0o751),
+        std::os::unix::fs::symlink("inner/file", from.join("link")).unwrap();
+        let note = |path: &Path| c_path(path).unwrap();
+        super::super::set_xattr(&note(&from.join("inner/file")), c"user.note", b"kept").unwrap();
+        // Read-only through an access ACL that also lets this user read it,
+        // which a copy can't take attributes once it has.
+        let uid = unsafe { libc::getuid() };
+        let entry = |tag: u16, perm: u16, id: u32| {
+            [
+                tag.to_le_bytes().as_slice(),
+                &perm.to_le_bytes(),
+                &id.to_le_bytes(),
+            ]
+            .concat()
+        };
+        let acl = [
+            2u32.to_le_bytes().to_vec(),
+            entry(0x01, 4, u32::MAX),
+            entry(0x02, 4, uid),
+            entry(0x04, 4, u32::MAX),
+            entry(0x10, 4, u32::MAX),
+            entry(0x20, 4, u32::MAX),
+        ]
+        .concat();
+        super::super::set_xattr(
+            &note(&from.join("inner/file")),
+            c"system.posix_acl_access",
+            &acl,
         )
         .unwrap();
-        std::os::unix::fs::symlink("inner/file", from.join("link")).unwrap();
         let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
         File::open(from.join("inner/file"))
             .unwrap()
@@ -730,8 +825,20 @@ mod tests {
         .unwrap();
         assert_eq!(copied.load(Ordering::Relaxed), 100_000);
         let file = std::fs::metadata(to.join("inner/file")).unwrap();
-        assert_eq!(file.permissions().mode() & 0o777, 0o751);
+        assert_eq!(file.permissions().mode() & 0o777, 0o444);
         assert_eq!(file.modified().unwrap(), old);
+        assert_eq!(
+            super::super::xattr(&note(&to.join("inner/file")), c"user.note", 64).as_deref(),
+            Some(&b"kept"[..])
+        );
+        assert_eq!(
+            super::super::xattr(
+                &note(&to.join("inner/file")),
+                c"system.posix_acl_access",
+                64
+            ),
+            Some(acl)
+        );
         assert_eq!(
             std::fs::read_link(to.join("link")).unwrap(),
             Path::new("inner/file")

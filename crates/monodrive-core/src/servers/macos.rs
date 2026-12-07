@@ -121,7 +121,7 @@ fn start(
     })
 }
 
-const USER_CANCELLED: i32 = -128;
+pub(super) const USER_CANCELLED: i32 = -128;
 const PASSWORD_NEEDS_CHANGE: i32 = -5045;
 const ACCOUNT_RESTRICTED: i32 = -5999;
 const NO_SHARES: i32 = -5998;
@@ -129,7 +129,7 @@ const NO_AUTH_METHOD: i32 = -5997;
 const NO_PROTOCOL_VERSION: i32 = -5996;
 
 /// What NetFS's status means, for the person or agent.
-fn failure(address: &str, status: i32, prompt: Prompt) -> String {
+pub(super) fn failure(address: &str, status: i32, prompt: Prompt) -> String {
     let needs_someone = matches!(
         status,
         libc::EAUTH | libc::EACCES | libc::EPERM | USER_CANCELLED | PASSWORD_NEEDS_CHANGE

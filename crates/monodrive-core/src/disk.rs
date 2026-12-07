@@ -21,7 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 mod platform;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
 pub(crate) use platform::{barrier, clones_on, lock, peer_uid, set_xattr, swap, unshared, xattr};
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
 #[cfg(target_os = "linux")]
 pub(crate) use platform::{forget_trashed, percent_encode};

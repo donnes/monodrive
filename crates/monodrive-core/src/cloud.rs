@@ -188,6 +188,7 @@ pub enum Progress {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use super::platform::{MATERIALIZE, MATERIALIZE_OFF, THREAD, getiopolicy_np};
     use super::*;
 
     #[test]

@@ -30,7 +30,7 @@ pub(crate) fn mounted(hidden: bool) -> Vec<Volume> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut mounts: Vec<Mount> = parse(&table)
         .into_iter()
-        .filter(|mount| real(mount))
+        .filter(real)
         .filter(|mount| hidden || shown(mount, home.as_deref()))
         .collect();
     if !hidden {
@@ -213,7 +213,7 @@ fn volume(mount: Mount) -> Volume {
     let disk_name = disk.as_deref();
     Volume {
         name,
-        disk: disk_name.and_then(|disk| dev_number(disk)),
+        disk: disk_name.and_then(dev_number),
         id,
         total,
         free,
@@ -329,6 +329,19 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
         }
     };
     let path = volume.mount.as_os_str();
+    // A GVfs share is a folder of GVfs's one FUSE mount, which gio unmounts.
+    if mount.is_none()
+        && gvfs_address(
+            &volume
+                .mount
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy(),
+        )
+        .is_some()
+    {
+        return run("gio", &["mount".as_ref(), "-u".as_ref(), path]);
+    }
     match mount {
         Some(mount) if is_block(&mount) => {
             let source = OsStr::new(&mount.source);

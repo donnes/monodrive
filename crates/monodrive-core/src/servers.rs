@@ -222,7 +222,11 @@ impl Cancel {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    use super::platform::{USER_CANCELLED, failure};
     use super::*;
+    #[cfg(target_os = "macos")]
+    use std::sync::mpsc;
 
     #[test]
     fn an_address_assumes_smb_keeps_the_account_and_refuses_a_password() {

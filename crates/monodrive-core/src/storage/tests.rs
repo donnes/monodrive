@@ -100,6 +100,8 @@ fn only_identical_contents_verify_even_when_the_samples_match() {
 #[cfg(target_os = "macos")]
 #[test]
 fn clones_verify_as_duplicates_whose_trashing_frees_nothing() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
     let (_dir, root) = folder();
     let (original, clone, plain) = (root.join("a.bin"), root.join("b.bin"), root.join("c.bin"));
     write(&original, &[7; 1 << 20]);

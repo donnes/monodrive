@@ -66,11 +66,7 @@ pub fn generate(
         .ok_or_else(|| format!("no thumbnail of {}: its type isn't known", path.display()))?;
     let exec = thumbnailer(&mime)
         .ok_or_else(|| format!("no thumbnailer for {} ({mime})", path.display()))?;
-    let out = std::env::temp_dir().join(format!(
-        "monodrive-thumbnail-{}-{}.png",
-        std::process::id(),
-        next()
-    ));
+    let out = private_dir()?.join(format!("thumbnail-{}-{}.png", std::process::id(), next()));
     let absolute = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let uri = format!(
         "file://{}",
@@ -114,10 +110,11 @@ pub fn generate(
             });
         }
     };
-    let made = status
-        .success()
-        .then(|| picture(&out, side))
-        .unwrap_or_else(|| Err(format!("{program} made no thumbnail of {}", path.display())));
+    let made = if status.success() {
+        picture(&out, side)
+    } else {
+        Err(format!("{program} made no thumbnail of {}", path.display()))
+    };
     forget(&out);
     made
 }
@@ -128,6 +125,32 @@ pub fn generate(
 )]
 fn forget(out: &Path) {
     let _ = std::fs::remove_file(out);
+}
+
+/// A folder only this user can reach, for thumbnailers to write into: the
+/// runtime folder's own, or one in the temp folder made private here.
+fn private_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let dir = base.join(format!("monodrive-thumbnails-{uid}"));
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    let meta = std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if meta.is_dir() && meta.uid() == uid && meta.permissions().mode() & 0o077 == 0 {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "{}: isn't a private folder of yours",
+            dir.display()
+        ))
+    }
 }
 
 fn next() -> u64 {

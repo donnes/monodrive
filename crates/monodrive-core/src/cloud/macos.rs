@@ -1,9 +1,7 @@
 //! What macOS says about cloud items: FileProvider, iCloud Drive and the
 //! `SF_DATALESS` flag.
 
-use super::{
-    Asked, Availability, CloudFolder, ICLOUD_DRIVE, Progress, Quota, not_downloaded, not_in_cloud,
-};
+use super::{Asked, Availability, CloudFolder, ICLOUD_DRIVE, Progress, Quota, not_in_cloud};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -184,12 +182,12 @@ unsafe extern "C" {}
 
 // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES and IOPOL_SCOPE_THREAD from
 // <sys/resource.h>, which libc doesn't export.
-const MATERIALIZE: libc::c_int = 3;
-const THREAD: libc::c_int = 1;
-const MATERIALIZE_OFF: libc::c_int = 1;
+pub(super) const MATERIALIZE: libc::c_int = 3;
+pub(super) const THREAD: libc::c_int = 1;
+pub(super) const MATERIALIZE_OFF: libc::c_int = 1;
 
 unsafe extern "C" {
-    fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
+    pub(super) fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
     fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
 }
 

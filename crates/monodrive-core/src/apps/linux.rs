@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 /// type is a kind of, the default first.
 pub fn can_open(file: &Path) -> Vec<App> {
     let types = types_of(file);
-    let default = default_id(&types);
-    let mut apps: Vec<(bool, App)> = entries()
+    let installed = entries();
+    let default = default_id(&types, &installed);
+    let mut apps: Vec<(bool, App)> = installed
         .into_values()
         .filter(|entry| entry.opens.iter().any(|mime| types.contains(mime)))
         .filter(|entry| !entry.hidden || default.as_deref() == Some(entry.id.as_str()))
@@ -31,7 +32,7 @@ pub fn can_open(file: &Path) -> Vec<App> {
 pub fn default_for(file: &Path) -> Option<App> {
     let types = types_of(file);
     let entries = entries();
-    default_id(&types)
+    default_id(&types, &entries)
         .and_then(|id| entries.get(&id))
         .map(Entry::app)
         .or_else(|| can_open(file).into_iter().next())
@@ -44,50 +45,58 @@ pub fn with_bundle_id(id: &str) -> Option<App> {
 
 /// Opens `files` in the app whose desktop entry is at `app`.
 pub fn open_with(files: &[PathBuf], app: &Path) -> Result<(), String> {
-    let out = std::process::Command::new("gio")
+    // The app gio starts keeps whatever output gio had, so nothing is piped
+    // back: reading it would wait until the app quits.
+    let status = std::process::Command::new("gio")
         .arg("launch")
         .arg(app)
         .args(files)
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
         .map_err(|e| format!("{}: couldn't run gio: {e}", app.display()))?;
-    if out.status.success() {
+    if status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "{}: {}",
-            app.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("{}: it couldn't be opened.", app.display()))
     }
 }
 
 /// Makes the app whose desktop entry is at `app` the default for every file
 /// of `like`'s type, in the user's `mimeapps.list`.
 pub fn make_default(app: &Path, like: &Path) -> Result<(), String> {
-    let id = app
-        .file_name()
-        .ok_or_else(|| format!("{}: not a desktop entry", app.display()))?;
+    let id = entries()
+        .into_values()
+        .find(|entry| entry.path == app)
+        .map(|entry| entry.id)
+        .ok_or_else(|| format!("{}: not an installed desktop entry", app.display()))?;
     let mime = types_of(like)
         .into_iter()
         .next()
         .ok_or_else(|| format!("{}: its type isn't known", like.display()))?;
     let out = std::process::Command::new("xdg-mime")
         .arg("default")
-        .arg(id)
+        .arg(&id)
         .arg(&mime)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("{}: couldn't run xdg-mime: {e}", app.display()))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
+    if !out.status.success() {
+        return Err(format!(
             "{}: {}",
             app.display(),
             String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        ));
     }
+    // xdg-mime writes the shared list, which a desktop's own list overrides.
+    if default_id(std::slice::from_ref(&mime), &entries()).as_deref() != Some(id.as_str()) {
+        return Err(format!(
+            "{}: your desktop's own mimeapps.list still names another app for {mime}.",
+            app.display()
+        ));
+    }
+    Ok(())
 }
 
 struct Entry {
@@ -206,33 +215,43 @@ fn read_entry(path: &Path, id: String) -> Option<Option<Entry>> {
 
 /// The desktop file ID `mimeapps.list` names as the default for the first
 /// of `types` that has one.
-fn default_id(types: &[String]) -> Option<String> {
+fn default_id(types: &[String], installed: &HashMap<String, Entry>) -> Option<String> {
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
     let config_dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_else(|_| "/etc/xdg".into());
-    let lists: Vec<PathBuf> = config_home
+    // Each folder's desktop-specific lists come before its own.
+    let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|desktop| !desktop.is_empty())
+        .map(|desktop| format!("{}-mimeapps.list", desktop.to_lowercase()))
+        .chain(["mimeapps.list".to_owned()])
+        .collect();
+    let folders: Vec<PathBuf> = config_home
         .into_iter()
         .chain(config_dirs.split(':').map(PathBuf::from))
-        .map(|dir| dir.join("mimeapps.list"))
-        .chain(
-            data_dirs()
-                .into_iter()
-                .map(|dir| dir.join("applications/mimeapps.list")),
-        )
+        .chain(data_dirs().into_iter().map(|dir| dir.join("applications")))
         .collect();
-    let defaults: Vec<HashMap<String, String>> = lists
+    let defaults: Vec<HashMap<String, Vec<String>>> = folders
         .iter()
+        .flat_map(|folder| desktops.iter().map(move |list| folder.join(list)))
         .filter_map(|list| std::fs::read_to_string(list).ok())
         .map(|text| defaults_in(&text))
         .collect();
-    types
-        .iter()
-        .find_map(|mime| defaults.iter().find_map(|list| list.get(mime)).cloned())
+    types.iter().find_map(|mime| {
+        defaults
+            .iter()
+            .filter_map(|list| list.get(mime))
+            .flatten()
+            .find(|id| installed.contains_key(id.as_str()))
+            .cloned()
+    })
 }
 
-fn defaults_in(text: &str) -> HashMap<String, String> {
+/// Each type's default apps in a `mimeapps.list`, in the order listed.
+fn defaults_in(text: &str) -> HashMap<String, Vec<String>> {
     let mut in_defaults = false;
     let mut found = HashMap::new();
     for line in text.lines() {
@@ -240,9 +259,13 @@ fn defaults_in(text: &str) -> HashMap<String, String> {
         if line.starts_with('[') {
             in_defaults = line == "[Default Applications]";
         } else if in_defaults && let Some((mime, apps)) = line.split_once('=') {
-            if let Some(app) = apps.split(';').find(|app| !app.is_empty()) {
-                found.insert(mime.trim().to_owned(), app.trim().to_owned());
-            }
+            let apps = apps
+                .split(';')
+                .map(str::trim)
+                .filter(|app| !app.is_empty())
+                .map(str::to_owned)
+                .collect();
+            found.insert(mime.trim().to_owned(), apps);
         }
     }
     found
@@ -400,8 +423,8 @@ mod tests {
     fn defaults_come_from_the_default_applications_group_only() {
         let list = "[Added Associations]\ntext/plain=b.desktop;\n[Default Applications]\ntext/plain=a.desktop;c.desktop;\n";
         assert_eq!(
-            defaults_in(list).get("text/plain").map(String::as_str),
-            Some("a.desktop")
+            defaults_in(list).get("text/plain").map(Vec::as_slice),
+            Some(&["a.desktop".to_owned(), "c.desktop".to_owned()][..])
         );
     }
 }

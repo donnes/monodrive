@@ -687,10 +687,10 @@ fn read_entry(reader: &mut impl Read) -> io::Result<Entry> {
     let mode = matches!(field(4, 2) >> 8, 3 | 19)
         .then_some(external >> 16)
         .filter(|mode| *mode != 0);
-    let format = mode.map(|mode| mode & u32::from(libc::S_IFMT));
-    let kind = if name.ends_with('/') || format == Some(u32::from(libc::S_IFDIR)) {
+    let format = mode.map(|mode| mode & crate::entries::mode::TYPE);
+    let kind = if name.ends_with('/') || format == Some(crate::entries::mode::DIR) {
         Kind::Dir
-    } else if format == Some(u32::from(libc::S_IFLNK)) {
+    } else if format == Some(crate::entries::mode::LINK) {
         Kind::Link
     } else if mode.is_none() && external & 0x10 != 0 {
         Kind::Dir

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 impl Resources {
-    fn of(path: &Path) -> Self {
+    pub(super) fn of(path: &Path) -> Self {
         objc2::rc::autoreleasepool(|_| {
             let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
             // SAFETY: these are Foundation's constant keys.

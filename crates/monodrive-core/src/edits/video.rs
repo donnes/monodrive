@@ -7,7 +7,7 @@
 // runs off the UI thread.
 #![allow(deprecated)]
 
-use super::{Clip, Rect, VideoRecipe, encode, url};
+use super::{Clip, encode, url};
 use block2::RcBlock;
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -23,7 +23,6 @@ use objc2_av_foundation::{
 use objc2_core_foundation::{CGAffineTransform, CGSize};
 use objc2_core_media::{CMTime, CMTimeRange};
 use objc2_foundation::{NSArray, NSError};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -416,6 +415,7 @@ fn grab(source: &Path, seconds: f64) -> Result<Retained<objc2_core_graphics::CGI
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edits::Rect;
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> PathBuf {

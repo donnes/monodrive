@@ -1,7 +1,7 @@
 //! macOS's side of `disk`: Finder's Trash, `renamex_np`, `clonefile` and
 //! `copyfile`, `O_EXLOCK` and kqueue.
 
-use super::{Lock, Meter, c_path, id};
+use super::{FileId, Lock, Meter, c_path, id};
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 use std::ffi::CString;
 use std::fs::File;

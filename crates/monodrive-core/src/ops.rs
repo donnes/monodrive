@@ -435,6 +435,10 @@ impl Step {
         let to = match self.spot(done) {
             Spot::Path(to) => {
                 disk::rename_new(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
+                #[cfg(target_os = "linux")]
+                if matches!(self.spot(!done), Spot::Trash(_)) {
+                    disk::forget_trashed(from);
+                }
                 to.clone()
             }
             Spot::Trash(_) => {
