@@ -267,16 +267,17 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         // One the user had is put aside, to come back when this is off.
-        if file.exists() && !ours(&file, &exe) {
-            std::fs::rename(&file, set_aside(&file))
+        if present(&file) && !ours(&file, &exe) {
+            monodrive_core::disk::rename_new(&file, &set_aside(&file))
                 .map_err(|e| format!("{}: {e}", file.display()))?;
         }
         std::fs::write(&file, service).map_err(|e| format!("{}: {e}", file.display()))?;
     } else if ours(&file, &exe) {
         forget(&file)?;
         let aside = set_aside(&file);
-        if aside.exists() {
-            std::fs::rename(&aside, &file).map_err(|e| format!("{}: {e}", aside.display()))?;
+        if present(&aside) {
+            monodrive_core::disk::rename_new(&aside, &file)
+                .map_err(|e| format!("{}: {e}", aside.display()))?;
         }
     }
     if let Some(bus) = BUS.get() {
@@ -315,9 +316,16 @@ fn service_for(exe: &Path) -> String {
     format!("[D-BUS Service]\nName={FILE_MANAGER}\nExec={exec}\n")
 }
 
-/// Whether the activation file at `file` is the one Monodrive wrote.
+/// Whether the activation file at `file` is the one Monodrive wrote: a file
+/// of its own, never a link.
 fn ours(file: &Path, exe: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|service| service == service_for(exe))
+    std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file())
+        && std::fs::read_to_string(file).is_ok_and(|service| service == service_for(exe))
+}
+
+/// Whether anything is at `path`, a link that leads nowhere included.
+fn present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 /// Refuses to set aside another activation file while one already waits
@@ -326,7 +334,7 @@ fn room_to_set_aside() -> Result<(), String> {
     let (Some(file), Ok(exe)) = (activation_file(), std::env::current_exe()) else {
         return Ok(());
     };
-    if file.exists() && !ours(&file, &exe) && set_aside(&file).exists() {
+    if present(&file) && !ours(&file, &exe) && present(&set_aside(&file)) {
         return Err(format!(
             "{} is already set aside. Move it before switching this on.",
             set_aside(&file).display()
