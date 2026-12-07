@@ -36,6 +36,8 @@ pub(super) struct Session {
     pub(super) places: places::Store,
     /// Where the startup disk's own folders are, which the Overview measures.
     pub(super) root: std::path::PathBuf,
+    /// The home folder the Overview measures.
+    pub(super) home: std::path::PathBuf,
     /// Found on the first Git tool, and again until one is found.
     git: Option<Git>,
     /// What dry runs planned, oldest first, so a confirm runs only that.
@@ -97,6 +99,7 @@ impl Session {
             remote: Connections::new(places.clone(), remote::ssh::connector()),
             places,
             root: "/".into(),
+            home: std::env::var_os("HOME").map(Into::into).unwrap_or_default(),
             previews: Vec::new(),
             git: None,
             localsend: None,
@@ -415,7 +418,11 @@ impl Session {
     pub(super) fn overview_env(&self) -> crate::overview::Env {
         crate::overview::Env {
             root: self.root.clone(),
-            ..crate::overview::Env::new(self.ops.trash().to_path_buf(), self.places.clone())
+            ..crate::overview::Env::new(
+                self.home.clone(),
+                self.ops.trash().to_path_buf(),
+                self.places.clone(),
+            )
         }
     }
 

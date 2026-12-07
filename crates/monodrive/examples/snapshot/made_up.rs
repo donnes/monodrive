@@ -415,6 +415,7 @@ pub(super) fn made_up_places(dir: &Path, trash: &Path) -> gpui::Result<Places> {
         previews: dir.join("previews"),
         store,
         trash: trash.into(),
+        home: trash.parent().unwrap_or(trash).to_path_buf(),
         applications: Vec::new(),
         drives: Arc::new(MadeUp),
         root: dir.join("disk"),

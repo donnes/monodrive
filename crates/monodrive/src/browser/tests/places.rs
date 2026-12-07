@@ -177,6 +177,7 @@ pub(super) fn world(volumes: Vec<Volume>, cx: &mut TestAppContext) -> World {
         )),
         store: store.clone(),
         trash: trash.clone(),
+        home: real.clone(),
         drives: fake.clone(),
         applications: vec![real.join("Applications")],
         root: real.join("disk"),

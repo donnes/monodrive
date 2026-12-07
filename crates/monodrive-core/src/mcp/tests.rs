@@ -1001,6 +1001,7 @@ fn overview_says_what_is_measured_and_what_is_not() {
     };
     let mut server = Server::new(ops::Client::new(paths, None), places(&home), Profile::All);
     server.session.root = home.join("disk");
+    server.session.home = home.clone();
     let timed_out = call(&mut server, "overview", json!({"timeout_seconds": 0}));
     assert!(
         text(&timed_out).contains(&format!("{}/Documents/", home.display()))

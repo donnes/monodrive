@@ -227,6 +227,7 @@ pub(super) fn worktrees_fixture(home: &Path, empty: bool) -> gpui::Result<Places
     let places = Places {
         store: store.clone(),
         trash,
+        home: home.to_path_buf(),
         applications: Vec::new(),
         drives: Arc::new(MadeUp),
         remote: Arc::new(Connections::new(store.clone(), local_sftp())),
@@ -625,6 +626,7 @@ pub(super) fn overview_fixture(
         previews: home.join("previews"),
         store,
         trash,
+        home: home.to_path_buf(),
         applications: Vec::new(),
         drives: Arc::new(Disks(volumes)),
         root,

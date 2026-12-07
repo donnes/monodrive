@@ -14,6 +14,7 @@ fn env(dir: &TempDir) -> Env {
         // folders.
         root: at.join("disk"),
         ..Env::new(
+            home.clone(),
             home.join(".Trash"),
             places::Store {
                 places: at.join("support/places.json"),
@@ -72,6 +73,15 @@ fn save(env: &Env, change: impl FnOnce(&mut Saved)) {
 }
 
 /// A Cargo project at `home/name`, with a tagged `target` of its own.
+/// Where `tool` keeps its cache on this platform.
+fn cache(env: &Env, tool: &str) -> PathBuf {
+    let (_, at) = super::layout::TOOL_CACHES
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .unwrap();
+    env.home.join(at)
+}
+
 fn cargo_project(home: &Path, name: &str) -> PathBuf {
     let project = home.join(name);
     std::fs::create_dir_all(project.join("target/debug")).unwrap();
@@ -85,10 +95,10 @@ fn cargo_project(home: &Path, name: &str) -> PathBuf {
 fn a_low_disk_ranks_at_most_three_suggestions_by_what_they_free() {
     let dir = TempDir::new().unwrap();
     let env = env(&dir);
-    let brew = env.home.join("Library/Caches/Homebrew");
-    let pip = env.home.join("Library/Caches/pip");
-    let yarn = env.home.join("Library/Caches/Yarn");
-    let pods = env.home.join("Library/Caches/CocoaPods");
+    let brew = cache(&env, "Homebrew");
+    let pip = cache(&env, "pip");
+    let yarn = cache(&env, "Yarn");
+    let pods = cache(&env, "Cargo");
     for dir in [&brew, &pip, &yarn, &pods] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -348,6 +358,7 @@ fn what_is_due_is_what_has_no_total_or_an_old_one() {
     assert!(due.contains(&none));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn the_rest_of_the_disk_is_measured_where_it_goes_and_each_folder_once() {
     let dir = TempDir::new().unwrap();
@@ -444,6 +455,87 @@ fn the_rest_of_the_disk_is_measured_where_it_goes_and_each_folder_once() {
         "the project leaves Documents, and the system's Developer leaves its Library"
     );
     assert_eq!(about.everything_else(), Some(20));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_rest_of_the_disk_is_measured_where_linux_keeps_it_and_each_folder_once() {
+    let dir = TempDir::new().unwrap();
+    let env = env(&dir);
+    let home = env.home.clone();
+    let documents = home.join("Documents");
+    let project = cargo_project(&documents, "app");
+    env.store
+        .register_repository(places::Registration {
+            common_dir: project.join(".git"),
+            path: project.clone(),
+        })
+        .unwrap();
+    let folders = [
+        home.join(".config/Code"),
+        home.join(".local/share/mise"),
+        home.join(".tool"),
+        home.join("Work"),
+        env.root.join("opt"),
+        env.root.join("usr"),
+        env.root.join("usr/local"),
+    ];
+    for folder in folders.iter().chain([&home.join(".local/bin"), &env.trash]) {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let installed = env.root.join("opt/tool");
+    std::fs::create_dir_all(installed.join(".git")).unwrap();
+    save(&env, |saved| {
+        saved.found(vec![installed.clone()], Vec::new())
+    });
+    let disk = startup(1_000, 250);
+    let about = read(&env, std::slice::from_ref(&disk));
+    let groups: Vec<(&str, Kind, Vec<&Path>)> = about
+        .stuff
+        .iter()
+        .map(|group| {
+            let spots = group.spots.iter().map(|spot| spot.path.as_path()).collect();
+            (group.name.as_str(), group.kind, spots)
+        })
+        .collect();
+    let [code, mise, tool, work, opt, usr, local] = folders.each_ref();
+    assert_eq!(
+        groups,
+        vec![
+            ("App data", Kind::Apps, vec![code.as_path()]),
+            ("Applications", Kind::Apps, vec![opt]),
+            ("Developer tools", Kind::Developer, vec![mise, local]),
+            ("Documents", Kind::Documents, vec![&documents]),
+            ("Hidden folders", Kind::Developer, vec![tool]),
+            ("System files", Kind::System, vec![usr]),
+            ("Work", Kind::Documents, vec![work]),
+            ("app", Kind::Projects, vec![&project]),
+        ],
+        "an app in /opt isn't a project, .local is measured as its app data, and the Trash \
+         isn't measured again"
+    );
+
+    save(&env, |saved| {
+        for (folder, bytes) in folders.iter().zip([100, 80, 70, 10, 60, 40, 30]) {
+            saved.measured(folder, size(bytes, NOW));
+        }
+        saved.measured(&documents, size(300, NOW));
+        saved.measured(&project, size(200, NOW));
+    });
+    let about = read(&env, &[disk]);
+    assert_eq!(
+        about.parts(),
+        vec![
+            (Part::Kind(Kind::Projects), 200),
+            (Part::Kind(Kind::Developer), 180),
+            (Part::Kind(Kind::Apps), 160),
+            (Part::Kind(Kind::Documents), 110),
+            (Part::Kind(Kind::System), 10),
+            (Part::Other, 90),
+        ],
+        "the project leaves Documents, and /usr/local leaves /usr"
+    );
+    assert_eq!(about.everything_else(), Some(90));
 }
 
 #[test]
@@ -721,8 +813,8 @@ fn clean_worktrees_are_one_suggestion_ranked_by_what_they_free_together() {
         .collect();
     assert_eq!(saved, [clean.clone(), other.clone()]);
 
-    let pip = env.home.join("Library/Caches/pip");
-    let yarn = env.home.join("Library/Caches/Yarn");
+    let pip = cache(&env, "pip");
+    let yarn = cache(&env, "Yarn");
     for cache in [&pip, &yarn] {
         std::fs::create_dir_all(cache).unwrap();
     }

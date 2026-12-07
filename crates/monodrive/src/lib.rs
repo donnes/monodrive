@@ -293,6 +293,7 @@ pub fn run(folder: Option<PathBuf>) {
                 )),
                 store,
                 trash: paths.trash,
+                home: home(),
                 drives: Arc::new(system::System),
                 applications: application_roots(&home()),
                 root: "/".into(),

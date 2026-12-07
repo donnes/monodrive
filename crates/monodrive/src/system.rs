@@ -121,6 +121,8 @@ impl Drives for System {
 #[derive(Clone)]
 pub struct Places {
     pub store: Store,
+    /// The user's home folder.
+    pub home: PathBuf,
     /// The Trash the window shows and Empty Trash erases.
     pub trash: PathBuf,
     pub drives: Arc<dyn Drives>,

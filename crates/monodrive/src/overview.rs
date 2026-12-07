@@ -31,7 +31,11 @@ const CHANGES_SHOWN: usize = 5;
 pub(crate) fn env_of(places: &Places) -> Env {
     Env {
         root: places.root.clone(),
-        ..Env::new(places.trash.clone(), places.store.clone())
+        ..Env::new(
+            places.home.clone(),
+            places.trash.clone(),
+            places.store.clone(),
+        )
     }
 }
 

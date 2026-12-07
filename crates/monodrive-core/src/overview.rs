@@ -7,10 +7,14 @@
 //! measured separately, a folder at a time, and each is saved with its date.
 //! The summary holds totals and the folders they're for, never a file list.
 //!
-//! Besides the user's folders and projects, it measures where the rest of a
-//! Mac's space goes: apps, their data in Library, developer tools, hidden
-//! folders in Home and the system's folders. Each byte counts once, under the
-//! innermost of those folders that holds it.
+//! Besides the user's folders and projects, it measures where the rest of
+//! the startup disk's space goes: apps, their data, developer tools, hidden
+//! folders in Home and the system's folders, where each platform keeps them.
+//! Each byte counts once, under the innermost of those folders that holds it.
+
+#[cfg_attr(target_os = "macos", path = "overview/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "overview/linux.rs")]
+mod layout;
 
 use crate::Origin;
 use crate::cloud::CloudFolder;
@@ -23,6 +27,9 @@ use crate::servers;
 use crate::storage::{self, Report, Stop, Usage};
 use crate::volumes::{self, Volume, VolumeId, holding};
 use crate::worktrees::{self, Git};
+use layout::{
+    APP_DATA, APPLICATIONS, CLOUD_HOMES, DEVELOPER_TOOLS, KNOWN_FOLDERS, SYSTEM_FILES, TOOL_CACHES,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
@@ -43,41 +50,6 @@ const SCAN_ROWS: usize = 12;
 /// many new repositories it adds.
 const MAX_SEARCHED: usize = 500;
 const MAX_FOUND: usize = 200;
-const KNOWN_FOLDERS: [&str; 6] = [
-    "Desktop",
-    "Documents",
-    "Downloads",
-    "Movies",
-    "Music",
-    "Pictures",
-];
-/// Downloads each tool fetches again when it needs them, and whose cleanup it
-/// doesn't own. The pnpm store isn't here: `node_modules` folders hard-link
-/// into it, and only pnpm knows what's unused.
-/// Where developer tools keep what they download and build: relative paths
-/// are in Home, absolute ones on the startup disk.
-const DEVELOPER_TOOLS: [&str; 6] = [
-    "Library/Developer",
-    "Library/Android",
-    "Library/pnpm",
-    "/Library/Developer",
-    "/opt/homebrew",
-    "/usr/local",
-];
-const APPLICATIONS: [&str; 2] = ["/Applications", "Applications"];
-/// The system's own folders on the Data volume. macOS's volumes are counted
-/// from the volumes themselves.
-const SYSTEM_FILES: [&str; 2] = ["/Library", "/private"];
-/// Folders in Library that cloud folders are in, which are measured as those.
-const CLOUD_HOMES: [&str; 2] = ["Library/CloudStorage", "Library/Mobile Documents"];
-const TOOL_CACHES: [(&str, &str); 6] = [
-    ("Homebrew", "Library/Caches/Homebrew"),
-    ("Xcode", "Library/Developer/Xcode/DerivedData"),
-    ("pip", "Library/Caches/pip"),
-    ("Yarn", "Library/Caches/Yarn"),
-    ("CocoaPods", "Library/Caches/CocoaPods"),
-    ("Cargo", ".cargo/registry/cache"),
-];
 /// How every cache directory tag starts, by the Cache Directory Tagging spec.
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
@@ -93,10 +65,10 @@ pub struct Env {
 }
 
 impl Env {
-    /// For the Trash at `trash`, which is in the home folder.
-    pub fn new(trash: PathBuf, store: places::Store) -> Self {
+    /// For the user whose home folder is `home` and whose Trash is `trash`.
+    pub fn new(home: PathBuf, trash: PathBuf, store: places::Store) -> Self {
         Self {
-            home: trash.parent().map_or_else(PathBuf::new, Path::to_path_buf),
+            home,
             root: PathBuf::from("/"),
             trash,
             store,
@@ -774,13 +746,13 @@ pub fn read(
     let here = |path: &Path| holding(volumes, path).is_none_or(|volume| volume.startup);
 
     let mut stuff = Vec::new();
-    for name in KNOWN_FOLDERS {
+    for &name in KNOWN_FOLDERS {
         let path = env.home.join(name);
         if path.is_dir() {
             wanted(&path, total(&path));
             let kind = match name {
                 "Pictures" => Kind::Pictures,
-                "Movies" | "Music" => Kind::Media,
+                "Movies" | "Videos" | "Music" => Kind::Media,
                 _ => Kind::Documents,
             };
             stuff.push(Group {
@@ -803,8 +775,8 @@ pub fn read(
     // Homebrew is a repository, but it's a tool, not the user's project.
     let tooling: Vec<PathBuf> = DEVELOPER_TOOLS
         .iter()
-        .chain(&APPLICATIONS)
-        .chain(&SYSTEM_FILES)
+        .chain(APPLICATIONS)
+        .chain(SYSTEM_FILES)
         .map(|at| env.place(at))
         .collect();
     let mut seen = HashSet::new();
@@ -844,16 +816,24 @@ pub fn read(
             .filter(|path| path.is_dir())
             .collect()
     };
-    let tools = existing(&DEVELOPER_TOOLS);
-    let applications = existing(&APPLICATIONS);
-    let library = env.home.join("Library");
+    let tools = existing(DEVELOPER_TOOLS);
+    let applications = existing(APPLICATIONS);
+    let app_data: Vec<PathBuf> = APP_DATA.iter().map(|at| env.home.join(at)).collect();
+    // The hidden folder an app data folder is in, as `.local` holds
+    // `.local/share`: measured as its app data, never again as hidden.
+    let app_data_in = APP_DATA
+        .iter()
+        .filter_map(|at| Path::new(at).components().next())
+        .map(|first| env.home.join(first));
     let taken: HashSet<PathBuf> = stuff
         .iter()
         .flat_map(|group| group.spots.iter().map(|spot| spot.path.clone()))
         .chain(tools.iter().cloned())
         .chain(applications.iter().cloned())
         .chain(CLOUD_HOMES.iter().map(|at| env.place(at)))
-        .chain([env.trash.clone(), library.clone()])
+        .chain([env.trash.clone()])
+        .chain(app_data.iter().cloned())
+        .chain(app_data_in)
         .chain(KNOWN_FOLDERS.iter().map(|name| env.home.join(name)))
         .collect();
     let untaken = |dir: &Path| -> Vec<PathBuf> {
@@ -867,10 +847,14 @@ pub fn read(
         .partition(|path| crate::paths::name(path).starts_with('.'));
     let rest = [
         ("Applications", Kind::Apps, applications),
-        ("App data", Kind::Apps, untaken(&library)),
+        (
+            "App data",
+            Kind::Apps,
+            app_data.iter().flat_map(|dir| untaken(dir)).collect(),
+        ),
         ("Developer tools", Kind::Developer, tools),
         ("Hidden folders", Kind::Developer, hidden),
-        ("System files", Kind::System, existing(&SYSTEM_FILES)),
+        ("System files", Kind::System, existing(SYSTEM_FILES)),
     ]
     .map(|(name, kind, paths)| (name.to_string(), kind, paths))
     .into_iter()
