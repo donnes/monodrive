@@ -383,6 +383,7 @@ fn open(step: Step, then: Option<Then>, cx: &mut App) {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             is_resizable: false,
             window_background: WindowBackgroundAppearance::Blurred,
+            app_id: Some(crate::APP_ID.into()),
             app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
                 title: Some("Welcome to Monodrive".into()),

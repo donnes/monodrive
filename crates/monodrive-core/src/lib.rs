@@ -78,7 +78,7 @@ const NAME: &str = if DEV { "monodrive-dev" } else { INSTALLED };
 
 /// Where apps keep each user's data: `~/Library/Application Support` on
 /// macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux.
-fn data_home() -> Option<std::path::PathBuf> {
+pub fn data_home() -> Option<std::path::PathBuf> {
     let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
     if cfg!(target_os = "macos") {
         return Some(home.join("Library/Application Support"));

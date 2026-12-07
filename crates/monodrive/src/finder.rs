@@ -1,7 +1,9 @@
 //! Standing in for the system's file manager. On macOS: other apps' Show in
 //! Finder, and Open in Monodrive in Finder's right-click menu. Both arrive as
 //! files to show, which land in the window in front. `docs/finder.md` has why
-//! it works this way. On Linux: being the app that opens folders.
+//! it works this way. On Linux: being the app that opens folders, answering
+//! other apps' Show in Folder over D-Bus, and taking what a second launch
+//! asks for, so one copy runs.
 
 use crate::workspace;
 use gpui::{App, Global};
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 mod platform;
 #[cfg(target_os = "macos")]
 pub use platform::reveal;
-pub use platform::{GROUP, OFFER, set, status};
+pub use platform::{GROUP, OFFER, claim, set, status};
 
 /// Who gets other apps' Show in Finder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,9 @@ enum Asker {
     Service,
     /// Send with LocalSend, in another app's share menu.
     LocalSend,
+    /// Another launch, of the app without a folder: a new window.
+    #[cfg(target_os = "linux")]
+    Launch,
 }
 
 impl Request {
@@ -180,6 +185,11 @@ pub fn serve(
     cx.spawn(async move |cx| {
         while let Ok(request) = arrived.recv().await {
             let from = request.from;
+            #[cfg(target_os = "linux")]
+            if from == Asker::Launch {
+                cx.update(|cx| cx.dispatch_action(&crate::commands::NewWindow));
+                continue;
+            }
             if from == Asker::LocalSend {
                 cx.update(|cx| {
                     cx.default_global::<Waiting>().sending = request.paths;

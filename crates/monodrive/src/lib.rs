@@ -138,6 +138,14 @@ pub(crate) fn any_window(cx: &App) -> bool {
         .any(|window| window.downcast::<browser::Browser>().is_some())
 }
 
+/// What Wayland and X11 know the windows by, the name of the desktop entry
+/// that gives them their icon. macOS goes by the bundle instead.
+pub(crate) const APP_ID: &str = if monodrive_core::DEV {
+    "monodrive-dev"
+} else {
+    "monodrive"
+};
+
 pub(crate) fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -230,11 +238,13 @@ const MEASURE_AFTER: Duration = Duration::from_secs(10);
 /// only the window, and the session stays as it was for the next launch
 /// without one.
 pub fn run(folder: Option<PathBuf>) {
+    // Before launch finishes: a Show in Finder that launches the app arrives
+    // before `run`'s callback does. Claimed before the platform starts, so a
+    // second launch hands off without connecting to the display.
+    let (requests, arrived) = async_channel::unbounded();
+    finder::claim(&requests, folder.as_deref());
     let platform = gpui_platform::current_platform(false);
     let app = gpui::Application::with_platform(platform).with_assets(assets::Assets);
-    // Before launch finishes: a Show in Finder that launches the app arrives
-    // before `run`'s callback does.
-    let (requests, arrived) = async_channel::unbounded();
     let opened = requests.clone();
     app.on_open_urls(move |urls| {
         let _ = opened.try_send(finder::Request::opened(&urls));
@@ -541,6 +551,7 @@ fn show_window(
             window_bounds: bounds,
             window_min_size: Some(size(px(frame::MIN_WIDTH), px(frame::MIN_HEIGHT))),
             window_background: WindowBackgroundAppearance::Blurred,
+            app_id: Some(APP_ID.into()),
             // GPUI draws the titlebar; AppKit must not treat its
             // buttons as drag or double-click targets.
             app_owns_titlebar_drag: true,
