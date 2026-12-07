@@ -462,6 +462,10 @@ fn the_rest_of_the_disk_is_measured_where_it_goes_and_each_folder_once() {
 fn the_rest_of_the_disk_is_measured_where_linux_keeps_it_and_each_folder_once() {
     let dir = TempDir::new().unwrap();
     let env = env(&dir);
+    let env = Env {
+        trash: env.home.join(".local/share/Trash/files"),
+        ..env
+    };
     let home = env.home.clone();
     let documents = home.join("Documents");
     let project = cargo_project(&documents, "app");

@@ -31,6 +31,9 @@ pub(super) const APPLICATIONS: &[&str] = &[
 pub(super) const APP_DATA: &[&str] = &[".config", ".local/share", ".cache", ".var/app"];
 pub(super) const SYSTEM_FILES: &[&str] = &["/usr", "/var", "/etc", "/boot"];
 pub(super) const CLOUD_HOMES: &[&str] = &[];
+/// The folder in Home the Trash is in, measured as the Trash: its `files`
+/// and the `info` beside them.
+pub(super) const TRASH_HOMES: &[&str] = &[".local/share/Trash"];
 /// Downloads each tool fetches again when it needs them, and whose cleanup it
 /// doesn't own. The pnpm store isn't here: `node_modules` folders hard-link
 /// into it, and only pnpm knows what's unused.

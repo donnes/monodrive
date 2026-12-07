@@ -26,7 +26,11 @@ pub const OFFER: &str = "Folders other apps open, open here.";
 /// Who opens folders now, read each time: another app may have taken it.
 pub fn status() -> Status {
     let viewer = match apps::default_for(&crate::home()) {
-        Some(app) if app.bundle_id.as_deref() == Some(DESKTOP_ID) => Viewer::Monodrive,
+        // A dev build shares the release's desktop entry, but the folders it
+        // names open in the release.
+        Some(app) if app.bundle_id.as_deref() == Some(DESKTOP_ID) && !monodrive_core::DEV => {
+            Viewer::Monodrive
+        }
         Some(app) => Viewer::Other(app.name),
         None => Viewer::Finder,
     };
@@ -148,11 +152,13 @@ impl FileManager {
     }
 
     fn show_items(&self, uris: Vec<String>, _startup_id: &str) {
-        let _ = self.requests.try_send(Request::opened(&uris));
+        let _ = self.requests.try_send(Request::of(&uris, Asker::ShowItems));
     }
 
     fn show_item_properties(&self, uris: Vec<String>, _startup_id: &str) {
-        let _ = self.requests.try_send(Request::opened(&uris));
+        let _ = self
+            .requests
+            .try_send(Request::of(&uris, Asker::Properties));
     }
 }
 
@@ -237,10 +243,10 @@ fn hand_off(bus: &Connection, folder: Option<&Path>) {
 }
 
 /// Answers Show in Folder from now on, taking it from the file manager
-/// that has it if that one lets go.
+/// that has it if that one lets go, or waiting in line until it quits.
 fn take_file_manager(bus: &Connection) {
     let flags = RequestNameFlags::ReplaceExisting | RequestNameFlags::AllowReplacement;
-    let _ = bus.request_name_with_flags(FILE_MANAGER, flags | RequestNameFlags::DoNotQueue);
+    let _ = bus.request_name_with_flags(FILE_MANAGER, flags);
 }
 
 /// Where the session bus looks first for what starts FileManager1, ahead of
@@ -265,12 +271,17 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
+        // One the user had is put aside, to come back when this is off.
+        if file.exists() && !ours(&file, &exe) {
+            std::fs::rename(&file, set_aside(&file))
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+        }
         std::fs::write(&file, service).map_err(|e| format!("{}: {e}", file.display()))?;
-    } else {
-        let ours = std::fs::read_to_string(&file)
-            .is_ok_and(|service| service.contains(&*exe.to_string_lossy()));
-        if ours {
-            forget(&file)?;
+    } else if ours(&file, &exe) {
+        forget(&file)?;
+        let aside = set_aside(&file);
+        if aside.exists() {
+            std::fs::rename(&aside, &file).map_err(|e| format!("{}: {e}", aside.display()))?;
         }
     }
     if let Some(bus) = BUS.get() {
@@ -284,6 +295,16 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether the activation file at `file` starts this binary.
+fn ours(file: &Path, exe: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|service| service.contains(&*exe.to_string_lossy()))
+}
+
+/// Where an activation file Monodrive replaced waits.
+fn set_aside(file: &Path) -> PathBuf {
+    file.with_extension("service.before-monodrive")
 }
 
 #[expect(

@@ -16,6 +16,7 @@ fn show_in_finder_selects_what_it_names_and_opens_folders_in_new_tabs(cx: &mut T
             folder: folder.to_path_buf(),
             select: select.iter().map(|name| project.join(name)).collect(),
             new_tab,
+            info: false,
         };
         browser.update_in(cx, |browser, window, cx| browser.land(to, window, cx));
         cx.run_until_parked();

@@ -33,6 +33,9 @@ case "${1:-}" in
     service=$data/dbus-1/services/org.freedesktop.FileManager1.service
     if [[ -f "$service" ]] && grep -q "Exec=$bin" "$service"; then
       rm -f "$service"
+      if [[ -f "$service.before-monodrive" ]]; then
+        mv "$service.before-monodrive" "$service"
+      fi
     fi
     rm -f "$bin" "$entry" "$icon"
     refresh

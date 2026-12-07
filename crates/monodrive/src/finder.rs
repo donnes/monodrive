@@ -67,9 +67,26 @@ enum Asker {
     /// Another launch, of the app without a folder: a new window.
     #[cfg(target_os = "linux")]
     Launch,
+    /// FileManager1's ShowItems: each item selected in its folder, folders
+    /// too.
+    #[cfg(target_os = "linux")]
+    ShowItems,
+    /// FileManager1's ShowItemProperties: selected, with Get Info open.
+    #[cfg(target_os = "linux")]
+    Properties,
 }
 
 impl Request {
+    /// The items `urls` name, as `from` asked to see them.
+    #[cfg(target_os = "linux")]
+    fn of(urls: &[String], from: Asker) -> Self {
+        let paths = urls
+            .iter()
+            .filter_map(|url| platform::path_of(url))
+            .collect();
+        Self { paths, from }
+    }
+
     /// What an open-documents event carries: one `file://` URL a file.
     /// Monodrive declares no document types, so these come from Show in
     /// Finder or `open`.
@@ -113,6 +130,8 @@ pub struct Move {
     pub folder: PathBuf,
     pub select: Vec<PathBuf>,
     pub new_tab: bool,
+    /// Get Info opens on what's selected.
+    pub info: bool,
 }
 
 /// Turns what was asked for into moves. A file shows selected in its folder,
@@ -123,12 +142,14 @@ pub struct Move {
 fn plan(items: Vec<(PathBuf, bool)>, from: Asker) -> Vec<Move> {
     let mut files: Vec<Move> = Vec::new();
     let mut folders = Vec::new();
+    let opens_folders = from_opens_folders(from);
     for (path, is_folder) in items {
-        if is_folder {
+        if is_folder && opens_folders {
             folders.push(Move {
                 folder: path,
                 select: Vec::new(),
                 new_tab: true,
+                info: false,
             });
             continue;
         }
@@ -141,14 +162,33 @@ fn plan(items: Vec<(PathBuf, bool)>, from: Asker) -> Vec<Move> {
                 folder: parent,
                 select: vec![path],
                 new_tab: from == Asker::Service,
+                info: shows_info(from),
             }),
         }
     }
-    if from == Asker::ShowInFinder {
+    if from != Asker::Service {
         files.truncate(1);
     }
     files.extend(folders);
     files
+}
+
+/// Whether `from` opens a folder it names, rather than selecting it.
+fn from_opens_folders(from: Asker) -> bool {
+    match from {
+        #[cfg(target_os = "linux")]
+        Asker::ShowItems | Asker::Properties => false,
+        _ => true,
+    }
+}
+
+/// Whether `from` asked for Get Info.
+fn shows_info(from: Asker) -> bool {
+    match from {
+        #[cfg(target_os = "linux")]
+        Asker::Properties => true,
+        _ => false,
+    }
 }
 
 /// Whether each path opens as a folder. An app or other package, or a link
@@ -243,6 +283,7 @@ mod tests {
             folder: folder.into(),
             select: select.iter().map(PathBuf::from).collect(),
             new_tab,
+            info: false,
         }
     }
 
@@ -277,6 +318,23 @@ mod tests {
                 to("/c", &["/c/three.txt"], true),
                 to("/b/docs", &[], true),
             ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn show_items_selects_folders_in_theirs_and_properties_opens_get_info() {
+        let asked = || items(&[("/b/docs", true), ("/b/notes.txt", false)]);
+        assert_eq!(
+            plan(asked(), Asker::ShowItems),
+            [to("/b", &["/b/docs", "/b/notes.txt"], false)]
+        );
+        assert_eq!(
+            plan(asked(), Asker::Properties),
+            [Move {
+                info: true,
+                ..to("/b", &["/b/docs", "/b/notes.txt"], false)
+            }]
         );
     }
 }

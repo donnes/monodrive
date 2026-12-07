@@ -27,6 +27,8 @@ pub(super) const APP_DATA: &[&str] = &["Library"];
 pub(super) const SYSTEM_FILES: &[&str] = &["/Library", "/private"];
 /// Folders in Library that cloud folders are in, which are measured as those.
 pub(super) const CLOUD_HOMES: &[&str] = &["Library/CloudStorage", "Library/Mobile Documents"];
+/// The folder in Home the Trash is in, when it isn't the Trash itself.
+pub(super) const TRASH_HOMES: &[&str] = &[];
 /// Downloads each tool fetches again when it needs them, and whose cleanup it
 /// doesn't own. The pnpm store isn't here: `node_modules` folders hard-link
 /// into it, and only pnpm knows what's unused.

@@ -29,6 +29,7 @@ use crate::volumes::{self, Volume, VolumeId, holding};
 use crate::worktrees::{self, Git};
 use layout::{
     APP_DATA, APPLICATIONS, CLOUD_HOMES, DEVELOPER_TOOLS, KNOWN_FOLDERS, SYSTEM_FILES, TOOL_CACHES,
+    TRASH_HOMES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -832,6 +833,7 @@ pub fn read(
         .chain(applications.iter().cloned())
         .chain(CLOUD_HOMES.iter().map(|at| env.place(at)))
         .chain([env.trash.clone()])
+        .chain(TRASH_HOMES.iter().map(|at| env.place(at)))
         .chain(app_data.iter().cloned())
         .chain(app_data_in)
         .chain(KNOWN_FOLDERS.iter().map(|name| env.home.join(name)))
