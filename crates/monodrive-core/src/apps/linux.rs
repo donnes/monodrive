@@ -344,6 +344,27 @@ fn wildcard(glob: &[u8], name: &[u8]) -> bool {
     }
 }
 
+/// The icon theme names that draw a file named like `file`, best first:
+/// its type's own icon, the database's generic one for it, then its media
+/// type's.
+pub fn icon_names(file: &Path) -> Vec<String> {
+    let mime = mime_by_name(file).unwrap_or_else(|| "application/octet-stream".into());
+    let mut names = vec![mime.replace('/', "-")];
+    let generic = mime_dirs()
+        .filter_map(|dir| std::fs::read_to_string(dir.join("generic-icons")).ok())
+        .find_map(|text| {
+            text.lines().find_map(|line| {
+                let (listed, icon) = line.split_once(':')?;
+                (listed == mime).then(|| icon.to_owned())
+            })
+        });
+    names.extend(generic);
+    let media = mime.split('/').next().unwrap_or("application");
+    names.push(format!("{media}-x-generic"));
+    names.push("text-x-generic".into());
+    names
+}
+
 /// Each type's parents, from the database's `subclasses`.
 fn subclasses() -> HashMap<String, Vec<String>> {
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();

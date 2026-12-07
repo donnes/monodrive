@@ -473,6 +473,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_link_that_leads_into_a_gated_folder_counts_and_nothing_in_it_is_touched() {
         let dir = tempfile::tempdir().unwrap();
@@ -520,6 +521,7 @@ mod tests {
         assert_eq!(clear, [false; 3]);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn consent_gated_folders_are_reported_without_being_opened() {
         let dir = tempfile::tempdir().unwrap();

@@ -49,6 +49,7 @@ pub fn jpeg(bitmap: &Bitmap) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use std::path::Path;
 
     #[cfg(target_os = "macos")]

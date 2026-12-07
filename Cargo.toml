@@ -13,7 +13,7 @@ monodrive-core = { path = "crates/monodrive-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # No crates.io release yet, so it's pinned to a commit. Bump deliberately.
-fsearch = { git = "https://github.com/donnes/fsearch", rev = "5b622e669c19975901a828cdc5d563350cece5cb" }
+fsearch = { git = "https://github.com/donnes/fsearch", rev = "3b96d90053e389c063cf749e17e4009514095ca8" }
 
 # gpui-pre 0.3.15 with Monodrive's patches, which began as Monocode's. See
 # AGENTS.md rule 4 before changing them. The Linux and Windows backends aren't

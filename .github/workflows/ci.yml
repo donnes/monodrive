@@ -61,6 +61,28 @@ jobs:
       - name: Tests
         run: scripts/check test
 
+  linux:
+    name: Linux
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # OpenSSH's sftp-server, which the SFTP tests run over pipes.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-sftp-server
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # The core alone until the app builds on Linux.
+      - name: Clippy
+        run: cargo clippy -p monodrive-core --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test -p monodrive-core --locked -- --test-threads=2
+
   # The PR against its base, the builds taking turns on one hosted Mac, as a
   # comment the bot edits in place. A shared VM is noisy, so this reports and
   # never fails; the quiet Mac's bench.yml gates main. A fork's token can't

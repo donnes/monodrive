@@ -171,6 +171,10 @@ fn cleaning_refuses_while_cargo_holds_a_profile_lock() {
         check(&env, &target),
         Err("Cargo is building in monodrive. Try again when it finishes.".to_string())
     );
+    // Unlocked first: a process another test spawns meanwhile holds a copy
+    // of every open file until it starts, and the lock with it.
+    // SAFETY: the descriptor stays open for the call.
+    unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) };
     drop(held);
     assert!(check(&env, &target).is_ok(), "the build ended");
 
