@@ -1292,6 +1292,8 @@ pub(super) fn give_back_image(image: Arc<RenderImage>, cx: &mut App) {
 /// Whether this platform hosts the native views that play media and draw
 /// web pages and everything else Quick Look reads.
 const NATIVE_VIEWS: bool = cfg!(target_os = "macos");
+/// How big a thumbnailer draws a preview: past this a PDF page takes seconds.
+const THUMBNAILED_SIDE: u32 = 2048;
 
 fn read(path: &Path, side: u32) -> Body {
     let notice = |why: &str| Body::Notice(why.to_string());
@@ -1303,8 +1305,19 @@ fn read(path: &Path, side: u32) -> Body {
     match kind {
         Kind::NotDownloaded => Body::NotDownloaded,
         Kind::NeedsAccess => notice("Needs Full Disk Access to preview."),
+        // What the installed thumbnailer draws: a PDF's first page, a video's
+        // frame.
         Kind::Unplayable | Kind::Video | Kind::Audio | Kind::System if !NATIVE_VIEWS => {
-            notice("There's no preview of this kind of file here. Use Open With.")
+            let drawn = thumbnails::generate(path, side.min(THUMBNAILED_SIDE), &|| false)
+                .ok()
+                .and_then(crate::thumbnails::render_image);
+            match drawn {
+                Some(image) => Body::Picture {
+                    modified: modified(path),
+                    image: Arc::new(image),
+                },
+                None => notice("There's no preview of this kind of file here. Use Open With."),
+            }
         }
         Kind::Unplayable => notice("macOS can't play this format. Use Open With."),
         Kind::System => Body::System,
