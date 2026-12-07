@@ -34,8 +34,8 @@ use crate::theme::{self, ButtonLook, accent, content, icon, icon_button};
 use crate::traffic_lights;
 use gpui::{
     Action, AnyElement, App, Context, CursorStyle, ElementId, Entity, Focusable, FontWeight,
-    ImageSource, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point,
-    Render, Resource, Role, Stateful, Subscription, Task, Window, div, img, prelude::*, px,
+    ImageSource, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, Render,
+    Resource, Role, Stateful, Subscription, Task, Window, div, img, prelude::*, px,
 };
 use monodrive_core::cloud::{CloudFolder, Quota};
 use monodrive_core::places::Source;
@@ -242,10 +242,11 @@ fn fullness(volume: &Volume) -> Option<f32> {
         .then(|| (volume.total.saturating_sub(volume.free) as f64 / volume.total as f64) as f32)
 }
 
-/// Whether ⌘ alone is held here. GPUI rereads the keys and redraws when the
-/// window activates, so a ⌘ let go in another app leaves nothing behind.
+/// Whether the primary key alone is held here, ⌘ or Control. GPUI rereads
+/// the keys and redraws when the window activates, so a key let go in
+/// another app leaves nothing behind.
 pub(super) fn command_held(window: &Window) -> bool {
-    window.is_window_active() && window.modifiers() == Modifiers::command()
+    window.is_window_active() && crate::keys::primary_alone(&window.modifiers())
 }
 
 /// A small button in a sidebar row. It takes the press from the row under it.

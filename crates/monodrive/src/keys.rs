@@ -95,6 +95,17 @@ pub fn primary(modifiers: &gpui::Modifiers) -> bool {
     }
 }
 
+/// Whether the primary key is the only one held, as while it shows the
+/// sidebar's numbers.
+pub fn primary_alone(modifiers: &gpui::Modifiers) -> bool {
+    let alone = if cfg!(any(target_os = "macos", test)) {
+        gpui::Modifiers::command()
+    } else {
+        gpui::Modifiers::control()
+    };
+    *modifiers == alone
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
