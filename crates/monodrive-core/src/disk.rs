@@ -19,8 +19,10 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg_attr(target_os = "macos", path = "disk/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "disk/linux.rs")]
 mod platform;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::swap;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
-pub(crate) use platform::{barrier, clones, lock, peer_uid, set_xattr, swap, unshared, xattr};
+pub(crate) use platform::{barrier, clones, lock, peer_uid, set_xattr, unshared, xattr};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
 #[cfg(target_os = "linux")]

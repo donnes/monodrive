@@ -440,7 +440,7 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
             stats: Some("12 changes from 2 contributors".into()),
         },
         page: "https://github.com/donnes/monodrive/releases".into(),
-        disk_image: String::new(),
+        download: String::new(),
         size: 0,
     };
     cx.update(|cx| {

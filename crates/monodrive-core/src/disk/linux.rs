@@ -611,25 +611,6 @@ impl Drop for Watch {
     }
 }
 
-/// Swaps two paths at once.
-pub(crate) fn swap(a: &CString, b: &CString) -> io::Result<()> {
-    // SAFETY: both are NUL-terminated strings that outlive the call.
-    let swapped = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if swapped == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 /// Makes what was written to `file` reach the disk before anything written
 /// after this does. Linux has no barrier alone, so this waits for the data.
 pub(crate) fn barrier(file: &File) -> io::Result<()> {

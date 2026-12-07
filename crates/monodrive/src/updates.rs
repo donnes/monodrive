@@ -283,6 +283,7 @@ impl Updates {
         self.error = None;
         cx.notify();
         let (sender, progress) = async_channel::unbounded();
+        let restart_into = updates::restart_into(&app);
         self.work = Some(cx.spawn(async move |this, cx| {
             let install = cx.background_executor().spawn(async move {
                 updates::install(&release, &app, |fraction| {
@@ -299,7 +300,12 @@ impl Updates {
             let result = install.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this.count_down(cx),
+                    Ok(()) => {
+                        if let Some(path) = restart_into {
+                            cx.set_restart_path(path);
+                        }
+                        this.count_down(cx);
+                    }
                     Err(error) => {
                         this.stage = Stage::Idle;
                         this.error = Some(error);

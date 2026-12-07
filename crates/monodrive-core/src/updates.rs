@@ -1,21 +1,20 @@
-//! Finds newer releases on GitHub and installs one over the running app.
-//! curl, codesign, spctl, hdiutil and ditto do the work, so an update trusts
-//! what macOS trusts: a download only replaces the app once Apple's notary
-//! and this team's signature both vouch for it.
+//! Finds newer releases on GitHub and installs one over the running app,
+//! each platform from its own download: the signed disk image on macOS, the
+//! tarball on Linux.
 
+#[cfg_attr(target_os = "macos", path = "updates/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "updates/linux.rs")]
+mod platform;
+
+pub use platform::{install, installed_app, restart_into};
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 const RELEASES: &str = "https://api.github.com/repos/donnes/monodrive/releases?per_page=100";
-/// The Developer ID team that signs releases.
-const SIGNED_BY_US: &str =
-    "=anchor apple generic and certificate leaf[subject.OU] = \"YNNZS92R87\"";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -63,8 +62,9 @@ pub struct Release {
     pub notes: Notes,
     /// Its page on GitHub.
     pub page: String,
-    pub disk_image: String,
-    /// The disk image's bytes, which the download's progress counts up to.
+    /// This platform's download: the disk image or the tarball.
+    pub download: String,
+    /// The download's bytes, which its progress counts up to.
     pub size: u64,
 }
 
@@ -120,17 +120,17 @@ fn newer(listed: Vec<Listed>, channel: Channel, current: &Version) -> Vec<Releas
             if version <= *current {
                 return None;
             }
-            let image = format!("Monodrive-{version}-arm64.dmg");
+            let wanted = platform::asset(&version);
             let asset = release
                 .assets
                 .into_iter()
-                .find(|asset| asset.name == image)?;
+                .find(|asset| asset.name == wanted)?;
             Some(Release {
                 version,
                 published: release.published_at.unwrap_or_default(),
                 notes: notes(release.body.as_deref().unwrap_or_default()),
                 page: release.html_url,
-                disk_image: asset.browser_download_url,
+                download: asset.browser_download_url,
                 size: asset.size,
             })
         })
@@ -209,97 +209,13 @@ pub fn saved_channel() -> Channel {
         .unwrap_or_default()
 }
 
-/// The app bundle this process runs from, if it's a release that can update
-/// itself. Debug and ad hoc builds aren't. Runs codesign, so call it off the
-/// UI thread.
-pub fn installed_app() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let app = exe.ancestors().nth(3)?;
-    // Not --strict: it rejects the Finder information a custom icon from
-    // Settings puts on the bundle, which the seal doesn't cover.
-    let signed = run(Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "-R", SIGNED_BY_US])
-        .arg(app));
-    (app.extension() == Some(OsStr::new("app")) && signed.is_ok()).then(|| app.into())
-}
-
-fn signed_by_us(path: &Path) -> Result<(), String> {
-    run(Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict", "-R", SIGNED_BY_US])
-        .arg(path))
-    .map(drop)
-}
-
-/// Downloads `release` and swaps it in for `app`, which takes effect on the
-/// next launch. Nothing changes unless every check passes. `progress` hears
-/// how much of the download has arrived, from 0 to 1, each time that passes
-/// another percent. Blocks on the network and the disk, so call it off the
-/// UI thread.
-pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
-    let work = crate::support_dir()
-        .ok_or("HOME isn't set.")?
-        .join("Updates");
-    let staged = app.with_file_name(format!(".Monodrive-{}.app", release.version));
-    clear(&work)?;
-    clear(&staged)?;
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let result = stage(release, &work, &staged, progress).and_then(|()| swap(&staged, app));
-    // After a swap, this is the old app. Monodrive made every path here.
-    let cleaned = clear(&staged).and_then(|()| clear(&work));
-    result.and(cleaned)
-}
-
-fn stage(
-    release: &Release,
-    work: &Path,
-    staged: &Path,
-    progress: impl FnMut(f32),
-) -> Result<(), String> {
-    let image = work.join("Monodrive.dmg");
-    download(release, &image, progress)?;
-    signed_by_us(&image)?;
-    // The same check `scripts/release` ends on: Apple notarized this image.
-    run(Command::new("/usr/sbin/spctl")
-        .args(["--assess", "--type", "open"])
-        .args(["--context", "context:primary-signature"])
-        .arg(&image))?;
-
-    let mount = work.join("mount");
-    run(Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen"])
-        .arg("-mountpoint")
-        .arg(&mount)
-        .arg(&image))?;
-    let copied = run(Command::new("/usr/bin/ditto")
-        .arg(mount.join("Monodrive.app"))
-        .arg(staged));
-    let detached = run(Command::new("/usr/bin/hdiutil")
-        .args(["detach", "-quiet", "-force"])
-        .arg(&mount));
-    copied?;
-    detached?;
-
-    signed_by_us(staged)?;
-    // --version opens no window, so it doesn't start the index.
-    let reported = run(Command::new(staged.join("Contents/MacOS/monodrive")).arg("--version"))?;
-    let reported = String::from_utf8_lossy(&reported);
-    if reported.trim() != format!("Monodrive {}", release.version) {
-        return Err(format!(
-            "The download reports \"{}\", expected {}.",
-            reported.trim(),
-            release.version
-        ));
-    }
-    Ok(())
-}
-
-/// Saves the disk image to `to`. curl writes it to a pipe, so the bytes can
-/// be counted as they arrive.
+/// Saves the download to `to`. curl writes it to a pipe, so the bytes can be
+/// counted as they arrive.
 fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let mut curl = Command::new("/usr/bin/curl")
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https"])
-        .arg(&release.disk_image)
+        .arg(&release.download)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -348,13 +264,6 @@ fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<()
     }
 }
 
-/// Swaps two paths at once, so the app is whole at every moment.
-fn swap(a: &Path, b: &Path) -> Result<(), String> {
-    let path = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string());
-    let (a, b) = (path(a)?, path(b)?);
-    crate::disk::swap(&a, &b).map_err(|e| e.to_string())
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "Only the updater's own downloads and the app it just replaced come here, none of them the user's files."
@@ -393,7 +302,7 @@ mod tests {
             html_url: String::new(),
             published_at: None,
             assets: vec![Asset {
-                name: format!("Monodrive-{version}-arm64.dmg"),
+                name: platform::asset(&Version::parse(version).unwrap_or(Version::new(0, 0, 0))),
                 browser_download_url: format!("https://example.com/{version}"),
                 size: 0,
             }],
@@ -444,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_without_its_disk_image_or_still_a_draft_is_not_offered() {
+    fn a_release_without_this_platforms_download_or_still_a_draft_is_not_offered() {
         let mut bare = listed("v9.0.0", false);
         bare.assets.clear();
         let mut draft = listed("v9.0.1", false);

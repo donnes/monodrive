@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Builds a release Monodrive for Linux and packs it with its installer.
+# .github/workflows/release.yml runs this; running it here publishes nothing.
+#
+#   scripts/release-linux <version>
+#     target/release/dist/Monodrive-<version>-x86_64-linux.tar.gz and its .sha256
+#
+# The tarball holds one folder with the binary, its desktop entry, its icon
+# and packaging/linux/install, which puts them in ~/.local.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: scripts/release-linux <version>" >&2
+  exit 2
+fi
+version=$1
+
+MONODRIVE_VERSION=$version cargo build -p monodrive --release --locked
+binary=target/release/monodrive
+
+# --version opens no window, so it doesn't start the index.
+reported=$("$binary" --version)
+if [[ "$reported" != "Monodrive $version" ]]; then
+  echo "the binary reports \"$reported\", expected \"Monodrive $version\"" >&2
+  exit 1
+fi
+
+dist=target/release/dist
+name=Monodrive-$version-$(uname -m)-linux
+rm -rf "$dist/$name"
+mkdir -p "$dist/$name"
+cp "$binary" packaging/linux/monodrive.desktop packaging/linux/install "$dist/$name/"
+cp assets/prod/monodrive-universal-1024.png "$dist/$name/monodrive.png"
+tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
+rm -rf "${dist:?}/$name"
+(cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+echo "$dist/$name.tar.gz"

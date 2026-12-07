@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Builds a release Monodrive from this checkout and installs it for this
+# user with packaging/linux/install: ~/.local/bin/monodrive, its desktop
+# entry and its icon. It's a release build, so it shares fsearch's index and
+# keeps its data in ~/.local/share/monodrive, not the dev build's folder.
+#
+#   scripts/install-linux               builds and installs
+#   scripts/install-linux --uninstall   removes what it installed
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ "${1:-}" == --uninstall ]]; then
+  exec packaging/linux/install --uninstall
+fi
+if [[ $# -ne 0 ]]; then
+  echo "usage: scripts/install-linux [--uninstall]" >&2
+  exit 2
+fi
+
+# A version the updater reads as built here: no nightly counts as newer, and
+# a stable release does.
+base=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+version=${MONODRIVE_VERSION:-$base-source.g$(git rev-parse --short HEAD)}
+MONODRIVE_VERSION=$version cargo build -p monodrive --release --locked
+
+stage=target/release/linux-install
+rm -rf "$stage"
+mkdir -p "$stage"
+cp target/release/monodrive "$stage/"
+cp packaging/linux/monodrive.desktop packaging/linux/install "$stage/"
+cp assets/prod/monodrive-universal-1024.png "$stage/monodrive.png"
+"$stage/install"
+rm -rf "$stage"

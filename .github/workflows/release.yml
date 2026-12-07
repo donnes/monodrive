@@ -206,9 +206,38 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  build-linux:
+    name: Build for Linux
+    needs: [prepare, check, deny]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # GPUI's Wayland and X11 backends.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MONODRIVE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          MONODRIVE_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        run: scripts/release-linux "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: target/release/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   publish:
     name: Publish
-    needs: [prepare, build]
+    needs: [prepare, build, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,7 +258,8 @@ jobs:
         run: scripts/release-notes "$VERSION" "$PREVIOUS_TAG" "$GITHUB_SHA" "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@v4
         with:
-          name: release
+          pattern: release*
+          merge-multiple: true
           path: dist
       - env:
           GH_TOKEN: ${{ github.token }}

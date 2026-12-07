@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Monodrive
+GenericName=File Manager
+Comment=Browse and search your files
+Exec=monodrive %F
+Icon=monodrive
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;search;finder;explorer;
+StartupNotify=true
+StartupWMClass=monodrive

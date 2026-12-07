@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Installs Monodrive for this user, from the folder this script is in: the
+# binary into ~/.local/bin, its desktop entry and its icon into
+# ~/.local/share. Nothing needs root. The release tarball carries it, and
+# scripts/install-linux runs it on a build.
+#
+#   ./install               installs, or replaces what's installed
+#   ./install --uninstall   removes what it installed
+#
+# PREFIX and XDG_DATA_HOME move it.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=${PREFIX:-$HOME/.local}
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+bin=$prefix/bin/monodrive
+entry=$data/applications/monodrive.desktop
+icon=$data/icons/hicolor/512x512@2/apps/monodrive.png
+
+refresh() {
+  if command -v update-desktop-database >/dev/null; then
+    update-desktop-database -q "$data/applications" || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null && [[ -f "$data/icons/hicolor/index.theme" ]]; then
+    gtk-update-icon-cache -q -t "$data/icons/hicolor" || true
+  fi
+}
+
+case "${1:-}" in
+  "") ;;
+  --uninstall)
+    # Monodrive writes this while it's the default file browser; it would
+    # start a binary that's gone.
+    service=$data/dbus-1/services/org.freedesktop.FileManager1.service
+    if [[ -f "$service" ]] && grep -q "Exec=$bin" "$service"; then
+      rm -f "$service"
+    fi
+    rm -f "$bin" "$entry" "$icon"
+    refresh
+    echo "Removed Monodrive. Its settings and index stay in $data/monodrive and $data/fsearch."
+    exit 0
+    ;;
+  *) echo "usage: install [--uninstall]" >&2; exit 2 ;;
+esac
+
+install -Dm755 "$here/monodrive" "$bin.new"
+# A rename, so a running copy keeps the binary it started from.
+mv -f "$bin.new" "$bin"
+mkdir -p "$(dirname "$entry")"
+sed "s|^Exec=monodrive|Exec=$bin|" "$here/monodrive.desktop" > "$entry"
+install -Dm644 "$here/monodrive.png" "$icon"
+refresh
+echo "Installed $("$bin" --version) at $bin."
