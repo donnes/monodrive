@@ -240,12 +240,31 @@ pub(in crate::browser) fn decide_from_server(sources: &[RemotePath], target: &Ta
         {
             Decision::Nothing(format!("Already in {name}"))
         }
-        Target::Server { .. } => Decision::Nothing("Copy between a server and this Mac.".into()),
-        Target::Pin(_) => Decision::Nothing("Only folders on this Mac go in Favorites.".into()),
+        Target::Server { .. } => Decision::Nothing(
+            concat!(
+                "Copy between a server and ",
+                monodrive_core::this_computer!(),
+                "."
+            )
+            .into(),
+        ),
+        Target::Pin(_) => Decision::Nothing(
+            concat!(
+                "Only folders on ",
+                monodrive_core::this_computer!(),
+                " go in Favorites."
+            )
+            .into(),
+        ),
         Target::AirDrop(_) => Decision::Nothing("AirDrop sends files on this Mac.".into()),
-        Target::LocalSend { .. } | Target::LocalSendPage(_) => {
-            Decision::Nothing("LocalSend sends files on this Mac.".into())
-        }
+        Target::LocalSend { .. } | Target::LocalSendPage(_) => Decision::Nothing(
+            concat!(
+                "LocalSend sends files on ",
+                monodrive_core::this_computer!(),
+                "."
+            )
+            .into(),
+        ),
     }
 }
 

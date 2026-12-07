@@ -22,6 +22,10 @@ use std::sync::{Once, OnceLock};
 /// Finder. Undocumented, and what Path Finder and ForkLift set too.
 const VIEWER_KEY: &str = "NSFileViewer";
 
+/// Settings' group for the switch, and what it offers before the status loads.
+pub const GROUP: &str = "Finder";
+pub const OFFER: &str = "Other apps' Show in Finder opens here instead of Finder.";
+
 /// Every Monodrive's bundle ID starts with this: the release, dev and agent
 /// builds.
 const MONODRIVE_IDS: &str = "dev.donnes.monodrive";

@@ -47,6 +47,23 @@ pub const VERSION: &str = match option_env!("MONODRIVE_VERSION") {
 /// Whether this build came from anywhere but `scripts/release`, the only thing
 /// that sets `MONODRIVE_VERSION`. A dev build keeps its own support folder,
 /// operation owner and index, so it can run beside the installed app.
+/// What a sentence calls the computer Monodrive runs on, as a literal for
+/// `concat!`.
+#[cfg(target_os = "macos")]
+#[macro_export]
+macro_rules! this_computer {
+    () => {
+        "this Mac"
+    };
+}
+#[cfg(not(target_os = "macos"))]
+#[macro_export]
+macro_rules! this_computer {
+    () => {
+        "this computer"
+    };
+}
+
 pub const DEV: bool = option_env!("MONODRIVE_VERSION").is_none();
 
 #[cfg(target_os = "macos")]

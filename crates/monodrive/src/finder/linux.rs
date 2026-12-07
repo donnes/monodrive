@@ -9,6 +9,10 @@ use std::path::PathBuf;
 /// Monodrive's desktop entry, as `scripts/install-linux` installs it.
 const DESKTOP_ID: &str = "monodrive.desktop";
 
+/// Settings' group for the switch, and what it offers before the status loads.
+pub const GROUP: &str = "File Browser";
+pub const OFFER: &str = "Folders other apps open, open here.";
+
 /// Who opens folders now, read each time: another app may have taken it.
 pub fn status() -> Status {
     let viewer = match apps::default_for(&crate::home()) {

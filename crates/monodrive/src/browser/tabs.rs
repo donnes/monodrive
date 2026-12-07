@@ -155,7 +155,12 @@ impl Browser {
         if from_server {
             if to_server.is_some() {
                 return self.toast(
-                    "Copy between a server and this Mac: one pane needs a folder here.".into(),
+                    concat!(
+                        "Copy between a server and ",
+                        monodrive_core::this_computer!(),
+                        ": one pane needs a folder here."
+                    )
+                    .into(),
                     true,
                     None,
                     cx,

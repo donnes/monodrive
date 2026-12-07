@@ -87,7 +87,11 @@ impl SettingsView {
                 vec![
                     row(
                         "Appearance",
-                        Some("System follows macOS."),
+                        Some(if cfg!(target_os = "macos") {
+                            "System follows macOS."
+                        } else {
+                            "System follows the desktop."
+                        }),
                         self.focusable(
                             "theme",
                             true,
@@ -223,7 +227,11 @@ impl SettingsView {
 
     pub(super) fn background_group(&self, p: &Preferences, cx: &mut Context<Self>) -> AnyElement {
         const TITLE: &str = "Background";
-        const DESCRIPTION: &str = "An image behind the file list. It stays on this Mac.";
+        const DESCRIPTION: &str = concat!(
+            "An image behind the file list. It stays on ",
+            monodrive_core::this_computer!(),
+            "."
+        );
         let Some(path) = p.background.clone() else {
             self.preview.update(cx, |preview, cx| preview.set(None, cx));
             return group(

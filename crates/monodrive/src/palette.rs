@@ -975,7 +975,13 @@ impl PaletteView {
     /// The one line where there are no rows.
     fn empty_line(&self) -> &'static str {
         match self.page {
-            Page::Cloud if self.cloud.is_empty() => "No cloud folders on this Mac.",
+            Page::Cloud if self.cloud.is_empty() => {
+                concat!(
+                    "No cloud folders on ",
+                    monodrive_core::this_computer!(),
+                    "."
+                )
+            }
             Page::Favorites if self.now.favorites.is_empty() => "No favorites.",
             Page::OpenWith if self.apps.is_none() => "Loading…",
             _ => "No results.",
@@ -1173,7 +1179,7 @@ const SMB: &str = "SMB servers";
 const SELECTION_ORDER: [&str; 21] = [
     "Open",
     "Open With",
-    "Quick Look",
+    crate::commands::QUICK_LOOK,
     "Open in Quick Look",
     "Get Info",
     "Rename",
@@ -1206,7 +1212,7 @@ fn has_go_command(path: &Path) -> bool {
     let home = crate::home();
     path == home
         || path == Path::new("/")
-        || path == Path::new("/Applications")
+        || (cfg!(target_os = "macos") && path == Path::new("/Applications"))
         || ["Desktop", "Documents", "Downloads"]
             .iter()
             .any(|folder| path == home.join(folder))
@@ -1228,7 +1234,7 @@ fn glyph_for(command: &Command) -> &'static str {
         "Eject" => "eject",
         "Open" => "external-link",
         "Open With" => "app-window",
-        "Quick Look" => "eye",
+        "Quick Look" | "Preview" => "eye",
         "Rename" | "Rename Location" | "Suggest Names" | "Organize Folder…" => "pencil",
         "Duplicate" | "Copy" => "copy",
         "Copy Path" => "link",
@@ -1239,7 +1245,7 @@ fn glyph_for(command: &Command) -> &'static str {
         | "Show in Enclosing Folder" => "folder-01",
         "Settings…" => "settings",
         "Undo" | "Redo" => "rotate-ccw",
-        "Macintosh HD" => "hard-drive",
+        "Macintosh HD" | "File System" => "hard-drive",
         "Downloads" | "Activity" => "arrow-down-circle",
         "Applications" => "app-window",
         "Open in Terminal" => "terminal",

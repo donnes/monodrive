@@ -1948,7 +1948,11 @@ pub fn trash_items(trash: &Path) -> Result<Vec<TrashItem>, String> {
     let fail = |e: std::io::Error| {
         let why = match e.kind() {
             std::io::ErrorKind::PermissionDenied => {
-                format!("{e}. Monodrive needs Full Disk Access to read the Trash.")
+                if cfg!(target_os = "macos") {
+                    format!("{e}. Monodrive needs Full Disk Access to read the Trash.")
+                } else {
+                    e.to_string()
+                }
             }
             _ => e.to_string(),
         };

@@ -98,7 +98,7 @@ impl SettingsView {
                     ),
                 ],
             ),
-            group("Finder", None, vec![self.show_in_finder(cx)]),
+            group(finder::GROUP, None, vec![self.show_in_finder(cx)]),
             self.localsend_group(p, cx),
             self.updates_group(p, cx),
             group(
@@ -106,9 +106,11 @@ impl SettingsView {
                 None,
                 vec![row(
                     "Share anonymous usage",
-                    Some(
-                        "Sends PostHog the app and macOS versions with a random ID each launch. Never your files.",
-                    ),
+                    Some(if cfg!(target_os = "macos") {
+                        "Sends PostHog the app and macOS versions with a random ID each launch. Never your files."
+                    } else {
+                        "Sends PostHog the app and Linux versions with a random ID each launch. Never your files."
+                    }),
                     self.focusable(
                         "share-usage",
                         true,
@@ -156,7 +158,11 @@ impl SettingsView {
                 use_localsend,
                 row(
                     "Receive files",
-                    Some("Devices nearby can offer you files, and you accept each one. They see this Mac by its name in Sharing settings."),
+                    Some(if cfg!(target_os = "macos") {
+                        "Devices nearby can offer you files, and you accept each one. They see this Mac by its name in Sharing settings."
+                    } else {
+                        "Devices nearby can offer you files, and you accept each one. They see this computer by its host name."
+                    }),
                     self.focusable(
                         "localsend-receive",
                         true,
@@ -255,10 +261,10 @@ impl SettingsView {
             .finder
             .as_ref()
             .is_some_and(|status| status.blocked.is_none());
-        let description = self.finder.as_ref().map_or_else(
-            || "Other apps' Show in Finder opens here instead of Finder.".into(),
-            finder::Status::summary,
-        );
+        let description = self
+            .finder
+            .as_ref()
+            .map_or_else(|| finder::OFFER.into(), finder::Status::summary);
         row_with(
             LABEL,
             Some(description.into()),

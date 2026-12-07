@@ -415,7 +415,14 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let shown = entity.read(cx);
-        let me = shown.alias().unwrap_or("This Mac").to_owned();
+        let me = shown
+            .alias()
+            .unwrap_or(if cfg!(target_os = "macos") {
+                "This Mac"
+            } else {
+                "This computer"
+            })
+            .to_owned();
         let scanning = shown.scanning;
         let held = &self.localsend.sending;
         let name = match held {
@@ -435,7 +442,7 @@ impl Pane {
         let line = if holding {
             "Click a device to send it"
         } else {
-            "Others see this Mac as"
+            concat!("Others see ", monodrive_core::this_computer!(), " as")
         };
         div()
             .flex()

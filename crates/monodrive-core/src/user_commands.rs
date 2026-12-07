@@ -363,7 +363,8 @@ fn source(path: &Path, sources: Sources) -> Result<(), String> {
     let shown = path.display();
     if !path.is_absolute() {
         return Err(format!(
-            "{shown}: give the absolute path of an item on this Mac; commands run on local items only."
+            "{shown}: give the absolute path of an item on {}; commands run on local items only.",
+            crate::this_computer!()
         ));
     }
     let is_dir = match std::fs::metadata(path) {

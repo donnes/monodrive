@@ -143,6 +143,7 @@ fn press(keys: &str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+#[cfg(target_os = "macos")]
 fn on_screen(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
@@ -199,6 +200,7 @@ fn opening_monodrive_without_the_access_finishes_and_lets_the_crawl_go(cx: &mut 
     assert!(!cx.update(|cx| cx.global::<IndexGate>().held()));
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn the_grant_shows_on_returning_to_the_window_and_starts_the_crawl(cx: &mut TestAppContext) {
     let fake = no_grant();
@@ -224,6 +226,7 @@ fn the_grant_shows_on_returning_to_the_window_and_starts_the_crawl(cx: &mut Test
     assert_eq!(main.get(), 1);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn after_opening_settings_with_no_grant_it_offers_to_reopen(cx: &mut TestAppContext) {
     let fake = no_grant();

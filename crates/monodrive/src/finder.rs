@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 mod platform;
 #[cfg(target_os = "macos")]
 pub use platform::reveal;
-pub use platform::{set, status};
+pub use platform::{GROUP, OFFER, set, status};
 
 /// Who gets other apps' Show in Finder.
 #[derive(Clone, Debug, PartialEq, Eq)]

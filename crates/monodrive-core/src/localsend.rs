@@ -199,6 +199,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// The name Sharing settings give this Mac, as AirDrop shows it.
+#[cfg(target_os = "macos")]
 pub fn computer_name() -> String {
     std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
@@ -209,6 +210,16 @@ pub fn computer_name() -> String {
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Mac".into())
+}
+
+/// The machine's host name, as the network knows it.
+#[cfg(target_os = "linux")]
+pub fn computer_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Linux".into())
 }
 
 /// A device that answered, as LocalSend describes it.

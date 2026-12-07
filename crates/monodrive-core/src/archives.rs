@@ -168,7 +168,7 @@ fn parts(name: &str) -> Result<Vec<&str>, String> {
         return Err("an absolute path, which Monodrive doesn't extract".into());
     }
     if name.contains('\0') {
-        return Err("a name with a NUL character, which macOS doesn't allow".into());
+        return Err("a name with a NUL character, which no file name can hold".into());
     }
     let parts = split(name);
     if parts.contains(&"..") {

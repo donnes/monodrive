@@ -1207,7 +1207,7 @@ const ON_A_FILE: [&str; 15] = [
     "Rename",
     "Suggest Names",
     "Duplicate",
-    "Quick Look",
+    crate::commands::QUICK_LOOK,
     "Open in Quick Look",
     "Compress",
     "Move to Trash",
@@ -1485,6 +1485,7 @@ fn a_search_while_the_crawl_waits_says_why_and_starts_nothing(cx: &mut TestAppCo
     assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn the_no_access_notice_stays_after_indexing_and_opens_that_step(cx: &mut TestAppContext) {
     use crate::onboarding::tests::Fake;

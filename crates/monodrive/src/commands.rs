@@ -521,7 +521,7 @@ pub fn all() -> Vec<Command> {
         // first key, and a bare Space there would beat typing one.
         on(
             SELECTION,
-            command("Quick Look", File, &["cmd-y", "space"], LIST, || {
+            command(QUICK_LOOK, File, &["cmd-y", "space"], LIST, || {
                 Box::new(QuickLook)
             }),
         ),
@@ -663,7 +663,7 @@ pub fn all() -> Vec<Command> {
         command("Applications", Go, &["cmd-shift-a"], BROWSER, || {
             Box::new(GoApplications)
         }),
-        command("Macintosh HD", Go, &["cmd-shift-c"], BROWSER, || {
+        command(COMPUTER, Go, &["cmd-shift-c"], BROWSER, || {
             Box::new(GoComputer)
         }),
         command("Trash", Go, &[], BROWSER, || Box::new(GoTrash)),
@@ -828,9 +828,24 @@ pub fn all() -> Vec<Command> {
 
 /// Commands for what only macOS has: AirDrop, its share menu, Finder, Quick
 /// Look's panel, the preview's Edit mode, and the app menu's own.
-fn macos_only() -> [&'static str; 8] {
+/// The preview's command, named as the platform names it.
+pub(crate) const QUICK_LOOK: &str = if cfg!(target_os = "macos") {
+    "Quick Look"
+} else {
+    "Preview"
+};
+
+/// Go's command for the startup disk, named as the platform names it.
+const COMPUTER: &str = if cfg!(target_os = "macos") {
+    "Macintosh HD"
+} else {
+    "File System"
+};
+
+fn macos_only() -> [&'static str; 9] {
     [
         GoAirDrop.name(),
+        GoApplications.name(),
         Share.name(),
         RevealInFinder.name(),
         OpenInQuickLook.name(),

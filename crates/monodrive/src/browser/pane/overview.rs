@@ -1420,18 +1420,31 @@ fn described(part: Part) -> &'static str {
             "Desktop, Documents, Downloads and the other folders in Home."
         }
         Part::Kind(Kind::Projects) => {
-            "Git repositories on this Mac. A copy on another drive lists under its project."
+            concat!(
+                "Git repositories on ",
+                monodrive_core::this_computer!(),
+                ". A copy on another drive lists under its project."
+            )
         }
         Part::Kind(Kind::Pictures) => "Your Pictures folder.",
-        Part::Kind(Kind::Media) => "Your Movies and Music folders.",
+        Part::Kind(Kind::Media) if cfg!(target_os = "macos") => "Your Movies and Music folders.",
+        Part::Kind(Kind::Media) => "Your Videos and Music folders.",
         Part::Kind(Kind::Cloud) => {
             "What cloud folders keep downloaded. Placeholders take no space."
         }
-        Part::Kind(Kind::Apps) => "Applications, and what apps keep in Library.",
+        Part::Kind(Kind::Apps) if cfg!(target_os = "macos") => {
+            "Applications, and what apps keep in Library."
+        }
+        Part::Kind(Kind::Apps) => {
+            "Installed apps, and what apps keep in Home's config and data folders."
+        }
         Part::Kind(Kind::Developer) => {
             "Developer tools, and the hidden folders in Home, which are mostly theirs."
         }
-        Part::Kind(Kind::System) => "macOS's own volumes and the system's folders.",
+        Part::Kind(Kind::System) if cfg!(target_os = "macos") => {
+            "macOS's own volumes and the system's folders."
+        }
+        Part::Kind(Kind::System) => "The system's own folders.",
         Part::Other => "Used, and in none of the above or not measured yet.",
     }
 }

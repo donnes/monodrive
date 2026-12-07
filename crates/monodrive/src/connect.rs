@@ -268,7 +268,11 @@ impl Render for ConnectView {
                     .text_size(px(theme::TEXT_SMALL))
                     .text_color(content(0.65))
                     .child(if self.saved.is_empty() {
-                        "A server you connect to is saved here. macOS asks for an SMB password and keeps it in the Keychain; SFTP uses your ssh keys."
+                        if cfg!(target_os = "macos") {
+                            "A server you connect to is saved here. macOS asks for an SMB password and keeps it in the Keychain; SFTP uses your ssh keys."
+                        } else {
+                            "A server you connect to is saved here. SMB uses the password GVfs keeps in your keyring; SFTP uses your ssh keys."
+                        }
                     } else {
                         "Saved servers"
                     }),

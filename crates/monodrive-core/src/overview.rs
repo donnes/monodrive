@@ -316,11 +316,13 @@ impl Kind {
             Kind::Documents => "Documents and folders",
             Kind::Projects => "Projects",
             Kind::Pictures => "Pictures",
-            Kind::Media => "Movies and music",
+            Kind::Media if cfg!(target_os = "macos") => "Movies and music",
+            Kind::Media => "Videos and music",
             Kind::Cloud => "Cloud",
             Kind::Apps => "Apps",
             Kind::Developer => "Developer",
-            Kind::System => "macOS",
+            Kind::System if cfg!(target_os = "macos") => "macOS",
+            Kind::System => "System",
         }
     }
 }
@@ -754,7 +756,12 @@ pub fn read(
     };
 
     let startup = volumes.iter().find(|volume| volume.startup);
-    let startup_name = startup.map_or("This Mac".to_string(), |volume| volume.name.clone());
+    let fallback = if cfg!(target_os = "macos") {
+        "This Mac"
+    } else {
+        "This computer"
+    };
+    let startup_name = startup.map_or(fallback.to_string(), |volume| volume.name.clone());
     let spot_here = |path: &Path, size| Spot {
         location: startup_name.clone(),
         path: path.to_path_buf(),

@@ -1949,7 +1949,7 @@ pub(in crate::browser) fn level_name(path: &Path) -> String {
     let root = if cfg!(target_os = "macos") {
         "Macintosh HD"
     } else {
-        "System"
+        "File System"
     };
     path.file_name().map_or_else(
         || root.to_string(),
