@@ -141,11 +141,7 @@ fn trash_puts_back_and_undoing_a_new_folder_trashes_it_until_redo() {
     .try_into()
     .unwrap();
     assert!(!notes.exists());
-    assert!(
-        trashed
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with(".Trash"))
-    );
+    assert!(trashed.components().any(|c| in_trash(c.as_os_str())));
     // Put Back's button asks first: this one's known, what's elsewhere isn't.
     assert_eq!(
         engine.origins(&[trashed.clone(), files.clone()]),
@@ -1407,9 +1403,7 @@ fn a_copy_placed_just_before_a_crash_still_undoes_to_the_trash() {
     let trashed = undone.items[0].result.clone().unwrap();
     assert!(!placed.exists() && !temp.exists());
     assert!(
-        trashed
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with(".Trash")),
+        trashed.components().any(|c| in_trash(c.as_os_str())),
         "{}",
         trashed.display()
     );
@@ -1968,4 +1962,11 @@ pub(super) fn names(folder: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// A folder of a Trash: macOS's `.Trash` and `.Trashes`, Linux's home
+/// `Trash` and a drive's `.Trash-<uid>`.
+pub(super) fn in_trash(part: &std::ffi::OsStr) -> bool {
+    let part = part.to_string_lossy();
+    part == "Trash" || part.starts_with(".Trash")
 }

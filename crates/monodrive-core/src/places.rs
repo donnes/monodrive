@@ -865,7 +865,7 @@ mod tests {
 
         // Found where it is now, it can be forgotten from there.
         store.unpin(&second.join("Photos"), &remounted).unwrap();
-        assert_eq!(paths(&store, &remounted).len(), 5);
+        assert_eq!(paths(&store, &remounted).len(), defaults().len());
     }
 
     #[test]
@@ -882,8 +882,9 @@ mod tests {
         // With nowhere to go, it's still not a folder to pin.
         assert!(store.pin(&gone, None, &root).is_err());
         let saved = store.places(&root).unwrap().remove(0).favorite;
-        store.move_favorite(&saved, 2).unwrap();
-        assert_eq!(paths(&store, &root)[2], gone);
+        let last = paths(&store, &root).len() - 1;
+        store.move_favorite(&saved, last).unwrap();
+        assert_eq!(paths(&store, &root)[last], gone);
 
         store.save_server("smb://nas/media").unwrap();
         store.save_server("smb://nas/media").unwrap();
@@ -892,7 +893,7 @@ mod tests {
         assert_eq!(store.servers(), Ok(vec!["smb://nas/photos".into()]));
         assert!(store.forget_server("smb://nas/media").is_err());
         // Saving servers leaves the favorites as they were.
-        assert_eq!(paths(&store, &root)[2], gone);
+        assert_eq!(paths(&store, &root)[last], gone);
     }
 
     #[test]
@@ -1225,6 +1226,6 @@ mod tests {
         let left = store.places(&other).unwrap();
         assert!(matches!(left[0].availability, Availability::Unavailable(_)));
         store.unpin(&photos, &other).unwrap();
-        assert_eq!(store.places(&other).unwrap().len(), 5);
+        assert_eq!(store.places(&other).unwrap().len(), defaults().len());
     }
 }
