@@ -13,7 +13,7 @@ use monodrive_core::apps;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use zbus::blocking::Connection;
-use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::fdo::RequestNameFlags;
 
 /// Monodrive's desktop entry, as `scripts/install-linux` installs it, named
 /// for the windows' app ID.
@@ -199,8 +199,8 @@ pub fn claim(requests: &async_channel::Sender<Request>, folder: Option<&Path>) {
     };
     let flags = RequestNameFlags::DoNotQueue.into();
     match bus.request_name_with_flags(OWN_NAME, flags) {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
-        Ok(_) => {
+        Ok(_) => {}
+        Err(zbus::Error::NameTaken) => {
             hand_off(&bus, folder);
             std::process::exit(0);
         }
