@@ -7,7 +7,7 @@ use gpui::{Bounds, Pixels, Point, ScrollEvent, point, px};
 #[cfg_attr(target_os = "macos", path = "zoom/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "zoom/linux.rs")]
 mod platform;
-pub(super) use platform::{Pinch, pinch};
+pub(super) use platform::{MOVE_OR_ZOOM, Pinch, ZOOM, pinch};
 
 /// Far enough in to see single pixels of a big photo.
 const MAX_ZOOM: f32 = 16.;

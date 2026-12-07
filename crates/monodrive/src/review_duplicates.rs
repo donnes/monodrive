@@ -144,8 +144,9 @@ impl Render for ReviewDuplicatesView {
                     .text_size(px(theme::TEXT_BODY))
                     .text_color(content(0.65))
                     .child(format!(
-                        "Frees at least {} once the Trash is emptied. A copy that changed since it was read stays. ⌘Z puts them back.",
-                        crate::format::format_bytes(cleanup.frees)
+                        "Frees at least {} once the Trash is emptied. A copy that changed since it was read stays. {} puts them back.",
+                        crate::format::format_bytes(cleanup.frees),
+                        crate::commands::label("cmd-z")
                     )),
             )
             .child(

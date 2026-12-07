@@ -111,11 +111,12 @@ impl RemoveWorktreeView {
             .map(|branch| format!("The branch {branch} stays."));
         let risk = &removal.risk;
         let missing = removal.folder.is_none();
+        let undo = crate::commands::label("cmd-z");
         let gone = "Its folder isn't where Git expects it, maybe on a drive that isn't connected, so only Git's registration of it goes to the Trash.";
         if missing && risk.is_empty() {
             return Said {
                 title: format!("Forget {name}?"),
-                lines: vec![Part::Text(format!("{gone} ⌘Z puts it back."))],
+                lines: vec![Part::Text(format!("{gone} {undo} puts it back."))],
                 button: ("Forget", ButtonLook::Primary),
             };
         }
@@ -125,7 +126,7 @@ impl RemoveWorktreeView {
                 text.push(' ');
                 text.push_str(stays);
             }
-            text.push_str(" ⌘Z puts both back.");
+            text.push_str(&format!(" {undo} puts both back."));
             return Said {
                 title: format!("Move {name} to the Trash?"),
                 lines: vec![Part::Text(text)],
@@ -152,7 +153,7 @@ impl RemoveWorktreeView {
                 None => {
                     let them = if risk.unpushed == 1 { "it" } else { "them" };
                     format!(
-                        "{commits} on no branch, tag or remote. Git may drop {them} at its next cleanup, and ⌘Z can't bring {them} back after that:"
+                        "{commits} on no branch, tag or remote. Git may drop {them} at its next cleanup, and {undo} can't bring {them} back after that:"
                     )
                 }
             }));
@@ -163,7 +164,7 @@ impl RemoveWorktreeView {
         if !last.is_empty() {
             last.push(' ');
         }
-        last.push_str("⌘Z puts it all back.");
+        last.push_str(&format!("{undo} puts it all back."));
         lines.push(Part::Text(last));
         Said {
             title: format!("{name} holds work nothing else does"),

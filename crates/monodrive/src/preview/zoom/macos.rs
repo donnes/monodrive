@@ -6,6 +6,10 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSEvent, NSEventMask};
 use std::ptr::NonNull;
 
+/// How the preview says to zoom, and to move a picture too.
+pub(in crate::preview) const ZOOM: &str = "⌘ scroll or pinch to zoom";
+pub(in crate::preview) const MOVE_OR_ZOOM: &str = "Drag to move · ⌘ scroll or pinch to zoom";
+
 /// A trackpad pinch over the window, which GPUI doesn't report on macOS: each
 /// one's magnification and where it happened. Dropping it stops listening.
 pub(in crate::preview) struct Pinch {

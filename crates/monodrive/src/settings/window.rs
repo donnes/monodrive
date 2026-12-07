@@ -39,9 +39,14 @@ impl SettingsView {
                 "View",
                 None,
                 vec![
-                    row(
+                    row_with(
                         "View as",
-                        Some("⌥⌘1 to ⌥⌘3 switch it too."),
+                        Some(format!(
+                            "{} to {} switch it too.",
+                            crate::commands::label("alt-cmd-1"),
+                            crate::commands::label("alt-cmd-3")
+                        )
+                        .into()),
                         self.focusable(
                             "view",
                             true,
@@ -59,11 +64,13 @@ impl SettingsView {
                             cx,
                         ),
                     ),
-                    row(
+                    row_with(
                         "Show path bar",
-                        Some(
-                            "The path, selection and free space under the files. ⌥⌘P switches it too.",
-                        ),
+                        Some(format!(
+                            "The path, selection and free space under the files. {} switches it too.",
+                            crate::commands::label("alt-cmd-p")
+                        )
+                        .into()),
                         self.focusable(
                             "show-path-bar",
                             true,
@@ -96,9 +103,13 @@ impl SettingsView {
             group(
                 "Sidebar",
                 None,
-                std::iter::once(row(
+                std::iter::once(row_with(
                     "Show Worktrees",
-                    Some("Every Git worktree on the disk, in one place. ⌥⌘G opens it either way."),
+                    Some(format!(
+                        "Every Git worktree on the disk, in one place. {} opens it either way.",
+                        crate::commands::label("alt-cmd-g")
+                    )
+                    .into()),
                     self.focusable(
                         "show-worktrees",
                         true,

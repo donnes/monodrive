@@ -836,9 +836,9 @@ impl PreviewView {
                 Some(self.frame.clone()),
             ))
             .child(legend(if movable {
-                "Drag to move · ⌘ scroll or pinch to zoom"
+                zoom::MOVE_OR_ZOOM
             } else {
-                "⌘ scroll or pinch to zoom"
+                zoom::ZOOM
             }))
             .into_any_element()
     }

@@ -279,7 +279,7 @@ impl Pane {
             .role(Role::MenuItem)
             .aria_label("Send Clipboard")
             .aria_selected(active)
-            .aria_keyshortcuts("⌘V")
+            .aria_keyshortcuts(crate::commands::label("cmd-v"))
             .when(!enabled, |d| d.cursor_default())
             .when(enabled, |d| {
                 d.on_mouse_move(cx.listener(|this, _, _, cx| this.hover_menu(SEND_CLIPBOARD, cx)))
@@ -309,7 +309,10 @@ impl Pane {
                                     .child(clipped_line(menu.clipped.as_ref())),
                             ),
                     )
-                    .child(crate::menu::shortcut("⌘V".into(), ink)),
+                    .child(crate::menu::shortcut(
+                        crate::commands::label("cmd-v").into(),
+                        ink,
+                    )),
             );
         Some(
             theme::inset_rows(

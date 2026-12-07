@@ -191,7 +191,14 @@ impl SettingsView {
         }
         let function_key = key.len() > 1 && key.starts_with('f') && key[1..].parse::<u8>().is_ok();
         if !(m.platform || m.control || m.alt || function_key) {
-            self.recording_error = Some("Use ⌘, ⌃ or ⌥ with a key, or a function key.".into());
+            self.recording_error = Some(
+                if cfg!(target_os = "macos") {
+                    "Use ⌘, ⌃ or ⌥ with a key, or a function key."
+                } else {
+                    "Use Ctrl or Alt with a key, or a function key."
+                }
+                .into(),
+            );
             cx.notify();
             return;
         }
