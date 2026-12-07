@@ -30,7 +30,7 @@ use std::time::Duration;
 actions!(jobs, [Dismiss]);
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("Jobs"))]);
+    crate::keys::bind(cx, [KeyBinding::new("escape", Dismiss, Some("Jobs"))]);
 }
 
 /// How often the owner is asked while a job is going or the popover is open.

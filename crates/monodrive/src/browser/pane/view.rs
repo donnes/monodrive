@@ -11,10 +11,10 @@ use super::{
     GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash,
     GoWorktrees, MoveHere, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal,
     OpenSelected, OrganizeFolder, PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload,
-    Rename, RevealInFinder, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents,
-    SearchThisFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend,
-    Share, ShowContextMenu, ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified,
-    SortByName, SortBySize, SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, *,
+    Rename, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
+    ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize,
+    SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, *,
 };
 use crate::background::Look;
 use crate::commands::Eject;
@@ -1002,9 +1002,11 @@ impl Pane {
                 .on_action(cx.listener(|this, _: &GoWorktrees, window, cx| {
                     this.open_page(Shows::Worktrees, window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &GoAirDrop, window, cx| {
-                    this.open_page(Shows::AirDrop, window, cx)
-                }))
+                .when(crate::sharing::AVAILABLE, |d| {
+                    d.on_action(cx.listener(|this, _: &GoAirDrop, window, cx| {
+                        this.open_page(Shows::AirDrop, window, cx)
+                    }))
+                })
                 .when(localsend, |d| {
                     d.on_action(cx.listener(|this, _: &GoLocalSend, window, cx| {
                         this.open_page(Shows::LocalSend, window, cx)
@@ -1056,13 +1058,18 @@ impl Pane {
                     )
                 })
                 .when(selected && on_disk, |d| {
-                    d.on_action(cx.listener(|this, _: &RevealInFinder, _, _| {
-                        crate::finder::reveal(&this.chosen())
-                    }))
-                    .on_action(cx.listener(|this, _: &Share, window, cx| {
-                        let at = this.menu_point(cx);
-                        this.share(window, at, cx)
-                    }))
+                    #[cfg(target_os = "macos")]
+                    let d = d.on_action(cx.listener(
+                        |this, _: &crate::commands::RevealInFinder, _, _| {
+                            crate::finder::reveal(&this.chosen())
+                        },
+                    ));
+                    d.when(crate::sharing::AVAILABLE, |d| {
+                        d.on_action(cx.listener(|this, _: &Share, window, cx| {
+                            let at = this.menu_point(cx);
+                            this.share(window, at, cx)
+                        }))
+                    })
                     .when(localsend, |d| {
                         d.on_action(cx.listener(|this, _: &SendWithLocalSend, window, cx| {
                             let chosen = this.chosen();
@@ -1450,7 +1457,7 @@ impl Pane {
                     this.start_organize(window, cx)
                 }))
             })
-            .when(self.preview.is_some(), |d| {
+            .when(crate::preview::EDITS && self.preview.is_some(), |d| {
                 d.on_action(
                     cx.listener(|this, _: &EditPreview, window, cx| this.edit_preview(window, cx)),
                 )

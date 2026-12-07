@@ -68,22 +68,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # OpenSSH's sftp-server, which the SFTP tests run over pipes, and the
-      # video thumbnailer and Poppler that thumbnails and PDF names read.
+      # GPUI's Wayland and X11 backends, OpenSSH's sftp-server, which the SFTP
+      # tests run over pipes, and the video thumbnailer and Poppler that
+      # thumbnails and PDF names read.
       - name: System libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openssh-sftp-server \
-            ffmpegthumbnailer poppler-utils
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev \
+            openssh-sftp-server ffmpegthumbnailer poppler-utils
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # The core alone until the app builds on Linux.
+      - name: Format
+        run: scripts/check format
       - name: Clippy
-        run: cargo clippy -p monodrive-core --all-targets --locked -- -D warnings
+        run: scripts/check clippy
       - name: Tests
-        run: cargo test -p monodrive-core --locked -- --test-threads=2
+        run: scripts/check test
 
   # The PR against its base, the builds taking turns on one hosted Mac, as a
   # comment the bot edits in place. A shared VM is noisy, so this reports and

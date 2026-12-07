@@ -2,13 +2,12 @@
 //! it. Zoom multiplies the fitted size, so a smaller decode and the full one
 //! land on the same frame and can stand in for each other.
 
-use block2::RcBlock;
-use gpui::{Bounds, Pixels, Point, ScrollEvent, Window, point, px};
-use objc2::MainThreadMarker;
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSEvent, NSEventMask};
-use std::ptr::NonNull;
+use gpui::{Bounds, Pixels, Point, ScrollEvent, point, px};
+
+#[cfg_attr(target_os = "macos", path = "zoom/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "zoom/linux.rs")]
+mod platform;
+pub(super) use platform::{Pinch, pinch};
 
 /// Far enough in to see single pixels of a big photo.
 const MAX_ZOOM: f32 = 16.;
@@ -122,52 +121,6 @@ impl Zoom {
             None
         }
     }
-}
-
-/// A trackpad pinch over the window, which GPUI doesn't report on macOS: each
-/// one's magnification and where it happened. Dropping it stops listening.
-pub(super) struct Pinch {
-    monitor: Retained<AnyObject>,
-    pub events: async_channel::Receiver<(f32, Point<Pixels>)>,
-}
-
-impl Drop for Pinch {
-    fn drop(&mut self) {
-        // SAFETY: this is the object `addLocalMonitor` returned.
-        unsafe { NSEvent::removeMonitor(&self.monitor) };
-    }
-}
-
-/// `None` without a window on the main thread, as in tests.
-pub(super) fn pinch(window: &Window) -> Option<Pinch> {
-    MainThreadMarker::new()?;
-    let view = crate::native_view::content_view(window)?;
-    let (sender, events) = async_channel::unbounded();
-    let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
-        // SAFETY: AppKit passes a valid event, and runs this on the main thread.
-        let found = unsafe { event.as_ref() };
-        if let Some(mtm) = MainThreadMarker::new()
-            && found
-                .window(mtm)
-                .is_some_and(|from| Some(from) == view.window())
-        {
-            let inside = view.convertPoint_fromView(found.locationInWindow(), None);
-            let height = view.bounds().size.height;
-            let y = if view.isFlipped() {
-                inside.y
-            } else {
-                height - inside.y
-            };
-            let at = point(px(inside.x as f32), px(y as f32));
-            let _ = sender.try_send((found.magnification() as f32, at));
-        }
-        event.as_ptr()
-    });
-    // SAFETY: the block copies itself, and `Drop` removes the monitor.
-    let monitor = unsafe {
-        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Magnify, &handler)
-    }?;
-    Some(Pinch { monitor, events })
 }
 
 #[cfg(test)]

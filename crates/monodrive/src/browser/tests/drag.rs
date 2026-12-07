@@ -612,6 +612,7 @@ fn a_drop_lands_in_what_opened_and_its_stop_stays_in_history(cx: &mut TestAppCon
     release(owned, cx);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn what_would_be_refused_a_package_or_the_setting_off_stays_shut(cx: &mut TestAppContext) {
     let (_dir, project) = folder();

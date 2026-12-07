@@ -30,9 +30,9 @@ use crate::commands::{
     MoveToOtherPane, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, NewTab, NextTab,
     OpenInNewTab, OpenInQuickLook, OpenInTerminal, OpenPlace, OpenSelected, OpenSettings,
     OrganizeFolder, PageDown, PageUp, PlaceNext, PlacePrevious, PreviousTab, PutBack, QuickLook,
-    Redo, RemoveDownload, RemoveFromSidebar, Rename, RenameLocation, ResetZoom, RevealInFinder,
-    ReverseSort, SaveSearch, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
+    Redo, RemoveDownload, RemoveFromSidebar, Rename, RenameLocation, ResetZoom, ReverseSort,
+    SaveSearch, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder, SelectFirst,
+    SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
     ShowCopiesAndMoves, ShowInEnclosingFolder, ShowPackageContents, ShowSearches, SortByKind,
     SortByModified, SortByName, SortBySize, SuggestNames, ToggleHiddenFiles, TogglePathBar,
     ToggleSidebar, ToggleSplit, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, ZoomIn, ZoomOut,
@@ -116,71 +116,74 @@ pub fn bind(cx: &mut App) {
     let context = Some("Browser");
     // Commands and their shortcuts live in `commands`; these are the keys
     // that move around the window, which aren't rebindable.
-    cx.bind_keys([
-        // The list's selection keys also work from the search field.
-        KeyBinding::new("up", SelectPrevious, context),
-        KeyBinding::new("down", SelectNext, context),
-        KeyBinding::new("alt-up", SelectFirst, context),
-        KeyBinding::new("alt-down", SelectLast, context),
-        KeyBinding::new("escape", ClearSearch, context),
-        KeyBinding::new("tab", FocusNext, context),
-        KeyBinding::new("shift-tab", FocusPrevious, context),
-        // As in Monocode's explorer: → opens a folder in place and steps in.
-        // ← is a key handler on the list instead of a binding, since it
-        // needs to know whether the key is held (see `Browser::collapse`).
-        KeyBinding::new("right", ExpandFolder, Some("FileList")),
-        // ⇧ with the arrows grows the selection, as in Finder; ← and → do
-        // only in the grid, where they move sideways.
-        KeyBinding::new("shift-up", ExtendPrevious, Some("FileList")),
-        KeyBinding::new("shift-down", ExtendNext, Some("FileList")),
-        KeyBinding::new("shift-left", ExtendLeft, Some("FileList")),
-        KeyBinding::new("shift-right", ExtendRight, Some("FileList")),
-        // Home, End and the page keys scroll without moving the selection,
-        // as on macOS; the search field keeps them for its caret.
-        KeyBinding::new("home", ScrollToTop, Some("FileList")),
-        KeyBinding::new("end", ScrollToBottom, Some("FileList")),
-        KeyBinding::new("pageup", PageUp, Some("FileList")),
-        KeyBinding::new("pagedown", PageDown, Some("FileList")),
-        KeyBinding::new("up", PlacePrevious, Some("Sidebar")),
-        KeyBinding::new("down", PlaceNext, Some("Sidebar")),
-        KeyBinding::new("enter", OpenPlace, Some("Sidebar")),
-        // Return in the search field opens the best hit, unless it's
-        // finishing a filter.
-        KeyBinding::new("enter", OpenSelected, Some("Search")),
-        KeyBinding::new("up", PreviousCompletion, Some("Completing")),
-        KeyBinding::new("down", NextCompletion, Some("Completing")),
-        KeyBinding::new("tab", AcceptCompletion, Some("Completing")),
-        KeyBinding::new("enter", AcceptCompletion, Some("Completing")),
-        KeyBinding::new("escape", DismissCompletions, Some("Completing")),
-        // On a token, the keys move between them, open its menu or remove it.
-        KeyBinding::new("left", PreviousChip, Some("Chips")),
-        KeyBinding::new("right", NextChip, Some("Chips")),
-        KeyBinding::new("backspace", RemoveChip, Some("Chips")),
-        KeyBinding::new("delete", RemoveChip, Some("Chips")),
-        KeyBinding::new("enter", OpenChip, Some("Chips")),
-        KeyBinding::new("space", OpenChip, Some("Chips")),
-        KeyBinding::new("down", OpenChip, Some("Chips")),
-        KeyBinding::new("escape", LeaveChips, Some("Chips")),
-        KeyBinding::new("up", PreviousCompletion, Some("ChipMenu")),
-        KeyBinding::new("down", NextCompletion, Some("ChipMenu")),
-        KeyBinding::new("enter", AcceptCompletion, Some("ChipMenu")),
-        KeyBinding::new("space", AcceptCompletion, Some("ChipMenu")),
-        KeyBinding::new("escape", DismissCompletions, Some("ChipMenu")),
-        KeyBinding::new("enter", CommitRename, Some("Rename")),
-        KeyBinding::new("escape", CancelRename, Some("Rename")),
-        // The list's arrows would move the selection out from under the
-        // name; in it they go to its start and end, as in Finder.
-        KeyBinding::new("up", text_field::Home, Some("Rename")),
-        KeyBinding::new("down", text_field::End, Some("Rename")),
-        // In Edit mode, the keys' way to do what dragging a handle does.
-        KeyBinding::new("alt-up", MovePlaceUp, Some("Sidebar")),
-        KeyBinding::new("alt-down", MovePlaceDown, Some("Sidebar")),
-        // → steps from the sidebar into the files, as it does into a folder.
-        KeyBinding::new("right", FocusList, Some("Sidebar")),
-        // The context menu on the selection, as on other desktops. GPUI's
-        // macOS keys have no name for a PC keyboard's Menu key.
-        KeyBinding::new("shift-f10", ShowContextMenu, Some("FileList")),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            // The list's selection keys also work from the search field.
+            KeyBinding::new("up", SelectPrevious, context),
+            KeyBinding::new("down", SelectNext, context),
+            KeyBinding::new("alt-up", SelectFirst, context),
+            KeyBinding::new("alt-down", SelectLast, context),
+            KeyBinding::new("escape", ClearSearch, context),
+            KeyBinding::new("tab", FocusNext, context),
+            KeyBinding::new("shift-tab", FocusPrevious, context),
+            // As in Monocode's explorer: → opens a folder in place and steps in.
+            // ← is a key handler on the list instead of a binding, since it
+            // needs to know whether the key is held (see `Browser::collapse`).
+            KeyBinding::new("right", ExpandFolder, Some("FileList")),
+            // ⇧ with the arrows grows the selection, as in Finder; ← and → do
+            // only in the grid, where they move sideways.
+            KeyBinding::new("shift-up", ExtendPrevious, Some("FileList")),
+            KeyBinding::new("shift-down", ExtendNext, Some("FileList")),
+            KeyBinding::new("shift-left", ExtendLeft, Some("FileList")),
+            KeyBinding::new("shift-right", ExtendRight, Some("FileList")),
+            // Home, End and the page keys scroll without moving the selection,
+            // as on macOS; the search field keeps them for its caret.
+            KeyBinding::new("home", ScrollToTop, Some("FileList")),
+            KeyBinding::new("end", ScrollToBottom, Some("FileList")),
+            KeyBinding::new("pageup", PageUp, Some("FileList")),
+            KeyBinding::new("pagedown", PageDown, Some("FileList")),
+            KeyBinding::new("up", PlacePrevious, Some("Sidebar")),
+            KeyBinding::new("down", PlaceNext, Some("Sidebar")),
+            KeyBinding::new("enter", OpenPlace, Some("Sidebar")),
+            // Return in the search field opens the best hit, unless it's
+            // finishing a filter.
+            KeyBinding::new("enter", OpenSelected, Some("Search")),
+            KeyBinding::new("up", PreviousCompletion, Some("Completing")),
+            KeyBinding::new("down", NextCompletion, Some("Completing")),
+            KeyBinding::new("tab", AcceptCompletion, Some("Completing")),
+            KeyBinding::new("enter", AcceptCompletion, Some("Completing")),
+            KeyBinding::new("escape", DismissCompletions, Some("Completing")),
+            // On a token, the keys move between them, open its menu or remove it.
+            KeyBinding::new("left", PreviousChip, Some("Chips")),
+            KeyBinding::new("right", NextChip, Some("Chips")),
+            KeyBinding::new("backspace", RemoveChip, Some("Chips")),
+            KeyBinding::new("delete", RemoveChip, Some("Chips")),
+            KeyBinding::new("enter", OpenChip, Some("Chips")),
+            KeyBinding::new("space", OpenChip, Some("Chips")),
+            KeyBinding::new("down", OpenChip, Some("Chips")),
+            KeyBinding::new("escape", LeaveChips, Some("Chips")),
+            KeyBinding::new("up", PreviousCompletion, Some("ChipMenu")),
+            KeyBinding::new("down", NextCompletion, Some("ChipMenu")),
+            KeyBinding::new("enter", AcceptCompletion, Some("ChipMenu")),
+            KeyBinding::new("space", AcceptCompletion, Some("ChipMenu")),
+            KeyBinding::new("escape", DismissCompletions, Some("ChipMenu")),
+            KeyBinding::new("enter", CommitRename, Some("Rename")),
+            KeyBinding::new("escape", CancelRename, Some("Rename")),
+            // The list's arrows would move the selection out from under the
+            // name; in it they go to its start and end, as in Finder.
+            KeyBinding::new("up", text_field::Home, Some("Rename")),
+            KeyBinding::new("down", text_field::End, Some("Rename")),
+            // In Edit mode, the keys' way to do what dragging a handle does.
+            KeyBinding::new("alt-up", MovePlaceUp, Some("Sidebar")),
+            KeyBinding::new("alt-down", MovePlaceDown, Some("Sidebar")),
+            // → steps from the sidebar into the files, as it does into a folder.
+            KeyBinding::new("right", FocusList, Some("Sidebar")),
+            // The context menu on the selection, as on other desktops. GPUI's
+            // macOS keys have no name for a PC keyboard's Menu key.
+            KeyBinding::new("shift-f10", ShowContextMenu, Some("FileList")),
+        ],
+    );
 }
 
 /// How long a window move or resize must settle before its frame is kept.
@@ -1629,16 +1632,16 @@ impl Render for Browser {
                         }
                         this.preview_or_play(cx)
                     }))
-                    .on_action(cx.listener(
-                        |this, _: &OpenInQuickLook, window, cx| {
+                    .when(quick_look::AVAILABLE, |d| {
+                        d.on_action(cx.listener(|this, _: &OpenInQuickLook, window, cx| {
                             if this.pane().read(cx).showing_remote() {
                                 return this
                                     .pane()
                                     .update(cx, |pane, cx| pane.remote_open(true, cx));
                             }
                             this.open_in_quick_look(window, cx)
-                        },
-                    ))
+                        }))
+                    })
                 })
                 .on_action(cx.listener(
                     |this, _: &ShowCopiesAndMoves, window, cx| this.toggle_jobs(window, cx),
@@ -1726,7 +1729,7 @@ impl Render for Browser {
                             .children(self.inspector_view(boxy, split, window, cx)),
                     ),
             )
-            .child(self.sidebar_toggle(window, cx))
+            .children(self.sidebar_toggle(window, cx))
             .children(self.sheet.as_ref().map(|sheet| {
                 match sheet {
                     Sheet::Settings(view) => view.clone().into_any_element(),

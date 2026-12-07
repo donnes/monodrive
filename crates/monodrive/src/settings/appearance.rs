@@ -117,6 +117,7 @@ impl SettingsView {
                     ),
                 ],
             ),
+            #[cfg(target_os = "macos")]
             group(
                 "App Icon",
                 None,

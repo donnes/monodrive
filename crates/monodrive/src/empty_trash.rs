@@ -14,10 +14,13 @@ actions!(empty_trash, [Cancel, Confirm]);
 
 pub fn bind(cx: &mut App) {
     let context = Some("EmptyTrash");
-    cx.bind_keys([
-        KeyBinding::new("escape", Cancel, context),
-        KeyBinding::new("enter", Confirm, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("escape", Cancel, context),
+            KeyBinding::new("enter", Confirm, context),
+        ],
+    );
 }
 
 /// Whether the Trash's list leaves `item` out.

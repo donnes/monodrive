@@ -2,6 +2,7 @@
 //! views from here.
 
 pub mod agents;
+#[cfg(target_os = "macos")]
 mod app_icon;
 pub mod assets;
 mod background;
@@ -18,6 +19,7 @@ mod frame;
 mod goto;
 mod held;
 mod jobs;
+mod keys;
 mod localsend;
 mod localsend_ask;
 mod menu;
@@ -241,16 +243,19 @@ pub fn run(folder: Option<PathBuf>) {
         #[cfg(feature = "profile")]
         profile::start(cx);
         preferences::init(cx);
-        let mut icon = cx.global::<Preferences>().app_icon;
-        app_icon::apply(icon, true, cx);
-        cx.observe_global::<Preferences>(move |cx| {
-            let chosen = cx.global::<Preferences>().app_icon;
-            if chosen != icon {
-                icon = chosen;
-                app_icon::apply(chosen, false, cx);
-            }
-        })
-        .detach();
+        #[cfg(target_os = "macos")]
+        {
+            let mut icon = cx.global::<Preferences>().app_icon;
+            app_icon::apply(icon, true, cx);
+            cx.observe_global::<Preferences>(move |cx| {
+                let chosen = cx.global::<Preferences>().app_icon;
+                if chosen != icon {
+                    icon = chosen;
+                    app_icon::apply(chosen, false, cx);
+                }
+            })
+            .detach();
+        }
         // Read at launch. GPUI's animations and the sidebar's slide skip
         // to where they end with it.
         cx.set_reduce_motion(motion::system_reduces());

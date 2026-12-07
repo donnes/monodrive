@@ -191,7 +191,9 @@ pub struct Preferences {
     /// Percent opacity in a folder with items.
     pub background_folder: u32,
     pub workspace_style: WorkspaceStyle,
-    /// `None` keeps the icon this build came with.
+    /// `None` keeps the icon this build came with. Linux takes an app's icon
+    /// from its desktop entry.
+    #[cfg(target_os = "macos")]
     pub app_icon: Option<crate::app_icon::AppIcon>,
     /// Percent; one of `UI_SCALE_PERCENTS`.
     pub ui_scale: u32,
@@ -307,13 +309,14 @@ impl Default for Preferences {
             background_empty: 24,
             background_folder: 24,
             workspace_style: WorkspaceStyle::Rounded,
+            #[cfg(target_os = "macos")]
             app_icon: None,
             ui_scale: 100,
             sidebar_width: 240.,
             show_sidebar: true,
             collapsed: Collapsed::default(),
             show_inspector: false,
-            terminal: Terminal::Apple,
+            terminal: Terminal::DEFAULT,
             shortcuts: Default::default(),
             sort: Default::default(),
             window_size: WindowSize::Reasonable,
@@ -581,7 +584,7 @@ mod tests {
         assert!(older.show_sidebar);
         assert!(!older.show_inspector);
         assert_eq!(older.collapsed, Collapsed::default());
-        assert_eq!(older.terminal, Terminal::Apple);
+        assert_eq!(older.terminal, Terminal::DEFAULT);
         assert_eq!(
             serde_json::to_string(&Terminal::Apple).unwrap(),
             r#""terminal""#

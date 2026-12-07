@@ -113,6 +113,7 @@ fn report_frames(draws: &[FrameTiming]) {
 
 /// How long ago the kernel started this process, so launch counts loading
 /// the binary too.
+#[cfg(target_os = "macos")]
 fn since_process_start() -> Option<Duration> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -134,5 +135,25 @@ fn since_process_start() -> Option<Duration> {
     let started = SystemTime::UNIX_EPOCH
         + Duration::from_secs(info.pbi_start_tvsec)
         + Duration::from_micros(info.pbi_start_tvusec);
+    SystemTime::now().duration_since(started).ok()
+}
+
+/// How long ago the kernel started this process: its start in clock ticks
+/// after boot, from `/proc/self/stat`, past the boot time in `/proc/stat`.
+#[cfg(target_os = "linux")]
+fn since_process_start() -> Option<Duration> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The name in parentheses may hold spaces; the fields after it don't.
+    let after_name = &stat[stat.rfind(')')? + 2..];
+    let ticks: u64 = after_name.split(' ').nth(19)?.parse().ok()?;
+    let boot: u64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())?;
+    // SAFETY: sysconf has no preconditions.
+    let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    let started = SystemTime::UNIX_EPOCH
+        + Duration::from_secs(boot)
+        + Duration::from_secs_f64(ticks as f64 / per_second as f64);
     SystemTime::now().duration_since(started).ok()
 }

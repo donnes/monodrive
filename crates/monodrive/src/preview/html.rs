@@ -4,7 +4,7 @@
 //! load.
 
 use crate::native_view::Host;
-use gpui::Window;
+use gpui::{Bounds, Pixels, Window};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -74,7 +74,7 @@ fn allowed(url: &str, file: &str, main_frame: bool, loaded: bool) -> bool {
 }
 
 pub struct Page {
-    pub host: Host<WKWebView>,
+    host: Host<WKWebView>,
     _guard: Retained<Guard>,
 }
 
@@ -114,6 +114,13 @@ impl Page {
                 _guard: guard,
             })
         }
+    }
+    pub fn hide(&self) {
+        self.host.hide();
+    }
+
+    pub fn place(&self, bounds: Bounds<Pixels>, window: &Window) {
+        self.host.place(bounds, window);
     }
 }
 

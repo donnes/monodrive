@@ -20,10 +20,13 @@ const LIST_HEIGHT: f32 = 280.;
 
 pub fn bind(cx: &mut App) {
     let context = Some("ReviewDuplicates");
-    cx.bind_keys([
-        KeyBinding::new("escape", Cancel, context),
-        KeyBinding::new("enter", Confirm, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("escape", Cancel, context),
+            KeyBinding::new("enter", Confirm, context),
+        ],
+    );
 }
 
 /// What the person is asked about: a plan the owner checks again as it

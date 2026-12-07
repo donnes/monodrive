@@ -2,6 +2,8 @@ mod batch_rename;
 mod cloud;
 pub(super) mod drag;
 mod duplicates;
+#[cfg(target_os = "macos")]
+mod edits;
 mod inspector;
 mod places;
 mod preview;
@@ -699,8 +701,7 @@ pub(super) fn own(cx: &mut TestAppContext) -> Owned {
     let (serving, operations) = serve(&paths);
     cx.update(|cx| {
         cx.set_global(operations);
-        let board = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
-        cx.set_global(Pasteboard(board));
+        cx.set_global(Pasteboard::unique());
     });
     Owned {
         state,
@@ -729,7 +730,9 @@ pub(super) fn release(owned: Owned, cx: &mut VisualTestContext) {
         drop(cx.remove_global::<Operations>());
         let board = cx.remove_global::<Pasteboard>();
         // SAFETY: a unique pasteboard this test made and no longer uses.
+        #[cfg(target_os = "macos")]
         let _: () = unsafe { objc2::msg_send![&*board.0, releaseGlobally] };
+        drop(board);
     });
     // An owner that no client ever reached waits 30 s for its first one.
     // One that's already gone refuses the connection, which is fine.
@@ -1182,6 +1185,18 @@ pub(super) fn right_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_up(at, MouseButton::Right, with(""));
 }
 
+/// The file menu's rows here: macOS alone has Reveal in Finder, Share… and
+/// Quick Look's panel.
+fn on_a_file() -> Vec<&'static str> {
+    ON_A_FILE.into_iter().filter(|row| here(row)).collect()
+}
+
+/// Whether this platform's menus have `row`.
+fn here(row: &str) -> bool {
+    let mac_only = ["Reveal in Finder", "Share…", "Open in Quick Look"];
+    cfg!(target_os = "macos") || !mac_only.contains(&row)
+}
+
 const ON_A_FILE: [&str; 15] = [
     "Open",
     "Open With",
@@ -1209,7 +1224,7 @@ fn a_right_click_selects_first_and_the_menu_offers_what_applies(cx: &mut TestApp
     // Outside the selection, the entry clicked becomes the selection.
     right_click(cx, rows[2]);
     assert_eq!(shown(&browser, cx).1, ["c.txt"]);
-    assert_eq!(menu(&browser, cx), Some((ON_A_FILE.to_vec(), None)));
+    assert_eq!(menu(&browser, cx), Some((on_a_file(), None)));
     // While it's open, the window's keys can't move what it acts on.
     press(cx, "alt-up cmd-[ cmd-alt-a");
     assert_eq!(shown(&browser, cx).1, ["c.txt"]);
@@ -1224,16 +1239,21 @@ fn a_right_click_selects_first_and_the_menu_offers_what_applies(cx: &mut TestApp
     right_click(cx, rows[1]);
     assert_eq!(shown(&browser, cx).1, ["b.txt", "c.txt"]);
     let (titles, _) = menu(&browser, cx).unwrap();
-    assert_eq!(
-        titles[3..8],
-        [
-            "Open in Terminal",
-            "Share…",
-            "Get Info",
-            "New Folder with Selection",
-            "Rename"
-        ]
-    );
+    let several: Vec<&str> = [
+        "Open in Terminal",
+        "Share…",
+        "Get Info",
+        "New Folder with Selection",
+        "Rename",
+    ]
+    .into_iter()
+    .filter(|row| here(row))
+    .collect();
+    let at = titles
+        .iter()
+        .position(|title| *title == several[0])
+        .unwrap();
+    assert_eq!(titles[at..at + several.len()], several);
     // A press outside closes it and reaches nothing behind it. The menu
     // opened rightward from the pointer, so this is left of it.
     let outside = rows[3] - gpui::point(px(50.), px(0.));
@@ -1283,7 +1303,7 @@ fn in_the_grid_a_right_click_opens_an_items_menu(cx: &mut TestAppContext) {
     let at = cell(2, cx);
     right_click(cx, at);
     assert_eq!(shown(&browser, cx).1, ["c.txt"]);
-    assert_eq!(menu(&browser, cx), Some((ON_A_FILE.to_vec(), None)));
+    assert_eq!(menu(&browser, cx), Some((on_a_file(), None)));
     press(cx, "escape");
 }
 
@@ -1293,37 +1313,43 @@ fn shift_f10_opens_the_menu_on_the_selection_and_return_runs_a_row(cx: &mut Test
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
     press(cx, "down down down shift-f10");
-    assert_eq!(menu(&browser, cx), Some((ON_A_FILE.to_vec(), None)));
+    assert_eq!(menu(&browser, cx), Some((on_a_file(), None)));
     // ↑ and ↓ come round from the ends.
     press(cx, "up");
     assert_eq!(menu(&browser, cx).unwrap().1, Some("Copy Path"));
-    press(cx, "down down down down down down down down down");
+    // From the last row, ↓ to Duplicate.
+    let rows = on_a_file();
+    let duplicate = rows.iter().position(|row| *row == "Duplicate").unwrap();
+    press(cx, &vec!["down"; duplicate + 1].join(" "));
     assert_eq!(menu(&browser, cx).unwrap().1, Some("Duplicate"));
     press(cx, "enter");
     assert_eq!(menu(&browser, cx), None);
     assert!(project.join("a copy.txt").exists());
     assert_eq!(shown(&browser, cx).1, ["a copy.txt"]);
     // Only a package has Show Package Contents, in the menu bar too, and
-    // it goes inside.
-    std::fs::create_dir(project.join("Kit.app")).unwrap();
-    on_pane(&browser, cx, |browser, cx| browser.list(true, cx));
-    cx.run_until_parked();
-    let offered = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| window.is_action_available(&ShowPackageContents, cx))
-    };
-    for (keys, name) in [("alt-up", "docs"), ("alt-down", "a.txt")] {
-        press(cx, keys);
-        assert_eq!(shown(&browser, cx).1, [name]);
-        assert!(!offered(cx), "{name}");
+    // it goes inside. Linux has no packages.
+    #[cfg(target_os = "macos")]
+    {
+        std::fs::create_dir(project.join("Kit.app")).unwrap();
+        on_pane(&browser, cx, |browser, cx| browser.list(true, cx));
+        cx.run_until_parked();
+        let offered = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.is_action_available(&ShowPackageContents, cx))
+        };
+        for (keys, name) in [("alt-up", "docs"), ("alt-down", "a.txt")] {
+            press(cx, keys);
+            assert_eq!(shown(&browser, cx).1, [name]);
+            assert!(!offered(cx), "{name}");
+        }
+        press(cx, "alt-up down");
+        assert_eq!(shown(&browser, cx).1, ["Kit.app"]);
+        assert!(offered(cx));
+        press(cx, "shift-f10 down down down down");
+        assert_eq!(menu(&browser, cx).unwrap().1, Some("Show Package Contents"));
+        press(cx, "enter");
+        let inside = in_pane(&browser, cx, |browser, _| browser.folder().to_path_buf());
+        assert_eq!(inside, project.join("Kit.app"));
     }
-    press(cx, "alt-up down");
-    assert_eq!(shown(&browser, cx).1, ["Kit.app"]);
-    assert!(offered(cx));
-    press(cx, "shift-f10 down down down down");
-    assert_eq!(menu(&browser, cx).unwrap().1, Some("Show Package Contents"));
-    press(cx, "enter");
-    let inside = in_pane(&browser, cx, |browser, _| browser.folder().to_path_buf());
-    assert_eq!(inside, project.join("Kit.app"));
     release(owned, cx);
 }
 
@@ -1694,7 +1720,7 @@ fn a_compressed_folder_opens_read_only_and_extracts_beside_itself(cx: &mut TestA
         &text_field::Copy,
         &Compress,
         &NewFolder,
-        &RevealInFinder,
+        &crate::commands::RevealInFinder,
         &Share,
         &QuickLook,
     ] {

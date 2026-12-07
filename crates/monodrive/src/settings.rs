@@ -9,6 +9,7 @@ mod keyboard;
 mod window;
 
 use crate::agents::{self, Action, Harness, Setup};
+#[cfg(target_os = "macos")]
 use crate::app_icon::{AppIcon, Picture};
 use crate::background::{self, Backdrop, Effect, Look, Scope};
 use crate::commands::CheckForUpdates;
@@ -27,12 +28,14 @@ use crate::theme::{
     text_button,
 };
 use crate::workspace::Terminal;
+#[cfg(target_os = "macos")]
+use gpui::img;
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity,
     EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, PromptLevel, Role, ScrollHandle,
     SharedString, Stateful, Subscription, Toggled, Window, actions, anchored, canvas, deferred,
-    div, img, point, prelude::*, px, relative,
+    div, point, prelude::*, px, relative,
 };
 use monodrive_core::entries::SortBy;
 use monodrive_core::mcp::{Profile, TOOLS};
@@ -45,11 +48,14 @@ actions!(settings, [Close, FocusNext, FocusPrevious]);
 
 pub fn bind(cx: &mut App) {
     let context = Some("Settings");
-    cx.bind_keys([
-        KeyBinding::new("escape", Close, context),
-        KeyBinding::new("tab", FocusNext, context),
-        KeyBinding::new("shift-tab", FocusPrevious, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("escape", Close, context),
+            KeyBinding::new("tab", FocusNext, context),
+            KeyBinding::new("shift-tab", FocusPrevious, context),
+        ],
+    );
 }
 
 /// Controls outside the scrolling page, which never need scrolling to.
@@ -293,7 +299,7 @@ impl SettingsView {
         Self::find_terminals(cx);
         Self::ask_finder(None, cx);
         Self {
-            terminals: vec![Terminal::Apple],
+            terminals: vec![Terminal::DEFAULT],
             finder: None,
             focus: cx.focus_handle(),
             page: Page::General,
@@ -464,7 +470,7 @@ impl SettingsView {
                     .into_iter()
                     .filter(|terminal| {
                         *terminal == chosen
-                            || *terminal == Terminal::Apple
+                            || *terminal == Terminal::DEFAULT
                             || found.contains(terminal)
                     })
                     .collect();
@@ -1255,6 +1261,7 @@ fn accent_picker(p: &Preferences, light: bool) -> Stateful<Div> {
 
 /// The icons on offer, as the pictures the Dock will show. With no choice,
 /// the one this build came with is selected.
+#[cfg(target_os = "macos")]
 fn app_icon_picker(chosen: Option<AppIcon>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     const SIDE: f32 = 76.;
     // The pictures keep macOS's icon margin, 100 of every 1024 points on each

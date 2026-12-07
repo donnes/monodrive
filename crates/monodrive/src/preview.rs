@@ -2,20 +2,28 @@
 //! nothing of where it sits, so a preview column can use it later. Every read
 //! runs off the UI thread under a generation, so moving on drops a stale result.
 
+mod clock;
+#[cfg_attr(target_os = "linux", path = "preview/linux/html.rs")]
 mod html;
 mod markdown;
+#[cfg_attr(target_os = "linux", path = "preview/linux/media.rs")]
 mod media;
 mod selection;
 mod syntax;
+#[cfg_attr(target_os = "linux", path = "preview/linux/system.rs")]
 mod system;
+#[cfg_attr(target_os = "linux", path = "preview/linux/tools.rs")]
 mod tools;
 mod zoom;
 
 pub use tools::Saved;
+/// Whether this platform has the preview's Edit mode.
+pub const EDITS: bool = tools::AVAILABLE;
 
 use crate::commands::{ClearSearch, OpenSelected};
 use crate::downloads::{self, Changed, State};
 use crate::theme::{self, ButtonLook, content, danger, text_button};
+use clock::clock;
 use gpui::{
     App, Asset, Bounds, Context, CursorStyle, Div, FontWeight, HighlightStyle, InteractiveText,
     ListAlignment, ListState, MouseButton, Pixels, RenderImage, Role, SharedString, StyledText,
@@ -24,7 +32,7 @@ use gpui::{
 };
 use html::Page;
 use markdown::{Block, Inline};
-use media::{Player, clock};
+use media::Player;
 use monodrive_core::archives::Archive;
 use monodrive_core::cloud;
 use monodrive_core::preview::{self, Kind, TEXT_LIMIT};
@@ -151,6 +159,7 @@ pub struct PreviewView {
     /// A press in the text is dragging out `selected`.
     dragging_text: bool,
     /// The edit row's width, which decides what fits in it.
+    #[cfg(target_os = "macos")]
     row_width: Rc<Cell<f32>>,
     native: Rc<RefCell<Option<SystemView>>>,
     player: Rc<RefCell<Option<Player>>>,
@@ -199,6 +208,7 @@ impl PreviewView {
             lines: None,
             selected: None,
             dragging_text: false,
+            #[cfg(target_os = "macos")]
             row_width: Rc::new(Cell::new(0.)),
             native: Rc::new(RefCell::new(None)),
             player: Rc::new(RefCell::new(None)),
@@ -424,7 +434,7 @@ impl PreviewView {
                     player.hide();
                 }
                 if let Some(page) = self.page.borrow().as_ref() {
-                    page.host.hide();
+                    page.hide();
                 }
             }
             cx.notify();
@@ -622,10 +632,11 @@ impl PreviewView {
             }
             _ => None,
         };
-        let can_edit = matches!(
-            self.body,
-            Body::Picture { .. } | Body::Media { video: true, .. }
-        );
+        let can_edit = tools::AVAILABLE
+            && matches!(
+                self.body,
+                Body::Picture { .. } | Body::Media { video: true, .. }
+            );
         let edit_button = can_edit.then(|| {
             theme::tip(
                 theme::icon_button("preview-edit", "Edit", "pencil", true),
@@ -881,7 +892,7 @@ impl PreviewView {
         let Some(pinch) = zoom::pinch(window) else {
             return;
         };
-        let events = pinch.events.clone();
+        let events = pinch.events();
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Ok((delta, at)) = events.recv().await {
                 let pinched = this.update_in(cx, |this, window, cx| {
@@ -922,7 +933,7 @@ impl PreviewView {
                     *page = Page::new(&path, window);
                 }
                 if let Some(page) = page.as_ref() {
-                    page.host.place(bounds, window);
+                    page.place(bounds, window);
                 }
             },
         )

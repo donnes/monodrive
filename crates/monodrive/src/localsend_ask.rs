@@ -19,10 +19,13 @@ actions!(localsend_ask, [Decline, Accept]);
 
 pub fn bind(cx: &mut App) {
     for context in ["LocalSendOffer", "LocalSendPin"] {
-        cx.bind_keys([
-            KeyBinding::new("escape", Decline, Some(context)),
-            KeyBinding::new("enter", Accept, Some(context)),
-        ]);
+        crate::keys::bind(
+            cx,
+            [
+                KeyBinding::new("escape", Decline, Some(context)),
+                KeyBinding::new("enter", Accept, Some(context)),
+            ],
+        );
     }
 }
 

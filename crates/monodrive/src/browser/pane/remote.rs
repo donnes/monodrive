@@ -774,9 +774,11 @@ impl Pane {
                 .on_action(cx.listener(|this, _: &GoOverview, window, cx| {
                     this.open_page(Shows::Overview, window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &GoAirDrop, window, cx| {
-                    this.open_page(Shows::AirDrop, window, cx)
-                }))
+                .when(crate::sharing::AVAILABLE, |d| {
+                    d.on_action(cx.listener(|this, _: &GoAirDrop, window, cx| {
+                        this.open_page(Shows::AirDrop, window, cx)
+                    }))
+                })
                 .on_action(cx.listener(|this, _: &GoTrash, window, cx| this.open_trash(window, cx)))
                 .on_action(cx.listener(|this, _: &GoDesktop, window, cx| {
                     this.go(home().join("Desktop"), window, cx)

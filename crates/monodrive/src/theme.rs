@@ -378,7 +378,7 @@ pub fn floating(elevation: Elevation) -> Div {
         .child(floating_surface())
 }
 
-/// A frosted fill, or an opaque one in light themes.
+/// A frosted fill, or an opaque one in light themes and where nothing blurs.
 fn floating_surface() -> impl IntoElement {
     // Inside the surface's border.
     let radius = RADIUS_CARD - 1.;
@@ -392,6 +392,10 @@ fn floating_surface() -> impl IntoElement {
             crate::native_view::occlude(bounds.dilate(px(1.)), px(RADIUS_CARD), window);
             let quad = if light {
                 gpui::fill(bounds, Hsla { a: 1., ..pane })
+            } else if !cfg!(target_os = "macos") {
+                // Only the Metal renderer blurs; elsewhere the card stays
+                // opaque so what's behind can't show through.
+                gpui::fill(bounds, Hsla { a: 1., ..shell })
             } else {
                 // Monocode's renderer patch reads this border color as a
                 // request to blur what is behind the quad.

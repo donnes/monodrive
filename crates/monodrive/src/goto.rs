@@ -18,13 +18,16 @@ actions!(goto, [Up, Down, Complete, Go, Dismiss]);
 
 pub fn bind(cx: &mut App) {
     let context = Some("GoTo");
-    cx.bind_keys([
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("tab", Complete, context),
-        KeyBinding::new("enter", Go, context),
-        KeyBinding::new("escape", Dismiss, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("up", Up, context),
+            KeyBinding::new("down", Down, context),
+            KeyBinding::new("tab", Complete, context),
+            KeyBinding::new("enter", Go, context),
+            KeyBinding::new("escape", Dismiss, context),
+        ],
+    );
 }
 
 pub enum GotoEvent {

@@ -2,9 +2,12 @@
 //! changes in Settings or the window moves to another display.
 
 use crate::preferences::{Frame, WindowSize};
-use crate::traffic_lights;
 use gpui::{App, Bounds, Pixels, Size, Window, point, px};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+#[cfg_attr(target_os = "macos", path = "frame/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "frame/linux.rs")]
+mod platform;
+pub use platform::in_front;
 
 pub const MIN_WIDTH: f32 = 720.;
 pub const MIN_HEIGHT: f32 = 440.;
@@ -43,12 +46,6 @@ pub fn bring_forward(cx: &App) {
     if !unattended() {
         cx.activate(true);
     }
-}
-
-/// Whether the app is the one in front, so a person sees its windows.
-pub fn in_front() -> bool {
-    objc2::MainThreadMarker::new()
-        .is_some_and(|main| objc2_app_kit::NSApplication::sharedApplication(main).isActive())
 }
 
 /// The binary that starts the operation owner. An agent's run names one outside
@@ -112,57 +109,33 @@ fn share(screen: Bounds<Pixels>, part: Size<f32>) -> Bounds<Pixels> {
 
 /// Resizes `window` to `size` on the screen it's on, centered there. Last
 /// Used and a full screen window stay as they are.
-pub fn apply(size: WindowSize, window: &Window, cx: &App) {
+pub fn apply(size: WindowSize, window: &mut Window, cx: &App) {
     resize(size, false, window, cx);
 }
 
 /// Resizes `window` to `size` on the screen it moved to, around where it
 /// landed, so a window dragged to a smaller display still fits it.
-pub fn refit(size: WindowSize, window: &Window, cx: &App) {
+pub fn refit(size: WindowSize, window: &mut Window, cx: &App) {
     resize(size, true, window, cx);
 }
 
-fn resize(size: WindowSize, in_place: bool, window: &Window, cx: &App) {
+fn resize(size: WindowSize, in_place: bool, window: &mut Window, cx: &App) {
     let Some(part) = part(size) else {
         return;
     };
     if window.is_fullscreen() {
         return;
     }
-    let Some(ns_window) = traffic_lights::ns_window(window) else {
-        return;
-    };
-    let Some(screen) = ns_window.screen() else {
-        return;
-    };
-    // AppKit's y axis points up, but centering and keeping inside the screen
-    // work the same either way.
-    let at = in_place.then(|| bounds(ns_window.frame()));
-    let fit = placed(bounds(screen.visibleFrame()), part, at);
-    let rect = NSRect::new(
-        NSPoint::new(fit.origin.x.as_f32().into(), fit.origin.y.as_f32().into()),
-        NSSize::new(
-            fit.size.width.as_f32().into(),
-            fit.size.height.as_f32().into(),
-        ),
-    );
-    // AppKit tells GPUI about the resize at once, which GPUI drops while
-    // it's busy with this update, so the resize waits until it's done.
-    cx.foreground_executor()
-        .spawn(async move { ns_window.setFrame_display_animate(rect, true, false) })
-        .detach();
-}
-
-fn bounds(rect: NSRect) -> Bounds<Pixels> {
-    Bounds::new(
-        point(px(rect.origin.x as f32), px(rect.origin.y as f32)),
-        gpui::size(px(rect.size.width as f32), px(rect.size.height as f32)),
-    )
+    platform::resize(part, in_place, window, cx);
 }
 
 /// `part` of `screen`, centered there, or centered on `at` and moved only as
 /// far as it takes to stay on `screen`.
-fn placed(screen: Bounds<Pixels>, part: Size<f32>, at: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+pub(crate) fn placed(
+    screen: Bounds<Pixels>,
+    part: Size<f32>,
+    at: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
     let centered = share(screen, part);
     let Some(at) = at else {
         return centered;

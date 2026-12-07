@@ -293,6 +293,7 @@ fn going_to_a_dotfile_does_not_open_the_trash_or_applications_to_hidden_files(
     assert!(!rows.contains(&"  .DS_Store".to_string()), "{rows:?}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn every_applications_folder_is_tidy_through_links_too() {
     let roots = crate::application_roots(Path::new("/Users/someone"));

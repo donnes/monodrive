@@ -333,10 +333,13 @@ fn the_sidebar_closes_and_search_still_works_without_it(cx: &mut TestAppContext)
     assert!(!open(cx));
     assert!(on_screen("place-0", cx).is_none());
     assert!(on_screen("search-field", cx).is_none());
-    // Its button holds still, clear of the traffic lights.
+    // On macOS its button holds still, clear of the traffic lights; elsewhere
+    // it leads the top bar wherever the sidebar's edge leaves it.
     let in_bar = on_screen("toggle-sidebar", cx).unwrap();
     assert!(in_bar.left() > px(crate::traffic_lights::REACH));
-    assert_eq!(in_bar, in_sidebar);
+    if !crate::browser::sidebar::TOGGLE_LEADS {
+        assert_eq!(in_bar, in_sidebar);
+    }
     // ⌘F has a field to type in, and Esc puts it away.
     press(cx, "cmd-f");
     assert!(on_screen("search-field", cx).is_some());

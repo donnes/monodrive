@@ -50,13 +50,16 @@ actions!(
 
 pub fn bind(cx: &mut App) {
     let context = Some("Onboarding");
-    cx.bind_keys([
-        KeyBinding::new("enter", Continue, context),
-        KeyBinding::new("escape", GoBack, context),
-        KeyBinding::new("cmd-w", CloseWelcome, context),
-        KeyBinding::new("tab", FocusNext, context),
-        KeyBinding::new("shift-tab", FocusPrevious, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("enter", Continue, context),
+            KeyBinding::new("escape", GoBack, context),
+            KeyBinding::new("cmd-w", CloseWelcome, context),
+            KeyBinding::new("tab", FocusNext, context),
+            KeyBinding::new("shift-tab", FocusPrevious, context),
+        ],
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

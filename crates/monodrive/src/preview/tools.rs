@@ -11,7 +11,7 @@ mod trim;
 use crop::{grab_at, reshaped};
 use paint::{paint_crop, paint_handles, paint_mark};
 
-use super::media::clock_tenths;
+use super::clock::clock_tenths;
 use super::zoom::{Zoom, place as fitted_in};
 use super::{Body, PreviewView};
 use crate::Operations;
@@ -31,6 +31,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether this platform has Edit mode.
+pub const AVAILABLE: bool = true;
 
 /// How a saved edit came out, for the window's toast and its Undo.
 pub struct Saved(pub Result<(Request, Outcome), String>);

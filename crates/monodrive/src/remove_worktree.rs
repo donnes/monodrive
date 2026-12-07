@@ -16,10 +16,13 @@ actions!(remove_worktree, [Cancel, Confirm]);
 
 pub fn bind(cx: &mut App) {
     let context = Some("RemoveWorktree");
-    cx.bind_keys([
-        KeyBinding::new("escape", Cancel, context),
-        KeyBinding::new("enter", Confirm, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("escape", Cancel, context),
+            KeyBinding::new("enter", Confirm, context),
+        ],
+    );
 }
 
 /// What the person is asked.

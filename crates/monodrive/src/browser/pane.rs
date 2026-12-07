@@ -30,10 +30,10 @@ use super::{
     GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash,
     GoWorktrees, MoveHere, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal,
     OpenSelected, OrganizeFolder, PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload,
-    Rename, RevealInFinder, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents,
-    SearchThisFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend,
-    Share, ShowContextMenu, ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified,
-    SortByName, SortBySize, SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, with_owner,
+    Rename, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
+    ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize,
+    SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, with_owner,
 };
 use crate::background::Backdrop;
 use crate::commands::Scope;
@@ -1943,10 +1943,16 @@ impl Pane {
     }
 }
 
-/// What a level of a path is called.
+/// What a level of a path is called. The root is the startup disk, named as
+/// the platform names it unlabeled.
 pub(in crate::browser) fn level_name(path: &Path) -> String {
+    let root = if cfg!(target_os = "macos") {
+        "Macintosh HD"
+    } else {
+        "System"
+    };
     path.file_name().map_or_else(
-        || "Macintosh HD".to_string(),
+        || root.to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
 }

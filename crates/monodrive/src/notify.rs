@@ -7,12 +7,15 @@ use crate::frame;
 use crate::preferences::Preferences;
 use gpui::{App, SystemNotification, SystemNotificationAction};
 use monodrive_core::overview::{Headline, Suggestion};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSBundle;
+#[cfg(target_os = "macos")]
 use objc2_user_notifications::{
     UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::ptr::NonNull;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +115,7 @@ impl Said {
 /// Whether macOS shows Monodrive's notifications. It's no until the person
 /// answers macOS's question, which the first notification asks. Waits for
 /// macOS, so it runs off the main thread.
+#[cfg(target_os = "macos")]
 pub fn allowed() -> bool {
     // The notification center aborts a process outside an app bundle.
     if NSBundle::mainBundle().bundleIdentifier().is_none() {
@@ -127,6 +131,12 @@ pub fn allowed() -> bool {
     told.recv().is_ok_and(|status| {
         status == UNAuthorizationStatus::Authorized || status == UNAuthorizationStatus::Provisional
     })
+}
+
+/// Linux's notification daemons show what any app sends.
+#[cfg(target_os = "linux")]
+pub fn allowed() -> bool {
+    true
 }
 
 /// Says what `found` is worth saying, a week apart at most, and returns when

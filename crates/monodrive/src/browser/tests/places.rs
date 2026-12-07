@@ -313,6 +313,7 @@ fn drives_show_how_full_each_is_with_marks_and_follow_the_watch(cx: &mut TestApp
     assert!(!on_screen(cx, "volume-bar-2"));
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn favorites_and_locations_fold_on_their_own_and_the_keys_skip_what_is_folded(
     cx: &mut TestAppContext,
@@ -549,6 +550,7 @@ fn a_drive_keeps_the_name_it_was_given_wherever_it_mounts(cx: &mut TestAppContex
     );
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_it(
     cx: &mut TestAppContext,
@@ -650,6 +652,7 @@ fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_
     );
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn edit_locations_reorders_and_the_eye_hides_until_done_for_good(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
@@ -1958,7 +1961,16 @@ pub(super) fn local_sftp(refused: &'static [&'static str]) -> monodrive_core::re
         if refused.contains(&source.host.as_str()) {
             return Err(RemoteError::HostKeyChanged(source.host.clone()));
         }
-        let mut child = std::process::Command::new("/usr/libexec/sftp-server")
+        // Where macOS, Arch and Debian keep OpenSSH's server.
+        let server = [
+            "/usr/libexec/sftp-server",
+            "/usr/lib/ssh/sftp-server",
+            "/usr/lib/openssh/sftp-server",
+        ]
+        .into_iter()
+        .find(|server| Path::new(server).exists())
+        .expect("OpenSSH's sftp-server");
+        let mut child = std::process::Command::new(server)
             .current_dir("/")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

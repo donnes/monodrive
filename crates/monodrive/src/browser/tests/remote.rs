@@ -1,6 +1,6 @@
 //! Saved SFTP servers in the window: the sidebar's rows, a server folder in
 //! a pane, Connect to Server, and copies through the owner. Every server is
-//! macOS's own `sftp-server` over pipes on a temp folder (`local_sftp`), so
+//! OpenSSH's own `sftp-server` over pipes on a temp folder (`local_sftp`), so
 //! nothing here reaches ssh, the network or a real machine.
 
 use super::places::*;
@@ -129,8 +129,11 @@ fn a_saved_server_opens_in_the_pane_and_back_leaves_it(cx: &mut TestAppContext) 
     press(cx, "shift-up");
     assert_eq!(listed(&browser, cx).1, ["c", "docs", ".profile"]);
     // Go › AirDrop leaves the server for the AirDrop page.
-    press(cx, "cmd-shift-r");
-    assert!(in_pane(&browser, cx, |pane, _| pane.showing_airdrop()));
+    #[cfg(target_os = "macos")]
+    {
+        press(cx, "cmd-shift-r");
+        assert!(in_pane(&browser, cx, |pane, _| pane.showing_airdrop()));
+    }
 }
 
 /// The text on the clipboard.

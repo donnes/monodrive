@@ -919,8 +919,12 @@ fn parse(keystroke: &str) -> Option<Keystroke> {
     Keystroke::parse_with_os(keystroke, OperatingSystem::Mac).ok()
 }
 
-/// A shortcut as macOS shows it: "cmd-shift-p" is "⇧⌘P".
+/// A shortcut as the platform shows it: "cmd-shift-p" is "⇧⌘P" on macOS and
+/// "Ctrl+Shift+P" on Linux.
 pub fn label(keys: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return linux_label(keys);
+    }
     keys.split_whitespace()
         .filter_map(parse)
         .map(|k| {
@@ -954,6 +958,46 @@ pub fn label(keys: &str) -> String {
                 key => key.to_uppercase(),
             });
             out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A macOS shortcut as Linux desktops write the keys it becomes.
+fn linux_label(keys: &str) -> String {
+    keys.split_whitespace()
+        .filter_map(parse)
+        .filter_map(|k| {
+            let m = crate::keys::modifiers(k.modifiers, &k.key)?;
+            let mut out = String::new();
+            for (on, name) in [
+                (m.control, "Ctrl+"),
+                (m.alt, "Alt+"),
+                (m.shift, "Shift+"),
+                (m.platform, "Super+"),
+            ] {
+                if on {
+                    out.push_str(name);
+                }
+            }
+            out.push_str(&match k.key.as_str() {
+                "up" => "↑".into(),
+                "down" => "↓".into(),
+                "left" => "←".into(),
+                "right" => "→".into(),
+                "enter" => "Enter".into(),
+                "escape" => "Esc".into(),
+                "tab" => "Tab".into(),
+                "backspace" => "Backspace".into(),
+                "delete" => "Delete".into(),
+                "space" => "Space".into(),
+                "pageup" => "Page Up".into(),
+                "pagedown" => "Page Down".into(),
+                "home" => "Home".into(),
+                "end" => "End".into(),
+                key => key.to_uppercase(),
+            });
+            Some(out)
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -1052,7 +1096,7 @@ pub fn apply(cx: &mut App, view_keys: fn(&mut App)) {
             }
         }
     }
-    cx.bind_keys(bindings);
+    crate::keys::bind(cx, bindings);
     cx.set_global(Applied(overrides));
     install_menus(cx);
 }
@@ -1246,6 +1290,15 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn labels_read_as_linux_desktops_write_them() {
+        assert_eq!(label("cmd-shift-p"), "Ctrl+Shift+P");
+        assert_eq!(label("ctrl-cmd-o"), "Ctrl+Alt+O");
+        assert_eq!(label("cmd-backspace"), "Ctrl+Backspace");
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn labels_read_as_macos_shows_them() {
         assert_eq!(label("cmd-shift-p"), "⇧⌘P");
@@ -1258,6 +1311,7 @@ mod tests {
         assert_eq!(label("f5"), "F5");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_context_menu_offers_what_applies_and_runs_in_the_menu_bars_sections() {
         let shown = |scopes: &[Scope], prefs: &Preferences, runs: &dyn Fn(&dyn Action) -> bool| {

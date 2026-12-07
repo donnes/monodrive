@@ -40,21 +40,24 @@ actions!(palette, [Up, Down, Run, Dismiss, OpenPage, Leave, Forget]);
 
 pub fn bind(cx: &mut App) {
     let context = Some("Palette");
-    cx.bind_keys([
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("enter", Run, context),
-        KeyBinding::new("escape", Dismiss, context),
-        // These are the query's own keys, except on a row or page that gives
-        // them a meaning.
-        KeyBinding::new("right", OpenPage, Some("Palette && OnPageRow > TextField")),
-        KeyBinding::new("left", Leave, Some("Palette && CanLeave > TextField")),
-        KeyBinding::new(
-            "cmd-backspace",
-            Forget,
-            Some("Palette && OnForgettable > TextField"),
-        ),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("up", Up, context),
+            KeyBinding::new("down", Down, context),
+            KeyBinding::new("enter", Run, context),
+            KeyBinding::new("escape", Dismiss, context),
+            // These are the query's own keys, except on a row or page that gives
+            // them a meaning.
+            KeyBinding::new("right", OpenPage, Some("Palette && OnPageRow > TextField")),
+            KeyBinding::new("left", Leave, Some("Palette && CanLeave > TextField")),
+            KeyBinding::new(
+                "cmd-backspace",
+                Forget,
+                Some("Palette && OnForgettable > TextField"),
+            ),
+        ],
+    );
     // The Browser context, where Eject is bound, gives way to a sheet.
     let palette = KeyBindingContextPredicate::parse("Palette")
         .ok()
@@ -65,7 +68,7 @@ pub fn bind(cx: &mut App) {
             KeyBinding::load(keys, Box::new(Eject), palette.clone(), false, None, cx).ok()
         })
         .collect();
-    cx.bind_keys(eject);
+    crate::keys::bind(cx, eject);
 }
 
 pub enum PaletteEvent {

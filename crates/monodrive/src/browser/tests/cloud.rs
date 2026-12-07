@@ -218,6 +218,7 @@ fn opening_what_isnt_downloaded_downloads_it_then_opens_it(cx: &mut TestAppConte
     assert_eq!(*t.places.opened.lock().unwrap(), [a]);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn opening_a_package_that_isnt_downloaded_downloads_it_first(cx: &mut TestAppContext) {
     let mut t = cloud(cx);

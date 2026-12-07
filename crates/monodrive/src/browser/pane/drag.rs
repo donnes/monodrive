@@ -289,10 +289,7 @@ pub(in crate::browser) fn devices_of(
 /// from outside the window, the window hears no key changes; AppKit still
 /// knows. A window with no AppKit behind it, as in tests, has what it was told.
 pub(in crate::browser) fn held_keys(window: &Window) -> Modifiers {
-    if crate::traffic_lights::ns_window(window).is_none() {
-        return window.modifiers();
-    }
-    crate::held::drop_keys()
+    crate::held::drop_keys(window)
 }
 
 impl Session {

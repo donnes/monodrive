@@ -8,8 +8,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
 pub(crate) fn system_reduces() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// Linux desktops share no setting for it.
+#[cfg(target_os = "linux")]
+pub(crate) fn system_reduces() -> bool {
+    false
 }
 
 /// Appearing: a sheet, a toast.

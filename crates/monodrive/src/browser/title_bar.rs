@@ -58,7 +58,12 @@ impl Browser {
         // With no sidebar to hold it, the field shows while it's in use.
         let searching = closed && (pane.search_in_use(window, cx) || self.searches_open());
         // Back and Forward sit at the sidebar's edge, but never under its button.
-        let lead = (super::sidebar::toggle_reach(window) - self.sidebar_drawn(window, cx)).max(0.);
+        let leads = super::sidebar::TOGGLE_LEADS;
+        let lead = if leads {
+            8.
+        } else {
+            (super::sidebar::toggle_reach(window) - self.sidebar_drawn(window, cx)).max(0.)
+        };
         let titles: Vec<String> = self.tabs.iter().map(|tab| tab.title(cx)).collect();
         let several = titles.len() > 1;
         let pills: Vec<_> = titles
@@ -74,6 +79,7 @@ impl Browser {
             .gap_1()
             .pl(px(lead))
             .pr_3()
+            .when(leads, |d| d.child(self.toggle_button(cx)))
             .child(
                 theme::tip_below(icon_button("back", "Back", "chevron-left", back), "Back")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -112,18 +118,18 @@ impl Browser {
                 )
             })
             .child(drag_area().flex_1().min_w(px(DRAG_ROOM)).h_full())
-            .child(
-                theme::tip_below(icon_button("share", "Share", "share", shareable), "Share").when(
-                    shareable,
-                    |d| {
-                        d.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                            let under = point(event.position().x, px(theme::TITLE_BAR_HEIGHT));
-                            this.pane()
-                                .update(cx, |pane, cx| pane.share(window, under, cx));
-                        }))
-                    },
-                ),
-            )
+            .when(crate::sharing::AVAILABLE, |d| {
+                d.child(
+                    theme::tip_below(icon_button("share", "Share", "share", shareable), "Share")
+                        .when(shareable, |d| {
+                            d.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                let under = point(event.position().x, px(theme::TITLE_BAR_HEIGHT));
+                                this.pane()
+                                    .update(cx, |pane, cx| pane.share(window, under, cx));
+                            }))
+                        }),
+                )
+            })
             .when(searching, |d| {
                 d.child(self.search_field(window, cx).w(px(SEARCH_WIDTH)))
             })

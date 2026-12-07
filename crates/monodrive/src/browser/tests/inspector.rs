@@ -2,14 +2,21 @@
 //! folder, with `Native` made up: nothing walks a real folder or launches an
 //! app, and each read and total lands when the test says.
 
+#[cfg(target_os = "macos")]
 use super::places::world;
-use super::{browse, folder, in_pane, on_pane, own, press, release, shown};
+#[cfg(target_os = "macos")]
+use super::shown;
+use super::{browse, folder, in_pane, on_pane, own, press, release};
 use crate::browser::facts::{READ_DELAY, kinds_summary};
 use crate::browser::inspector::{PATIENCE, REFRESH_DELAY, Read, Subject, Total};
+#[cfg(target_os = "macos")]
 use crate::browser::pane::Pane;
 use crate::browser::*;
+#[cfg(target_os = "macos")]
 use crate::commands::OpenWith;
-use crate::menu::{Choice, ContextMenu};
+#[cfg(target_os = "macos")]
+use crate::menu::Choice;
+use crate::menu::ContextMenu;
 use crate::native::{MadeUp, Native, SizeDone};
 use crate::thumbnails::{Holders, Thumb};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
@@ -733,6 +740,7 @@ fn menu_of(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Option<Enti
     })
 }
 
+#[cfg(target_os = "macos")]
 fn sub_titles(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Vec<String> {
     let menu = menu_of(browser, cx).unwrap();
     menu.read_with(cx, |menu, _| {
@@ -754,6 +762,7 @@ fn on_open_with(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
     });
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn the_submenu_loads_the_apps_and_the_keys_go_in_and_out(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
@@ -828,6 +837,7 @@ fn the_pointer_opens_the_submenu_and_keeps_it_on_the_way_across(cx: &mut TestApp
     assert_eq!(fake.opened.lock().unwrap().len(), 1);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn other_asks_for_an_app_and_opens_with_it(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
@@ -850,6 +860,7 @@ fn other_asks_for_an_app_and_opens_with_it(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn always_open_with_asks_before_changing_the_default(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
@@ -895,6 +906,7 @@ fn always_open_with_asks_before_changing_the_default(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn several_files_have_no_always_and_open_together(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
@@ -948,6 +960,7 @@ fn the_palette_has_a_page_of_apps(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(target_os = "macos")]
 /// A folder holding `Tool.app`, a link to it, and a plain folder.
 fn with_package() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (dir, project) = folder();
@@ -957,10 +970,12 @@ fn with_package() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, project, app)
 }
 
+#[cfg(target_os = "macos")]
 fn row_of(pane: &Pane, name: &str) -> usize {
     pane.entries.iter().position(|e| e.name == name).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn opening_a_package_launches_it_instead_of_entering(cx: &mut TestAppContext) {
     let (_dir, project, app) = with_package();
@@ -997,6 +1012,7 @@ fn opening_a_package_launches_it_instead_of_entering(cx: &mut TestAppContext) {
     assert_eq!(shown(&browser, cx).0, ["inner.md"]);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn show_package_contents_goes_in_and_back_comes_out(cx: &mut TestAppContext) {
     let (_dir, project, _app) = with_package();
@@ -1014,6 +1030,7 @@ fn show_package_contents_goes_in_and_back_comes_out(cx: &mut TestAppContext) {
     assert_eq!(selected, ["Tool.app"]);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn packages_have_no_triangle_and_stay_shut(cx: &mut TestAppContext) {
     let (_dir, project, _app) = with_package();
@@ -1056,6 +1073,7 @@ fn in_two_panes_it_leaves_each_its_least(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("inspector").is_some());
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn an_open_waiting_on_the_disk_gives_way_to_what_came_after(cx: &mut TestAppContext) {
     let (_dir, project, app) = with_package();

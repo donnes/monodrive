@@ -602,7 +602,7 @@ impl Browser {
             .chain((0..sidebar.cloud.len()).map(Row::Cloud))
             .chain((startup..sidebar.volumes.len()).map(Row::Volume))
             .chain((0..sidebar.remotes.len()).map(Row::Server))
-            .chain([Row::AirDrop])
+            .chain(crate::sharing::AVAILABLE.then_some(Row::AirDrop))
             .chain(sidebar.localsend.then_some(Row::LocalSend))
             .collect();
         rows.sort_by_cached_key(|row| {
@@ -988,26 +988,37 @@ impl Browser {
         }
     }
 
-    /// Opens or closes the sidebar. It sits after the traffic lights, open or
-    /// closed, so it holds still under the pointer while the sidebar slides.
-    pub(super) fn sidebar_toggle(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .h(px(theme::TITLE_BAR_HEIGHT))
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(drag_area().w(px(lights(window))).h_full())
-            .child(
-                theme::tip_below(
-                    icon_button("toggle-sidebar", "Show Sidebar", "sidebar-left", true),
-                    "Show Sidebar",
-                )
-                .debug_selector(|| "toggle-sidebar".into())
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
-            )
+    /// Opens or closes the sidebar. On macOS it sits after the traffic lights,
+    /// open or closed, so it holds still under the pointer while the sidebar
+    /// slides. Linux has no buttons there, and a floating window takes the
+    /// compositor's title bar above it, so the button leads the top bar
+    /// instead (see `TOGGLE_LEADS`) and this draws nothing.
+    pub(super) fn sidebar_toggle(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        (!TOGGLE_LEADS).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h(px(theme::TITLE_BAR_HEIGHT))
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(drag_area().w(px(lights(window))).h_full())
+                .child(self.toggle_button(cx))
+        })
+    }
+
+    pub(super) fn toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        theme::tip_below(
+            icon_button("toggle-sidebar", "Show Sidebar", "sidebar-left", true),
+            "Show Sidebar",
+        )
+        .debug_selector(|| "toggle-sidebar".into())
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
     }
 
     /// Follows `open` with a slide, and samples how far it has got.
@@ -1086,14 +1097,20 @@ impl Browser {
                     )
                 },
             )
-            .child(
-                div()
-                    .h(px(theme::TITLE_BAR_HEIGHT))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .child(drag_area().flex_1().h_full()),
-            )
+            .when(!TOGGLE_LEADS, |d| {
+                d.child(
+                    div()
+                        .h(px(theme::TITLE_BAR_HEIGHT))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(drag_area().flex_1().h_full()),
+                )
+            })
+            // Centered on the top bar's height, as its controls are.
+            .when(TOGGLE_LEADS, |d| {
+                d.pt(px((theme::TITLE_BAR_HEIGHT - theme::FIELD_HEIGHT) / 2.))
+            })
             .child(self.search_field(window, cx).mb_1())
             .child(
                 div()
@@ -1299,6 +1316,10 @@ impl Browser {
             )
     }
 }
+
+/// Whether the sidebar's button leads the top bar, before Back, rather than
+/// sitting after the traffic lights over the sidebar's own top strip.
+pub(super) const TOGGLE_LEADS: bool = !cfg!(target_os = "macos");
 
 /// The space between the traffic lights and the sidebar's button.
 const LIGHTS_GAP: f32 = 8.;

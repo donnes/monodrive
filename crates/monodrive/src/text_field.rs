@@ -52,31 +52,34 @@ actions!(
 
 pub fn bind(cx: &mut App) {
     let context = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("home", Home, context),
-        KeyBinding::new("end", End, context),
-        KeyBinding::new("cmd-left", Home, context),
-        KeyBinding::new("cmd-right", End, context),
-        KeyBinding::new("cmd-shift-left", SelectHome, context),
-        KeyBinding::new("cmd-shift-right", SelectEnd, context),
-        KeyBinding::new("alt-left", WordLeft, context),
-        KeyBinding::new("alt-right", WordRight, context),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, context),
-        KeyBinding::new("alt-shift-right", SelectWordRight, context),
-        KeyBinding::new("alt-backspace", DeleteWordLeft, context),
-        KeyBinding::new("cmd-backspace", DeleteToHome, context),
-        KeyBinding::new("up", Up, Some(AREA_CONTEXT)),
-        KeyBinding::new("down", Down, Some(AREA_CONTEXT)),
-        KeyBinding::new("shift-up", SelectUp, Some(AREA_CONTEXT)),
-        KeyBinding::new("shift-down", SelectDown, Some(AREA_CONTEXT)),
-        KeyBinding::new("shift-enter", Newline, Some(AREA_CONTEXT)),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("backspace", Backspace, context),
+            KeyBinding::new("delete", Delete, context),
+            KeyBinding::new("left", Left, context),
+            KeyBinding::new("right", Right, context),
+            KeyBinding::new("shift-left", SelectLeft, context),
+            KeyBinding::new("shift-right", SelectRight, context),
+            KeyBinding::new("home", Home, context),
+            KeyBinding::new("end", End, context),
+            KeyBinding::new("cmd-left", Home, context),
+            KeyBinding::new("cmd-right", End, context),
+            KeyBinding::new("cmd-shift-left", SelectHome, context),
+            KeyBinding::new("cmd-shift-right", SelectEnd, context),
+            KeyBinding::new("alt-left", WordLeft, context),
+            KeyBinding::new("alt-right", WordRight, context),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, context),
+            KeyBinding::new("alt-shift-right", SelectWordRight, context),
+            KeyBinding::new("alt-backspace", DeleteWordLeft, context),
+            KeyBinding::new("cmd-backspace", DeleteToHome, context),
+            KeyBinding::new("up", Up, Some(AREA_CONTEXT)),
+            KeyBinding::new("down", Down, Some(AREA_CONTEXT)),
+            KeyBinding::new("shift-up", SelectUp, Some(AREA_CONTEXT)),
+            KeyBinding::new("shift-down", SelectDown, Some(AREA_CONTEXT)),
+            KeyBinding::new("shift-enter", Newline, Some(AREA_CONTEXT)),
+        ],
+    );
 }
 
 /// Emitted whenever the text changes, including IME composition.
@@ -147,6 +150,10 @@ impl TextField {
     }
 
     /// A text area: this many rows, wrapping, and keeping newlines.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only Edit mode's text tool, on macOS, sets rows")
+    )]
     pub fn with_rows(mut self, rows: usize) -> Self {
         self.rows = Some(rows);
         self

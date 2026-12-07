@@ -230,7 +230,7 @@ impl Browser {
     /// ends its own drags. A window with no AppKit behind it, as in tests, has
     /// only its events.
     fn watch_button(&self, window: &Window, cx: &mut Context<Self>) {
-        if crate::traffic_lights::ns_window(window).is_none()
+        if crate::held::left_button(window).is_none()
             || cx.has_platform_drag()
             || !self.drag.needs_button_watch()
         {
@@ -239,7 +239,8 @@ impl Browser {
         let watch = cx.spawn_in(window, async move |_, cx| {
             loop {
                 cx.background_executor().timer(BUTTON_CHECK).await;
-                if !crate::held::left_button() {
+                let down = cx.update(|window, _| crate::held::left_button(window));
+                if down.ok().flatten() != Some(true) {
                     let _ = cx.update(release_lost_drag);
                     return;
                 }

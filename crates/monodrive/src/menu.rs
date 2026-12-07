@@ -25,14 +25,17 @@ actions!(
 
 pub fn bind(cx: &mut App) {
     let context = Some("ContextMenu");
-    cx.bind_keys([
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("enter", Run, context),
-        KeyBinding::new("escape", Dismiss, context),
-        KeyBinding::new("right", EnterSubmenu, context),
-        KeyBinding::new("left", LeaveSubmenu, context),
-    ]);
+    crate::keys::bind(
+        cx,
+        [
+            KeyBinding::new("up", Up, context),
+            KeyBinding::new("down", Down, context),
+            KeyBinding::new("enter", Run, context),
+            KeyBinding::new("escape", Dismiss, context),
+            KeyBinding::new("right", EnterSubmenu, context),
+            KeyBinding::new("left", LeaveSubmenu, context),
+        ],
+    );
 }
 
 pub enum MenuEvent {
@@ -234,7 +237,9 @@ impl ContextMenu {
         if rows.is_empty() {
             rows.push(row("No apps found".into(), None, None, false));
         }
-        rows.push(row("Other…".into(), None, Some(Choice::Other), true));
+        if cfg!(target_os = "macos") {
+            rows.push(row("Other…".into(), None, Some(Choice::Other), true));
+        }
         // Its default is by type, so one file says which type.
         if self.files.len() == 1 && !offered.apps.is_empty() {
             let title = "Always Open With…".into();

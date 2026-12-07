@@ -37,6 +37,7 @@ fn the_overview_is_a_place_in_the_history_and_the_session(cx: &mut TestAppContex
     assert!(on_screen(cx, "overview-page"));
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn airdrop_is_in_locations_before_the_drives_are_listed(cx: &mut TestAppContext) {
     let (_dir, project) = folder();

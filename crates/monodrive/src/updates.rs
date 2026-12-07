@@ -22,7 +22,7 @@ use std::time::Duration;
 actions!(updates, [Dismiss]);
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("Updates"))]);
+    crate::keys::bind(cx, [KeyBinding::new("escape", Dismiss, Some("Updates"))]);
 }
 
 /// T3 Code's pace: the first check waits out the launch, then a release
