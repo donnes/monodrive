@@ -12,7 +12,7 @@
   <img width="1680" alt="Monodrive open on Applications folder" src="public/monodrive-applications.png" />
 </p>
 
-A fast file manager for macOS heavily inspired by [Monocode](https://github.com/hardbeat920/monocode), built with [GPUI](https://www.gpui.rs) and searching the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents search your files through the same index instead of Spotlight.
+A fast file manager for macOS and Linux heavily inspired by [Monocode](https://github.com/hardbeat920/monocode), built with [GPUI](https://www.gpui.rs) and searching the whole disk through [fsearch](https://github.com/noahdunnagan/fsearch). It also runs as an MCP server, so coding agents search your files through the same index instead of Spotlight.
 
 Focused fixes are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR, and report vulnerabilities through [SECURITY.md](SECURITY.md).
 
@@ -34,6 +34,8 @@ claude mcp add monodrive -- "$PWD/target/debug/monodrive" mcp
 ```
 
 On a Mac without an fsearch index, opening the window or running the first MCP search crawls the whole disk in the background, which takes a few minutes. The index lives in `~/Library/Application Support/FSearch` and is shared with the fsearch CLI. Grant Full Disk Access to the binary to index protected folders.
+
+On Linux, under Wayland or X11, `scripts/install-linux` builds a release and installs it in `~/.local` with its desktop entry and icon; `scripts/install-linux --uninstall` removes it. Each release also carries a tarball whose `install` does the same, and the app updates itself from there. Settings › General › Make default file browser has it open folders and answer other apps' Show in Folder. The index lives in `~/.local/share/fsearch`.
 
 ## Develop
 
