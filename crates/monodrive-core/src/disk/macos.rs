@@ -634,8 +634,14 @@ pub(crate) fn unshared(path: &Path) -> Option<u64> {
     u64::try_from(reply.private).ok()
 }
 
+/// Whether a copy of `from` into the folder `into` clones: APFS clones
+/// every file.
+pub(crate) fn clones(from: &Path, _into: &Path) -> bool {
+    clones_on(from)
+}
+
 /// Whether the filesystem `path` is on clones files: APFS.
-pub(crate) fn clones_on(path: &Path) -> bool {
+fn clones_on(path: &Path) -> bool {
     let Ok(path) = c_path(path) else {
         return false;
     };

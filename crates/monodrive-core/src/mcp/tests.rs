@@ -6,7 +6,6 @@ use super::contract::{self, Profile};
 use super::server::Server;
 use super::tools::TOOLS;
 use crate::Origin;
-use crate::disk;
 use crate::ops;
 use crate::places;
 use crate::places::Source;
@@ -799,7 +798,7 @@ fn copy_replies_with_a_job_that_waits_continues_and_reports_how_it_copied() {
     assert_eq!(job["kind"], "copy");
     assert_eq!(job["items"][0]["to"], shown(&into.join("a.txt")));
     // A temp folder and its copy are on one volume, which clones on APFS.
-    let method = if disk::clones_on(&into) {
+    let method = if ops::clones(&file, &into) {
         "clone"
     } else {
         "copy"

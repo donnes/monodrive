@@ -692,10 +692,27 @@ pub(crate) fn set_xattr(path: &CString, name: &std::ffi::CStr, value: &[u8]) -> 
     }
 }
 
+/// Whether a copy of `from` into the folder `into` clones through `FICLONE`.
+/// Btrfs refuses to clone between a no-copy-on-write file and one that
+/// isn't, and a new file takes its folder's flag.
+pub(crate) fn clones(from: &Path, into: &Path) -> bool {
+    clones_on(from) && no_cow(from) == no_cow(into)
+}
+
+/// Whether `path` has the no-copy-on-write flag, `chattr +C`.
+fn no_cow(path: &Path) -> Option<bool> {
+    const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
+    let file = std::fs::File::open(path).ok()?;
+    let mut flags: libc::c_int = 0;
+    // SAFETY: FS_IOC_GETFLAGS writes one int through the pointer.
+    let read = unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) };
+    (read == 0).then_some(flags & FS_NOCOW_FL != 0)
+}
+
 /// Whether the filesystem `path` is on always clones files through
 /// `FICLONE`: Btrfs and bcachefs. XFS clones only when made with reflinks,
 /// which its type doesn't say, so it isn't counted.
-pub(crate) fn clones_on(path: &Path) -> bool {
+fn clones_on(path: &Path) -> bool {
     const BTRFS: i64 = 0x9123_683E;
     const BCACHEFS: i64 = 0xCA45_1A4E;
     let Ok(path) = c_path(path) else {
@@ -720,6 +737,30 @@ pub(crate) fn unshared(_path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Btrfs can't clone between a `chattr +C` folder and a file without
+    /// the flag. A folder under `target`, which is on the repository's
+    /// filesystem, rather than the temp folder, which is often tmpfs.
+    #[test]
+    fn a_no_copy_on_write_folder_takes_copies_not_clones() {
+        const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let dir = tempfile::tempdir_in(target).unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "x").unwrap();
+        let plain = dir.path().join("plain");
+        let no_cow = dir.path().join("no-cow");
+        std::fs::create_dir(&plain).unwrap();
+        std::fs::create_dir(&no_cow).unwrap();
+        let folder = File::open(&no_cow).unwrap();
+        let flags = FS_NOCOW_FL;
+        // SAFETY: FS_IOC_SETFLAGS reads one int through the pointer.
+        let set = unsafe { libc::ioctl(folder.as_raw_fd(), libc::FS_IOC_SETFLAGS, &flags) } == 0;
+        assert_eq!(clones(&file, &plain), clones_on(&file));
+        if set {
+            assert!(!clones(&file, &no_cow));
+        }
+    }
 
     #[test]
     fn a_path_is_encoded_as_the_trash_spec_asks() {

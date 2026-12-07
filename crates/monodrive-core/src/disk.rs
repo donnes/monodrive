@@ -20,7 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg_attr(target_os = "linux", path = "disk/linux.rs")]
 mod platform;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
-pub(crate) use platform::{barrier, clones_on, lock, peer_uid, set_xattr, swap, unshared, xattr};
+pub(crate) use platform::{barrier, clones, lock, peer_uid, set_xattr, swap, unshared, xattr};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
 #[cfg(target_os = "linux")]

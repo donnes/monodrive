@@ -309,10 +309,7 @@ impl Pane {
                                     .child(clipped_line(menu.clipped.as_ref())),
                             ),
                     )
-                    .child(crate::menu::shortcut(
-                        crate::commands::label("cmd-v").into(),
-                        ink,
-                    )),
+                    .child(crate::menu::shortcut(crate::commands::label("cmd-v"), ink)),
             );
         Some(
             theme::inset_rows(

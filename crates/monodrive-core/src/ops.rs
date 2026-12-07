@@ -2002,7 +2002,7 @@ fn copy_name(path: &Path) -> Option<PathBuf> {
 pub fn clones(from: &Path, into: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     let device = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
-    disk::clones_on(from) && device(from).is_some() && device(from) == device(into)
+    device(from).is_some() && device(from) == device(into) && disk::clones(from, into)
 }
 
 /// The Agents setting, read from the app's settings for each request so a
