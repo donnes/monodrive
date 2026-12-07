@@ -949,7 +949,12 @@ fn the_palette_has_a_page_of_apps(cx: &mut TestAppContext) {
             .map(|row| row.title.to_string())
             .collect::<Vec<_>>()
     });
-    assert_eq!(titles, ["TextEdit (default)", "Zed", "Other…"]);
+    let other = crate::workspace::PICKS_APPS.then_some("Other…");
+    let offered: Vec<&str> = ["TextEdit (default)", "Zed"]
+        .into_iter()
+        .chain(other)
+        .collect();
+    assert_eq!(titles, offered);
     press(cx, "down enter");
     assert_eq!(
         *fake.opened.lock().unwrap(),

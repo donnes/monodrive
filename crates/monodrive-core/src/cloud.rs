@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 #[cfg_attr(target_os = "linux", path = "cloud/linux.rs")]
 mod platform;
 pub use platform::{
-    download, folders, free_space, fully_downloaded, progress, remove_download, without_downloads,
+    HERE, download, folders, free_space, fully_downloaded, progress, remove_download,
+    without_downloads,
 };
 
 /// `SF_DATALESS` from <sys/stat.h>, which libc doesn't export: the kernel

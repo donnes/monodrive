@@ -5,6 +5,9 @@ use super::{Asked, Availability, CloudFolder, Progress, Quota};
 use std::fs::Metadata;
 use std::path::Path;
 
+/// Whether this platform has cloud folders. Linux has no cloud folders that keep placeholders.
+pub const HERE: bool = false;
+
 pub fn folders(_home: &Path) -> Vec<CloudFolder> {
     Vec::new()
 }

@@ -119,6 +119,14 @@ pub(crate) enum Page {
 }
 
 impl Page {
+    /// The pages Go to lists: Cloud storage only where there are cloud
+    /// folders.
+    fn listed() -> impl Iterator<Item = Page> {
+        [Page::Remote, Page::Cloud, Page::Drives, Page::Favorites]
+            .into_iter()
+            .filter(|page| *page != Page::Cloud || monodrive_core::cloud::HERE)
+    }
+
     fn title(self) -> &'static str {
         match self {
             Page::Root => "Command palette",
@@ -490,12 +498,7 @@ impl PaletteView {
             ],
         ));
         let page = |page: Page| Row::new("Go to", page.glyph(), page.title(), Target::Page(page));
-        rows.extend([
-            page(Page::Remote),
-            page(Page::Cloud),
-            page(Page::Drives),
-            page(Page::Favorites),
-        ]);
+        rows.extend(Page::listed().map(page));
         rows.extend(named(
             "Go to",
             &["Overview", "Recents", "Worktrees", "Trash"],
@@ -531,7 +534,7 @@ impl PaletteView {
             .filter(|command| command.id() != palette && !command.keys_only)
             .map(|command| self.command_row(RESULTS, command, prefs, &ticked))
             .collect();
-        for page in [Page::Remote, Page::Cloud, Page::Drives, Page::Favorites] {
+        for page in Page::listed() {
             pool.push(Row::new(
                 RESULTS,
                 page.glyph(),
@@ -607,7 +610,9 @@ impl PaletteView {
                         Row::new("", "app-window", title, Target::App(app.path.clone()))
                     })
                     .collect();
-                rows.push(Row::new("", "search", "Other…", Target::OtherApp));
+                if crate::workspace::PICKS_APPS {
+                    rows.push(Row::new("", "search", "Other…", Target::OtherApp));
+                }
                 rows
             }
         }

@@ -2,6 +2,10 @@ use super::Terminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Whether there's a picker for any app, for Open With's Other…. Linux
+/// has none.
+pub const PICKS_APPS: bool = false;
+
 /// Linux has no app picker, so Open With offers no Other….
 pub fn choose_app(done: Box<dyn FnOnce(Option<PathBuf>)>) {
     done(None);

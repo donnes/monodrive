@@ -22,6 +22,9 @@ use std::path::Path;
 /// provider. When two share a name, each goes by its whole folder name. It
 /// never lists inside those folders, since that can ask for permission or wake
 /// the provider. One it can't see isn't listed.
+/// Whether this platform has cloud folders. iCloud Drive and File Provider apps keep cloud folders here.
+pub const HERE: bool = true;
+
 pub fn folders(home: &Path) -> Vec<CloudFolder> {
     let library = home.join("Library");
     let icloud = home.join(ICLOUD_DRIVE);

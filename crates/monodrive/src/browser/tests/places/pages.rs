@@ -89,7 +89,11 @@ fn suggestions_show_when_the_disk_is_low_and_their_button_can_be_undone(cx: &mut
     let world = world(vec![disk(100_000)], cx);
     let owned = own(cx);
     let home = world.dir.path().canonicalize().unwrap();
-    let cache = home.join("Library/Caches/pip");
+    let cache = home.join(if cfg!(target_os = "macos") {
+        "Library/Caches/pip"
+    } else {
+        ".cache/pip"
+    });
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(cache.join("wheel"), vec![1; 64 * 1024]).unwrap();
     let (browser, cx) = open(&world, &home, cx);

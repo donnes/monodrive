@@ -19,6 +19,9 @@ pub(crate) fn urls(paths: &[PathBuf]) -> Retained<NSArray<NSURL>> {
     NSArray::from_retained_slice(&urls)
 }
 
+/// Whether there's a picker for any app, for Open With's Other….
+pub const PICKS_APPS: bool = true;
+
 /// Asks for an app in an open panel on /Applications, without blocking, and
 /// calls `done` with the choice. Call it on the main thread.
 pub fn choose_app(done: Box<dyn FnOnce(Option<PathBuf>)>) {

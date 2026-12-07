@@ -49,19 +49,20 @@ fn with_nothing_typed_the_palette_shows_its_sections_and_what_would_run(cx: &mut
             "Empty Trash…"
         ]
     );
-    assert_eq!(
-        shown[1].1,
-        [
-            "Remote locations",
-            "Cloud storage",
-            "Drives",
-            "Favorites",
-            "Overview",
-            "Recents",
-            "Worktrees",
-            "Trash"
-        ]
-    );
+    let go_to: Vec<&str> = [
+        "Remote locations",
+        "Cloud storage",
+        "Drives",
+        "Favorites",
+        "Overview",
+        "Recents",
+        "Worktrees",
+        "Trash",
+    ]
+    .into_iter()
+    .filter(|page| *page != "Cloud storage" || monodrive_core::cloud::HERE)
+    .collect();
+    assert_eq!(shown[1].1, go_to);
     assert_eq!(shown[2].1[..2], ["as List", "as Grid"]);
     assert_eq!(shown[3].1, ["Settings…"]);
     // Only what trashes or erases files is marked.
@@ -137,9 +138,11 @@ fn typing_ranks_commands_places_and_recents_together(cx: &mut TestAppContext) {
     assert!(shown.contains(&"Empty Trash…".to_string()));
     // Move to Trash is found but wouldn't run, so the keys skip it.
     assert!(shown.contains(&"Move to Trash".to_string()));
-    press(cx, "cmd-a backspace");
-    type_in(cx, "cloud");
-    assert_eq!(under_keys(&view, cx).as_deref(), Some("Cloud storage"));
+    if monodrive_core::cloud::HERE {
+        press(cx, "cmd-a backspace");
+        type_in(cx, "cloud");
+        assert_eq!(under_keys(&view, cx).as_deref(), Some("Cloud storage"));
+    }
     press(cx, "cmd-a backspace");
     // A recent, with where it is under it.
     type_in(cx, "a.txt");
@@ -290,6 +293,8 @@ fn check_for_updates_from_settings_shows_the_updates(cx: &mut TestAppContext) {
     assert!(browser.read_with(cx, |b, _| matches!(b.sheet, Some(Sheet::Updates))));
 }
 
+/// Through the Cloud storage page, which only macOS has.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_page_opens_filters_and_goes_back(cx: &mut TestAppContext) {
     let (_dir, project) = folder();

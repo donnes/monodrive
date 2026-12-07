@@ -208,7 +208,7 @@ fn volume(mount: Mount) -> Volume {
     let startup = mount.path == Path::new("/");
     let name = label.unwrap_or_else(|| match mount.path.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
-        None => "System".into(),
+        None => "File System".into(),
     });
     let disk_name = disk.as_deref();
     Volume {
