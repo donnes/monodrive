@@ -869,7 +869,7 @@ impl Pane {
         };
         self.focus_list(window, cx);
         let modifiers = event.modifiers();
-        if modifiers.platform {
+        if crate::keys::primary(&modifiers) {
             self.selection.toggle(entry);
         } else if modifiers.shift {
             self.selection.extend(&self.entries, ix);

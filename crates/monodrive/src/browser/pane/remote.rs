@@ -379,7 +379,7 @@ impl Pane {
         };
         self.focus_list(window, cx);
         let modifiers = event.modifiers();
-        if modifiers.platform {
+        if crate::keys::primary(&modifiers) {
             if !self.remote.selected.remove(&name) {
                 self.remote.selected.insert(name);
             }
@@ -660,7 +660,7 @@ impl Pane {
         };
         let picture = Some((entry.kind, entry.name.clone()));
         if !self.remote.selected.contains(&entry.name) {
-            if keys.platform {
+            if crate::keys::primary(&keys) {
                 self.remote.selected.insert(entry.name.clone());
                 self.remote.cursor = Some(ix);
                 self.remote.anchor = Some(ix);

@@ -404,7 +404,11 @@ impl SettingsView {
         };
         let tools = TOOLS
             .iter()
-            .filter(|tool| profile.offers(tool.profile) && (p.localsend || !tool.is_localsend()))
+            .filter(|tool| {
+                profile.offers(tool.profile)
+                    && tool.is_here()
+                    && (p.localsend || !tool.is_localsend())
+            })
             .map(|tool| {
                 div()
                     .py(px(8.))

@@ -112,7 +112,7 @@ impl Zoom {
         image: (f32, f32),
     ) -> Option<Self> {
         let delta = event.delta.pixel_delta(px(20.));
-        if event.modifiers.platform {
+        if crate::keys::primary(&event.modifiers) {
             let factor = (delta.y.as_f32() * SCROLL_ZOOM).exp();
             Some(self.around(factor, event.position, bounds, image))
         } else if self.movable() {

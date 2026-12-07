@@ -2,7 +2,7 @@ use super::{Haptic, Sound};
 use gpui::{App, Global};
 
 #[derive(Default)]
-pub struct Feedback;
+pub struct Feedback {}
 
 impl Global for Feedback {}
 

@@ -9,7 +9,6 @@ use objc2_quick_look_ui::{
     QLPreviewItem, QLPreviewPanel, QLPreviewPanelDataSource, QLPreviewPanelDelegate,
 };
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 
 /// The panel, controlled from one window.
 pub struct Panel {
@@ -262,8 +261,11 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::selection::Selection;
+    use monodrive_core::entries::{Entry, Kind};
     use objc2::ClassType;
     use objc2::runtime::AnyProtocol;
+    use std::path::PathBuf;
 
     fn listing(names: &[&str]) -> Vec<Entry> {
         names

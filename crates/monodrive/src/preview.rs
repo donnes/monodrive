@@ -1289,11 +1289,23 @@ pub(super) fn give_back_image(image: Arc<RenderImage>, cx: &mut App) {
     cx.defer(move |cx| cx.drop_image(image, None));
 }
 
+/// Whether this platform hosts the native views that play media and draw
+/// web pages and everything else Quick Look reads.
+const NATIVE_VIEWS: bool = cfg!(target_os = "macos");
+
 fn read(path: &Path, side: u32) -> Body {
     let notice = |why: &str| Body::Notice(why.to_string());
-    match preview::classify(path) {
+    let kind = match preview::classify(path) {
+        // Without a web view, a page is its source.
+        Kind::Html if !NATIVE_VIEWS => Kind::Text,
+        kind => kind,
+    };
+    match kind {
         Kind::NotDownloaded => Body::NotDownloaded,
         Kind::NeedsAccess => notice("Needs Full Disk Access to preview."),
+        Kind::Unplayable | Kind::Video | Kind::Audio | Kind::System if !NATIVE_VIEWS => {
+            notice("There's no preview of this kind of file here. Use Open With.")
+        }
         Kind::Unplayable => notice("macOS can't play this format. Use Open With."),
         Kind::System => Body::System,
         Kind::Html => Body::Html,

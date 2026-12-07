@@ -271,6 +271,11 @@ pub(super) fn offer_service(requests: async_channel::Sender<Request>) {
     PROVIDER.with_borrow_mut(|provider| *provider = Some(service));
 }
 
+/// The path a `file://` URL names, resolving a file reference URL.
+pub(super) fn path_of(url: &str) -> Option<PathBuf> {
+    pasteboard::path_of(&NSString::from_str(url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,9 +300,4 @@ mod tests {
             None
         );
     }
-}
-
-/// The path a `file://` URL names, resolving a file reference URL.
-pub(super) fn path_of(url: &str) -> Option<PathBuf> {
-    pasteboard::path_of(&NSString::from_str(url))
 }

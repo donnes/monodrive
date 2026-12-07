@@ -134,7 +134,7 @@ impl SettingsView {
             return;
         };
         let taken = command.keys.iter().find_map(|keys| {
-            let stroke = gpui::Keystroke::parse(keys).ok()?;
+            let stroke = crate::keys::native(&gpui::Keystroke::parse(keys).ok()?)?;
             let other = commands::conflict(&stroke, id, context, cx)?;
             Some(format!(
                 "{} is already used by {other}.",
@@ -184,13 +184,19 @@ impl SettingsView {
             }
             _ => {}
         }
+        if !cfg!(target_os = "macos") && m.platform {
+            self.recording_error = Some("Super belongs to the desktop.".into());
+            cx.notify();
+            return;
+        }
         let function_key = key.len() > 1 && key.starts_with('f') && key[1..].parse::<u8>().is_ok();
         if !(m.platform || m.control || m.alt || function_key) {
             self.recording_error = Some("Use ⌘, ⌃ or ⌥ with a key, or a function key.".into());
             cx.notify();
             return;
         }
-        let keys = keystroke.unparse(cx.platform_info().os);
+        // Kept as macOS writes it, as every shortcut is.
+        let keys = crate::keys::mac_form(keystroke).unparse(gpui::OperatingSystem::Mac);
         if let Some(other) = commands::conflict(keystroke, id, context, cx) {
             self.recording_error = Some(format!(
                 "{} is already used by {other}.",

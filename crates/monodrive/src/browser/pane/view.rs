@@ -504,7 +504,7 @@ impl Pane {
         } else {
             let at = self.listing_point(position);
             let on_entry = !self.rows_in(Bounds::from_corners(at, at), cx).is_empty();
-            if !on_entry && !(modifiers.platform || modifiers.shift) {
+            if !on_entry && !(crate::keys::primary(&modifiers) || modifiers.shift) {
                 self.selection.clear();
             }
         }
@@ -1511,7 +1511,7 @@ impl Pane {
                         start: at,
                         end: at,
                         pointer: event.position,
-                        additive: event.modifiers.platform || event.modifiers.shift,
+                        additive: crate::keys::primary(&event.modifiers) || event.modifiers.shift,
                         dragging: false,
                         scrolling: false,
                     });

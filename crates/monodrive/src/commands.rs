@@ -817,7 +817,28 @@ pub fn all() -> Vec<Command> {
         keys_only: true,
         ..command(title, Go, keys, BROWSER, action)
     }));
+    let absent = if cfg!(target_os = "macos") {
+        Vec::new()
+    } else {
+        macos_only().to_vec()
+    };
+    commands.retain(|command| !absent.contains(&command.id()));
     commands
+}
+
+/// Commands for what only macOS has: AirDrop, its share menu, Finder, Quick
+/// Look's panel, the preview's Edit mode, and the app menu's own.
+fn macos_only() -> [&'static str; 8] {
+    [
+        GoAirDrop.name(),
+        Share.name(),
+        RevealInFinder.name(),
+        OpenInQuickLook.name(),
+        EditPreview.name(),
+        Hide.name(),
+        HideOthers.name(),
+        ShowAll.name(),
+    ]
 }
 
 fn valid(keys: &str) -> bool {
@@ -1290,11 +1311,34 @@ mod tests {
         }
     }
 
+    /// Two commands one place can run never share a Linux shortcut, which
+    /// only one of them would get.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_two_commands_share_a_shortcut_on_linux() {
+        let mut taken = std::collections::HashMap::new();
+        for command in all() {
+            for keys in command.shortcuts(&Shortcuts::default()) {
+                let label = label(&keys);
+                if label.is_empty() {
+                    continue;
+                }
+                let before = taken.insert((command.context, label.clone()), command.title);
+                assert!(
+                    before.is_none(),
+                    "{label}: {} and {}",
+                    before.unwrap_or_default(),
+                    command.title
+                );
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn labels_read_as_linux_desktops_write_them() {
         assert_eq!(label("cmd-shift-p"), "Ctrl+Shift+P");
-        assert_eq!(label("ctrl-cmd-o"), "Ctrl+Alt+O");
+        assert_eq!(label("ctrl-cmd-o"), "Ctrl+Alt+Shift+O");
         assert_eq!(label("cmd-backspace"), "Ctrl+Backspace");
     }
 
