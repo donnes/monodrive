@@ -1282,7 +1282,7 @@ impl Browser {
         self.pane()
             .update(cx, |pane, cx| pane.go_to(to.folder, to.select, window, cx));
         if to.info {
-            window.dispatch_action(Box::new(GetInfo), cx);
+            self.set_inspector(true, window, cx);
         }
     }
 

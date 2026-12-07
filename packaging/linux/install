@@ -31,7 +31,8 @@ case "${1:-}" in
     # Monodrive writes this while it's the default file browser; it would
     # start a binary that's gone.
     service=$data/dbus-1/services/org.freedesktop.FileManager1.service
-    if [[ -f "$service" ]] && grep -q "Exec=$bin" "$service"; then
+    ours=$(printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s' "$bin")
+    if [[ -f "$service" && "$(cat "$service")" == "$ours" ]]; then
       rm -f "$service"
       if [[ -f "$service.before-monodrive" ]]; then
         mv "$service.before-monodrive" "$service"

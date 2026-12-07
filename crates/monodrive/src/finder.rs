@@ -158,15 +158,19 @@ fn plan(items: Vec<(PathBuf, bool)>, from: Asker) -> Vec<Move> {
         };
         match files.iter_mut().find(|group| group.folder == parent) {
             Some(group) => group.select.push(path),
-            None => files.push(Move {
-                folder: parent,
-                select: vec![path],
-                new_tab: from == Asker::Service,
-                info: shows_info(from),
-            }),
+            None => {
+                // Each folder of what's named gets a tab, past the first.
+                let new_tab = from == Asker::Service || (!opens_folders && !files.is_empty());
+                files.push(Move {
+                    folder: parent,
+                    select: vec![path],
+                    new_tab,
+                    info: shows_info(from),
+                });
+            }
         }
     }
-    if from != Asker::Service {
+    if from == Asker::ShowInFinder {
         files.truncate(1);
     }
     files.extend(folders);
@@ -324,17 +328,27 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn show_items_selects_folders_in_theirs_and_properties_opens_get_info() {
-        let asked = || items(&[("/b/docs", true), ("/b/notes.txt", false)]);
+        let asked = || {
+            items(&[
+                ("/b/docs", true),
+                ("/b/notes.txt", false),
+                ("/c/more.txt", false),
+            ])
+        };
         assert_eq!(
             plan(asked(), Asker::ShowItems),
-            [to("/b", &["/b/docs", "/b/notes.txt"], false)]
+            [
+                to("/b", &["/b/docs", "/b/notes.txt"], false),
+                to("/c", &["/c/more.txt"], true),
+            ]
         );
+        let info = |to: Move| Move { info: true, ..to };
         assert_eq!(
             plan(asked(), Asker::Properties),
-            [Move {
-                info: true,
-                ..to("/b", &["/b/docs", "/b/notes.txt"], false)
-            }]
+            [
+                info(to("/b", &["/b/docs", "/b/notes.txt"], false)),
+                info(to("/c", &["/c/more.txt"], true)),
+            ]
         );
     }
 }

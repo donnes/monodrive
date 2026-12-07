@@ -591,7 +591,7 @@ impl Browser {
 
     /// ⌘I, Hide Inspector and its button. A name being edited in the inspector
     /// takes what's typed so far.
-    fn set_inspector(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_inspector(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !on {
             self.pane()
                 .update(cx, |pane, cx| pane.commit_inspector_rename(window, cx));

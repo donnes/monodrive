@@ -88,6 +88,7 @@ pub fn set(on: bool) -> Status {
             }
             let result = apps::with_bundle_id(DESKTOP_ID)
                 .ok_or_else(|| "Monodrive's desktop entry isn't installed.".to_string())
+                .and_then(|app| room_to_set_aside().map(|()| app))
                 .and_then(|app| apps::make_default(&app.path, &home))
                 .and_then(|()| answer_show_in_folder(true));
             failed = result.err();
@@ -261,13 +262,7 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
     let file = activation_file().ok_or("HOME isn't set.")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if on {
-        let exec = exe.to_string_lossy();
-        let exec = if exec.contains(' ') {
-            format!("\"{exec}\"")
-        } else {
-            exec.into_owned()
-        };
-        let service = format!("[D-BUS Service]\nName={FILE_MANAGER}\nExec={exec}\n");
+        let service = service_for(&exe);
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -288,7 +283,7 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
         if on {
             take_file_manager(bus);
         } else {
-            let _ = bus.release_name(FILE_MANAGER);
+            release_file_manager(bus);
         }
         if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
             let _ = proxy.reload_config();
@@ -297,9 +292,47 @@ fn answer_show_in_folder(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the activation file at `file` starts this binary.
+/// Stops answering Show in Folder, and leaves the line for it. zbus forgets
+/// a name another connection took, though the bus keeps this one waiting.
+fn release_file_manager(bus: &Connection) {
+    if bus.release_name(FILE_MANAGER).unwrap_or(false) {
+        return;
+    }
+    if let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(bus) {
+        let name = zbus::names::WellKnownName::from_static_str_unchecked(FILE_MANAGER);
+        let _ = proxy.release_name(name);
+    }
+}
+
+/// The activation file Monodrive writes for the binary at `exe`.
+fn service_for(exe: &Path) -> String {
+    let exec = exe.to_string_lossy();
+    let exec = if exec.contains(' ') {
+        format!("\"{exec}\"")
+    } else {
+        exec.into_owned()
+    };
+    format!("[D-BUS Service]\nName={FILE_MANAGER}\nExec={exec}\n")
+}
+
+/// Whether the activation file at `file` is the one Monodrive wrote.
 fn ours(file: &Path, exe: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|service| service.contains(&*exe.to_string_lossy()))
+    std::fs::read_to_string(file).is_ok_and(|service| service == service_for(exe))
+}
+
+/// Refuses to set aside another activation file while one already waits
+/// there, which would be lost.
+fn room_to_set_aside() -> Result<(), String> {
+    let (Some(file), Ok(exe)) = (activation_file(), std::env::current_exe()) else {
+        return Ok(());
+    };
+    if file.exists() && !ours(&file, &exe) && set_aside(&file).exists() {
+        return Err(format!(
+            "{} is already set aside. Move it before switching this on.",
+            set_aside(&file).display()
+        ));
+    }
+    Ok(())
 }
 
 /// Where an activation file Monodrive replaced waits.

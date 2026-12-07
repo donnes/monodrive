@@ -542,3 +542,20 @@ fn a_thumbnail_is_held_until_the_last_pane_showing_it_lets_go(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(!held(&thumbs[0], cx));
 }
+
+#[gpui::test]
+fn get_info_from_another_app_stays_open_however_often_it_is_asked(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    for _ in 0..2 {
+        let to = crate::finder::Move {
+            folder: project.clone(),
+            select: vec![project.join("a.txt")],
+            new_tab: false,
+            info: true,
+        };
+        browser.update_in(cx, |browser, window, cx| browser.land(to, window, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| cx.global::<Preferences>().show_inspector));
+    }
+}
