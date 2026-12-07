@@ -352,11 +352,7 @@ fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<()
 fn swap(a: &Path, b: &Path) -> Result<(), String> {
     let path = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (a, b) = (path(a)?, path(b)?);
-    // SAFETY: both are NUL-terminated strings that outlive the call.
-    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+    crate::disk::swap(&a, &b).map_err(|e| e.to_string())
 }
 
 #[expect(

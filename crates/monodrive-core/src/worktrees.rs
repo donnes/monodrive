@@ -173,16 +173,21 @@ impl Git {
     /// it opens the Command Line Tools installer instead of running.
     pub fn find() -> Result<Self, String> {
         let path = std::env::var_os("PATH").unwrap_or_default();
+        // macOS's /usr/bin/git offers to install the Command Line Tools
+        // when they're missing, so it's only taken once they're there.
+        let shim = cfg!(target_os = "macos");
         let dirs = std::env::split_paths(&path)
-            .filter(|dir| dir != Path::new("/usr/bin"))
+            .filter(|dir| !shim || dir != Path::new("/usr/bin"))
             .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
         let found = dirs
             .map(|dir| dir.join("git"))
             .find(|git| executable(git))
-            .or_else(|| developer_tools().then(|| "/usr/bin/git".into()));
-        let program = found.ok_or(
-            "Git isn't installed. Install the Command Line Tools with xcode-select --install, or Git from Homebrew.",
-        )?;
+            .or_else(|| (shim && developer_tools()).then(|| "/usr/bin/git".into()));
+        let program = found.ok_or(if shim {
+            "Git isn't installed. Install the Command Line Tools with xcode-select --install, or Git from Homebrew."
+        } else {
+            "Git isn't installed. Install it with your system's package manager."
+        })?;
         Ok(Self {
             program,
             timeout: Duration::from_secs(10),
@@ -289,7 +294,11 @@ impl Git {
         }
         let said = String::from_utf8_lossy(said.as_deref().unwrap_or_default());
         let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
-        if last.is_some_and(|line| line.contains("not a git repository")) {
+        // Git stops looking for a repository at a mount, as at /tmp on Linux.
+        if last.is_some_and(|line| {
+            line.contains("not a git repository")
+                || line.contains("Stopping at filesystem boundary")
+        }) {
             return Err(format!("{} isn't in a Git repository.", dir.display()));
         }
         Err(last.map_or_else(|| format!("git failed: {status}"), String::from))

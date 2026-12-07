@@ -6,14 +6,13 @@
 use crate::cloud;
 use crate::ops::check_name;
 use crate::sizes::needs_consent;
-use objc2::AnyThread;
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2_foundation::{NSString, NSURL};
-use objc2_pdf_kit::{PDFDocument, PDFDocumentTitleAttribute};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
+
+#[cfg_attr(target_os = "macos", path = "naming/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "naming/linux.rs")]
+mod platform;
 
 /// How much of a file is read, which is enough for a title or a first sentence.
 const READ: u64 = 4096;
@@ -118,27 +117,7 @@ fn start_of(path: &Path) -> Result<String, String> {
 }
 
 fn pdf(path: &Path) -> Result<Option<String>, String> {
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-    // SAFETY: a document is used only on this thread, and the title key is a
-    // constant of the framework.
-    let (title, text) = unsafe {
-        let document: Option<Retained<PDFDocument>> =
-            PDFDocument::initWithURL(PDFDocument::alloc(), &url);
-        let document = document.ok_or("It can't be read as a PDF.")?;
-        let title = document
-            .documentAttributes()
-            .and_then(|attributes| {
-                let key: &AnyObject = PDFDocumentTitleAttribute.as_ref();
-                attributes.objectForKey(key)
-            })
-            .and_then(|title| title.downcast::<NSString>().ok())
-            .map(|title| title.to_string());
-        let text = document
-            .pageAtIndex(0)
-            .and_then(|page| page.string())
-            .map(|text| text.to_string());
-        (title, text)
-    };
+    let (title, text) = platform::pdf_title_and_first_page(path)?;
     Ok(title
         .filter(|title| reads_as_title(title) && !looks_generated(title))
         .or_else(|| from_text(&text?, Format::Text)))

@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -42,11 +41,10 @@ impl Paths {
     /// Monodrive's own, in its support folder.
     pub fn user() -> Option<Self> {
         let support = crate::support_dir()?;
-        let home = PathBuf::from(std::env::var_os("HOME")?);
         Some(Self {
             state: support.join("ops"),
             settings: support.join("settings.json"),
-            trash: home.join(".Trash"),
+            trash: disk::home_trash()?,
         })
     }
 
@@ -908,14 +906,7 @@ impl Engine {
             return self.write(record);
         }
         self.append(record)?;
-        // SAFETY: the journal is open for the call.
-        match unsafe { libc::fcntl(self.journal.as_raw_fd(), libc::F_BARRIERFSYNC) } {
-            -1 => Err(format!(
-                "Monodrive's journal: {}",
-                std::io::Error::last_os_error()
-            )),
-            _ => Ok(()),
-        }
+        disk::barrier(&self.journal).map_err(|e| format!("Monodrive's journal: {e}"))
     }
 
     /// Appends a record without waiting for the disk: the next `write`
@@ -1998,25 +1989,12 @@ fn copy_name(path: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Whether a copy of `from` into the folder `into` clones: both on one APFS
-/// volume, where `copyfile` shares blocks instead of writing them.
+/// Whether a copy of `from` into the folder `into` clones: both on one
+/// volume whose filesystem shares blocks instead of writing them.
 pub fn clones(from: &Path, into: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     let device = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
-    fn stats(path: &Path) -> Option<libc::statfs> {
-        let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
-        // SAFETY: an all-zero statfs is valid, and the call only fills it.
-        let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
-        let ok = unsafe { libc::statfs(path.as_ptr(), &mut stats) } == 0;
-        ok.then_some(stats)
-    }
-    let Some(stats) = stats(from) else {
-        return false;
-    };
-    // SAFETY: statfs fills f_fstypename with a NUL-terminated name.
-    let apfs =
-        unsafe { std::ffi::CStr::from_ptr(stats.f_fstypename.as_ptr()) }.to_bytes() == b"apfs";
-    apfs && device(from).is_some() && device(from) == device(into)
+    disk::clones_on(from) && device(from).is_some() && device(from) == device(into)
 }
 
 /// The Agents setting, read from the app's settings for each request so a

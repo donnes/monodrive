@@ -1121,7 +1121,11 @@ impl Item<'_> {
         Next::Done(match claimed {
             Err(kept) => kept,
             Ok(hidden) => match super::erase(&hidden) {
-                Ok(()) => Done::Erased,
+                Ok(()) => {
+                    #[cfg(target_os = "linux")]
+                    disk::forget_trashed(&item.path);
+                    Done::Erased
+                }
                 // Back under its name, the reason names it there. If the name
                 // was taken meanwhile, it names the hidden one it's still at.
                 Err(why) => match disk::rename_new(&hidden, &item.path) {

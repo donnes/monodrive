@@ -247,10 +247,7 @@ impl Drop for Owner {
 
 /// A connection from this user, ready to read; `None` from anyone else.
 fn accepted(stream: UnixStream) -> Option<BufReader<UnixStream>> {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: the socket is open for the call and both pointers are valid.
-    let known = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
-    if !known || uid != euid() {
+    if crate::disk::peer_uid(&stream) != Some(euid()) {
         return None;
     }
     stream.set_nonblocking(false).ok()?;

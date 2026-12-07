@@ -196,9 +196,11 @@ fn an_accepted_offer_lands_under_free_names_and_never_leaves_its_folder() {
         })
         .collect();
     assert!(hidden.is_empty(), "{hidden:?}");
+    #[cfg(target_os = "macos")]
     assert!(quarantined(&folder.join("Photos 2/a.jpg")));
 }
 
+#[cfg(target_os = "macos")]
 fn quarantined(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();

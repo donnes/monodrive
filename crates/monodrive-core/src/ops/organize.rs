@@ -125,19 +125,8 @@ fn is_screenshot(path: &Path) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
-    let mut value = [0u8; 64];
-    // SAFETY: both strings end in NUL, and `value` holds the length given.
-    let read = unsafe {
-        libc::getxattr(
-            path.as_ptr(),
-            c"com.apple.metadata:kMDItemIsScreenCapture".as_ptr(),
-            value.as_mut_ptr().cast(),
-            value.len(),
-            0,
-            libc::XATTR_NOFOLLOW,
-        )
-    };
-    read > 0
+    crate::disk::xattr(&path, c"com.apple.metadata:kMDItemIsScreenCapture", 64)
+        .is_some_and(|value| !value.is_empty())
 }
 
 /// What sorting `folder` would do. Reads the folder and changes nothing.
@@ -347,6 +336,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_screenshot_goes_by_its_mark_not_its_extension() {
         let (_dir, folder) = touched(&["shot.png"]);

@@ -423,7 +423,8 @@ fn replace_never_trashes_a_folder_holding_the_source_through_an_alias_or_a_chang
     std::os::unix::fs::symlink(&real, files.join("alias")).unwrap();
     // An alias of real, and real spelled in another case on a volume that
     // ignores case: sub there holds the archive, and a holds a/a.
-    for into in [files.join("alias"), files.join("REAL")] {
+    let respelled = disk::ignores_case(&files).then(|| files.join("REAL"));
+    for into in std::iter::once(files.join("alias")).chain(respelled) {
         for request in [
             extract(&archive, &["sub"], &into, Conflict::Replace),
             copy(&[&source], &into, Conflict::Replace),
@@ -553,6 +554,11 @@ fn entries_that_are_one_path_once_extracted_refuse_the_item_before_anything_is_w
             "d/\u{1e9e}.txt and d/\u{df}.txt",
         ),
     ] {
+        // Elsewhere only `a` and `./a` are one path: names keep their case
+        // and their Unicode form.
+        if !disk::ignores_case(&dest) && named != "a and ./a" {
+            continue;
+        }
         let archive = files.join("twice.zip");
         let items: Vec<(&str, Item)> = entries
             .iter()

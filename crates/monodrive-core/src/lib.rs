@@ -49,16 +49,34 @@ pub const VERSION: &str = match option_env!("MONODRIVE_VERSION") {
 /// operation owner and index, so it can run beside the installed app.
 pub const DEV: bool = option_env!("MONODRIVE_VERSION").is_none();
 
-const NAME: &str = if DEV { "Monodrive (Dev)" } else { "Monodrive" };
+#[cfg(target_os = "macos")]
+const INSTALLED: &str = "Monodrive";
+#[cfg(target_os = "linux")]
+const INSTALLED: &str = "monodrive";
 
-/// `~/Library/Application Support/Monodrive`, or `Monodrive (Dev)` in a dev build.
-pub fn support_dir() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
+#[cfg(target_os = "macos")]
+const NAME: &str = if DEV { "Monodrive (Dev)" } else { INSTALLED };
+#[cfg(target_os = "linux")]
+const NAME: &str = if DEV { "monodrive-dev" } else { INSTALLED };
+
+/// Where apps keep each user's data: `~/Library/Application Support` on
+/// macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux.
+fn data_home() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    if cfg!(target_os = "macos") {
+        return Some(home.join("Library/Application Support"));
+    }
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from);
     Some(
-        std::path::PathBuf::from(home)
-            .join("Library/Application Support")
-            .join(NAME),
+        xdg.filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share")),
     )
+}
+
+/// Monodrive's folder in `data_home`, a dev build's apart: `Monodrive` and
+/// `Monodrive (Dev)` on macOS, `monodrive` and `monodrive-dev` on Linux.
+pub fn support_dir() -> Option<std::path::PathBuf> {
+    Some(data_home()?.join(NAME))
 }
 
 /// Gives a new dev support folder the installed app's settings and a clone of
@@ -66,10 +84,11 @@ pub fn support_dir() -> Option<std::path::PathBuf> {
 /// reads the installed app's files, and fsearch saves `index.bin` by renaming,
 /// so a copy is always a whole index; events since then replay when it loads.
 pub fn seed_dev_support() {
-    let (true, Some(support), Some(home)) = (DEV, support_dir(), std::env::var_os("HOME")) else {
+    let (true, Some(support), Some(library), Some(home)) =
+        (DEV, support_dir(), data_home(), std::env::var("HOME").ok())
+    else {
         return;
     };
-    let library = std::path::Path::new(&home).join("Library/Application Support");
     let seed = |from: std::path::PathBuf, to: std::path::PathBuf| {
         if to.exists() || !from.is_file() {
             return;
@@ -85,17 +104,18 @@ pub fn seed_dev_support() {
         }
     };
     seed(
-        library.join("Monodrive/settings.json"),
+        library.join(INSTALLED).join("settings.json"),
         support.join("settings.json"),
     );
     seed(
-        library.join("FSearch/index.bin"),
+        fsearch::default_dir(&home).join("index.bin"),
         support.join("FSearch/index.bin"),
     );
 }
 
 /// Sends stderr that would go to `/dev/null`, as an app opened from Finder's
-/// does, to `~/Library/Logs/Monodrive/monodrive.log`, where Console finds it.
+/// does, to `~/Library/Logs/Monodrive/monodrive.log`, where Console finds it,
+/// or on Linux to `$XDG_STATE_HOME/monodrive/monodrive.log`.
 /// fsearch reports there each time it relists the disk, and why.
 pub fn log_to_file() {
     use std::os::fd::{AsFd, AsRawFd};
@@ -111,7 +131,16 @@ pub fn log_to_file() {
     let (true, Some(home)) = (discarded, std::env::var_os("HOME")) else {
         return;
     };
-    let dir = std::path::Path::new(&home).join("Library/Logs").join(NAME);
+    let home = std::path::Path::new(&home);
+    let logs = if cfg!(target_os = "macos") {
+        home.join("Library/Logs")
+    } else {
+        std::env::var_os("XDG_STATE_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".local/state"))
+    };
+    let dir = logs.join(NAME);
     let log = dir.join("monodrive.log");
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > KEEP) {
         let _ = std::fs::rename(&log, dir.join("monodrive.old.log"));

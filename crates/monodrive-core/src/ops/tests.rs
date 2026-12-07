@@ -141,7 +141,11 @@ fn trash_puts_back_and_undoing_a_new_folder_trashes_it_until_redo() {
     .try_into()
     .unwrap();
     assert!(!notes.exists());
-    assert!(trashed.components().any(|c| c.as_os_str() == ".Trash"));
+    assert!(
+        trashed
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with(".Trash"))
+    );
     // Put Back's button asks first: this one's known, what's elsewhere isn't.
     assert_eq!(
         engine.origins(&[trashed.clone(), files.clone()]),
@@ -1403,7 +1407,9 @@ fn a_copy_placed_just_before_a_crash_still_undoes_to_the_trash() {
     let trashed = undone.items[0].result.clone().unwrap();
     assert!(!placed.exists() && !temp.exists());
     assert!(
-        trashed.components().any(|c| c.as_os_str() == ".Trash"),
+        trashed
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with(".Trash")),
         "{}",
         trashed.display()
     );
@@ -1767,6 +1773,7 @@ fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back()
     assert!(main_refused.contains("own checkout"), "{main_refused}");
 }
 
+#[cfg(target_os = "macos")]
 /// What a copy should keep of an item: everything but its name.
 pub(super) fn about(path: &Path, with_time: bool) -> String {
     use std::os::darwin::fs::MetadataExt as _;
@@ -1811,6 +1818,7 @@ pub(super) fn about(path: &Path, with_time: bool) -> String {
     )
 }
 
+#[cfg(target_os = "macos")]
 /// What a copy should keep of the folder `root`, without its time, which
 /// copyfile doesn't keep, and of each item inside it, by path.
 pub(super) fn kept(root: &Path) -> Vec<(PathBuf, String)> {
@@ -1832,6 +1840,7 @@ pub(super) fn kept(root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_whole_folder_clone_keeps_what_copyfile_keeps() {
     let dir = tempfile::tempdir().unwrap();

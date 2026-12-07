@@ -54,6 +54,12 @@ impl Tool {
         (self.output)()
     }
 
+    /// Whether this platform has what the tool does. The contract keeps
+    /// every tool's name and shapes everywhere; a missing one isn't offered.
+    pub fn is_here(&self) -> bool {
+        cfg!(target_os = "macos") || !MACOS_ONLY.contains(&self.name)
+    }
+
     /// LocalSend's, which Settings offers only once it's on.
     pub fn is_localsend(&self) -> bool {
         self.name.starts_with("localsend_")
@@ -63,6 +69,10 @@ impl Tool {
         (self.call)(session, arguments)
     }
 }
+
+/// Tools whose work only macOS can do yet: editing pictures and video draws
+/// through Core Graphics and AVFoundation.
+const MACOS_ONLY: [&str; 2] = ["edit_image", "edit_video"];
 
 const fn tool<C: Call>(
     name: &'static str,

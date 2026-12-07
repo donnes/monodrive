@@ -111,10 +111,10 @@ impl Server {
         }
     }
 
-    /// Whether this session offers `tool`: its profile does, and it isn't
-    /// LocalSend's while that's off.
+    /// Whether this session offers `tool`: its profile does, this platform
+    /// has it, and it isn't LocalSend's while that's off.
     fn offers(&self, tool: &tools::Tool, localsend: bool) -> bool {
-        self.profile.offers(tool.profile) && (localsend || !tool.is_localsend())
+        self.profile.offers(tool.profile) && tool.is_here() && (localsend || !tool.is_localsend())
     }
 
     /// Handles one message and returns the reply. Notifications and

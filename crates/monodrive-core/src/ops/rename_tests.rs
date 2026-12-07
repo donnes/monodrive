@@ -288,7 +288,9 @@ fn a_names_rule_collides_swaps_refuses_stale_previews_and_undoes_whole() {
     assert_eq!(plan.rows[2].status, rename::Status::Unchanged);
     // Names a volume that ignores case takes as one, though lowercasing
     // tells them apart.
-    for [one, other] in [["σ.txt", "ς.txt"], ["ß.txt", "ss.txt"], ["ﬁ.txt", "fi.txt"]] {
+    let ignores_case = disk::ignores_case(&files);
+    let folded = [["σ.txt", "ς.txt"], ["ß.txt", "ss.txt"], ["ﬁ.txt", "fi.txt"]];
+    for [one, other] in folded.into_iter().filter(|_| ignores_case) {
         let plan = rename::Plan::new(&paths, &names([one, other, ""]));
         assert!(
             matches!(plan.rows[1].status, rename::Status::Collision(_)),
@@ -391,7 +393,9 @@ fn a_batch_rename_shows_invalid_names_and_collisions_and_runs_only_when_asked_to
     );
     // aB.txt and ab.txt are one name on a volume that ignores case.
     assert_eq!(status("ab-.txt"), rename::Status::Ok);
-    assert!(matches!(status("a-B.txt"), rename::Status::Collision(_)));
+    if disk::ignores_case(&files) {
+        assert!(matches!(status("a-B.txt"), rename::Status::Collision(_)));
+    }
     // k.txt is in the batch but keeps its name, so k-.txt can't take it.
     assert_eq!(status("k-.txt"), collision("k.txt already exists."));
     // One é composed and one decomposed: the same name to APFS.
@@ -436,10 +440,11 @@ fn a_batch_rename_shows_invalid_names_and_collisions_and_runs_only_when_asked_to
         preview: None,
         skip_problems: true,
     };
-    assert_eq!(
-        moved(run(&mut engine, skipping)),
-        [files.join("x1.txt"), files.join("ab.txt")]
-    );
+    let mut renamed = vec![files.join("x1.txt"), files.join("ab.txt")];
+    if !disk::ignores_case(&files) {
+        renamed.push(files.join("aB.txt"));
+    }
+    assert_eq!(moved(run(&mut engine, skipping)), renamed);
     assert!(files.join("x1-.txt").exists() && files.join("k-.txt").exists());
 }
 
@@ -669,6 +674,7 @@ fn a_crash_partway_round_a_three_item_cycle_puts_every_item_back() {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Makes `path` immutable, so nothing can rename it, or lets it be again.
 fn immutable(path: &Path, on: bool) {
     use std::os::unix::ffi::OsStrExt;
@@ -678,6 +684,7 @@ fn immutable(path: &Path, on: bool) {
     assert_eq!(unsafe { libc::chflags(path.as_ptr(), flags) }, 0);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_failure_partway_round_a_cycle_puts_its_items_back() {
     let (_dir, files, mut engine) = engine();

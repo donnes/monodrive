@@ -35,7 +35,7 @@ impl Call for EditImage {
             &extension,
             self.replace,
             self.request_id.as_deref(),
-            |source, into| edits::flatten(source, &steps, into).map(|_| ()),
+            |source, into| flatten(source, &steps, into),
         )
     }
 }
@@ -63,9 +63,30 @@ impl Call for EditVideo {
             &extension,
             self.replace,
             self.request_id.as_deref(),
-            |source, into| edits::export(source, &steps, into, &|| false),
+            |source, into| export(source, &steps, into),
         )
     }
+}
+
+#[cfg(target_os = "macos")]
+fn flatten(source: &Path, steps: &[edits::Step], into: &Path) -> Result<(), String> {
+    edits::flatten(source, steps, into).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn export(source: &Path, steps: &edits::VideoRecipe, into: &Path) -> Result<(), String> {
+    edits::export(source, steps, into, &|| false)
+}
+
+/// Not offered where editing isn't here; see `Tool::is_here`.
+#[cfg(not(target_os = "macos"))]
+fn flatten(_: &Path, _: &[edits::Step], _: &Path) -> Result<(), String> {
+    Err("edit_image isn't available on this platform.".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn export(_: &Path, _: &edits::VideoRecipe, _: &Path) -> Result<(), String> {
+    Err("edit_video isn't available on this platform.".into())
 }
 
 /// Writes the edit under a hidden name, then has the owner put it in place.

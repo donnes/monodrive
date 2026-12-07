@@ -652,18 +652,7 @@ fn quarantine(path: &Path) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let value = format!("0081;{now:08x};Monodrive;");
-    // SAFETY: both strings are NUL-terminated and outlive the call, and the
-    // value is `value.len()` bytes long.
-    unsafe {
-        libc::setxattr(
-            path.as_ptr(),
-            c"com.apple.quarantine".as_ptr(),
-            value.as_ptr().cast(),
-            value.len(),
-            0,
-            libc::XATTR_NOFOLLOW,
-        );
-    }
+    let _ = crate::disk::set_xattr(&path, c"com.apple.quarantine", value.as_bytes());
 }
 
 /// Receiving, until dropped: the server, the announcements, and the inbox.

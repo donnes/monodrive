@@ -24,8 +24,9 @@ pub const AVAILABLE: bool = KEY.is_some();
 /// A new random ID for this Mac, as 32 hex digits.
 pub fn new_id() -> String {
     let mut bytes = [0u8; 16];
-    // SAFETY: arc4random_buf fills exactly `bytes.len()` bytes of a live buffer.
-    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+    // SAFETY: getentropy fills exactly `bytes.len()` bytes, at most 256, of
+    // a live buffer.
+    unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -51,8 +52,25 @@ struct Properties {
     os_version: String,
 }
 
-fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
+#[cfg(target_os = "macos")]
+fn os() -> (&'static str, String) {
     let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    let version = format!(
+        "{}.{}.{}",
+        version.majorVersion, version.minorVersion, version.patchVersion
+    );
+    ("macOS", version)
+}
+
+/// The kernel's release, since distributions version themselves apart.
+#[cfg(target_os = "linux")]
+fn os() -> (&'static str, String) {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    ("Linux", release.trim().to_owned())
+}
+
+fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
+    let (os, os_version) = os();
     serde_json::to_string(&Capture {
         api_key: key,
         event,
@@ -61,11 +79,8 @@ fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
             person_profile: false,
             geoip_disable: true,
             app_version: crate::VERSION,
-            os: "macOS",
-            os_version: format!(
-                "{}.{}.{}",
-                version.majorVersion, version.minorVersion, version.patchVersion
-            ),
+            os,
+            os_version,
         },
     })
     .map_err(|e| e.to_string())

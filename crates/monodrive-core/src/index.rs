@@ -1,7 +1,8 @@
 //! The whole-disk index, backed by fsearch. fsearch lets the first
 //! process own the index files while later ones follow, so the app,
 //! `monodrive mcp` and the fsearch CLI all share one index in
-//! `~/Library/Application Support/FSearch`.
+//! fsearch's own folder: `~/Library/Application Support/FSearch` on macOS,
+//! `~/.local/share/fsearch` on Linux.
 
 use crate::cloud::Availability;
 use crate::entries;
@@ -236,7 +237,12 @@ pub fn has_full_disk_access() -> bool {
 fn disk_entries() -> Option<usize> {
     let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: a NUL-terminated path and a statfs buffer to fill.
-    let ok = unsafe { libc::statfs(c"/System/Volumes/Data".as_ptr(), &mut stats) } == 0;
+    let data = if cfg!(target_os = "macos") {
+        c"/System/Volumes/Data"
+    } else {
+        c"/"
+    };
+    let ok = unsafe { libc::statfs(data.as_ptr(), &mut stats) } == 0;
     let used = stats.f_files.saturating_sub(stats.f_ffree);
     (ok && used > 0)
         .then(|| usize::try_from(used).ok())

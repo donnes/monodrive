@@ -7,7 +7,7 @@
 // runs off the UI thread.
 #![allow(deprecated)]
 
-use super::{Rect, encode, url};
+use super::{Clip, Rect, VideoRecipe, encode, url};
 use block2::RcBlock;
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -27,27 +27,6 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
-
-/// One edit. Crop and rotate apply in order, in the video's picture as it plays.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Clip {
-    /// Seconds from the start.
-    Trim {
-        start: f64,
-        end: f64,
-    },
-    Crop {
-        rect: Rect,
-    },
-    /// Clockwise.
-    Rotate {
-        quarter_turns: i32,
-    },
-    Mute,
-}
-
-pub type VideoRecipe = Vec<Clip>;
 
 const IDENTITY: CGAffineTransform = CGAffineTransform {
     a: 1.,
@@ -182,16 +161,6 @@ fn time(seconds: f64) -> CMTime {
 fn video_track(asset: &AVAsset) -> Option<Retained<AVAssetTrack>> {
     // SAFETY: a plain, synchronous read of a local asset.
     unsafe { asset.tracksWithMediaType(AVMediaTypeVideo?).firstObject() }
-}
-
-/// The extension an edited video gets: its own when an export can write it.
-pub fn video_extension(source: &Path) -> String {
-    match source.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if ["mov", "mp4", "m4v"].contains(&ext.to_lowercase().as_str()) => {
-            ext.to_string()
-        }
-        _ => "mp4".to_string(),
-    }
 }
 
 /// A video's size as it plays, in pixels.

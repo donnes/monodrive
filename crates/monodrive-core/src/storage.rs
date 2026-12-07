@@ -10,10 +10,9 @@ use crate::disk::{self, FileId, Stamp};
 use crate::ops::{self, Request, Seen};
 use crate::sizes::{self, Met};
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -341,7 +340,7 @@ fn usage_of(path: &Path, meta: &Metadata, placeholder: bool) -> Usage {
     let on_disk = meta.blocks() * 512;
     let unshared = meta
         .is_file()
-        .then(|| unshared(path))
+        .then(|| crate::disk::unshared(path))
         .flatten()
         .map_or(on_disk, |unshared| unshared.min(on_disk));
     Usage {
@@ -351,44 +350,6 @@ fn usage_of(path: &Path, meta: &Metadata, placeholder: bool) -> Usage {
         files: 1,
         placeholders: u64::from(placeholder),
     }
-}
-
-/// What APFS says deleting the file at `path` would free: the bytes no
-/// clone or snapshot shares. `None` where the volume doesn't say.
-fn unshared(path: &Path) -> Option<u64> {
-    #[repr(C, packed(4))]
-    struct Reply {
-        length: u32,
-        returned: libc::attribute_set_t,
-        private: libc::off_t,
-    }
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut asked = libc::attrlist {
-        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
-        reserved: 0,
-        commonattr: libc::ATTR_CMN_RETURNED_ATTRS,
-        volattr: 0,
-        dirattr: 0,
-        fileattr: 0,
-        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE,
-    };
-    // SAFETY: all-zero is a valid `Reply`, and getattrlist writes at most
-    // its size into it; the path is NUL-terminated and outlives the call.
-    let mut reply: Reply = unsafe { std::mem::zeroed() };
-    let got = unsafe {
-        libc::getattrlist(
-            path.as_ptr(),
-            (&raw mut asked).cast(),
-            (&raw mut reply).cast(),
-            size_of::<Reply>(),
-            libc::FSOPT_NOFOLLOW | libc::FSOPT_ATTR_CMN_EXTENDED | libc::FSOPT_PACK_INVAL_ATTRS,
-        )
-    };
-    let returned = reply.returned;
-    if got != 0 || returned.forkattr & libc::ATTR_CMNEXT_PRIVATESIZE == 0 {
-        return None;
-    }
-    u64::try_from(reply.private).ok()
 }
 
 impl Report {

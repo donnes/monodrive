@@ -1461,6 +1461,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_name_the_duplicate_check_misses_still_fails_when_o_excl_finds_it_taken() {
         let dir = tempfile::tempdir().unwrap();

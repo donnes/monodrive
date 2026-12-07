@@ -1,0 +1,746 @@
+//! Linux's side of `disk`: the freedesktop.org Trash, `renameat2`, copies
+//! through `FICLONE` and `copy_file_range`, `flock` and inotify.
+
+use super::{Lock, Meter, c_path, id, numbered_name};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+/// Moves `path` into the Trash the freedesktop.org Trash specification gives
+/// its filesystem, writing the `.trashinfo` file managers read for Put Back
+/// first, as the specification asks.
+pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
+    let fail = |e: io::Error| format!("{}: {e}", path.display());
+    let path = std::path::absolute(path).map_err(fail)?;
+    let dev = std::fs::symlink_metadata(&path).map_err(fail)?.dev();
+    let trash = trash_for(&path, dev).ok_or_else(|| {
+        format!(
+            "{}: its filesystem has no Trash, so it wasn't moved.",
+            path.display()
+        )
+    })?;
+    let files = trash.root.join("files");
+    let info = trash.root.join("info");
+    for dir in [&files, &info] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{}: can't be moved to the Trash.", path.display()))?
+        .to_os_string();
+    let original = match &trash.top {
+        Some(top) => path.strip_prefix(top).unwrap_or(&path),
+        None => &path,
+    };
+    let record = format!(
+        "[Trash Info]\nPath={}\nDeletionDate={}\n",
+        percent_encode(original.as_os_str().as_bytes()),
+        deletion_date()
+    );
+    for n in 1u32.. {
+        let landed_name = match n {
+            1 => name.clone(),
+            n => OsString::from(numbered_name(&name.to_string_lossy(), n)),
+        };
+        let mut info_name = landed_name.clone();
+        info_name.push(".trashinfo");
+        let info_path = info.join(&info_name);
+        let mut file = match File::options()
+            .write(true)
+            .create_new(true)
+            .open(&info_path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", info_path.display())),
+        };
+        let landed = files.join(&landed_name);
+        let moved = file
+            .write_all(record.as_bytes())
+            .and_then(|()| super::rename_new(&path, &landed));
+        match moved {
+            Ok(()) => return Ok(landed),
+            Err(e) => {
+                let _ = std::fs::remove_file(&info_path);
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(fail(e));
+                }
+            }
+        }
+    }
+    unreachable!("names run out before numbers do")
+}
+
+struct TrashDir {
+    root: PathBuf,
+    /// The top of the filesystem a Trash there records paths under, or
+    /// `None` for the home Trash, which records absolute paths.
+    top: Option<PathBuf>,
+}
+
+/// The home Trash, `$XDG_DATA_HOME/Trash`.
+fn home_trash_root() -> Option<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+    Some(data.join("Trash"))
+}
+
+/// Where Empty Trash erases from and the window lists the Trash: the home
+/// Trash's `files`.
+pub fn home_trash() -> Option<PathBuf> {
+    home_trash_root().map(|root| root.join("files"))
+}
+
+/// The `.trashinfo` the specification keeps beside an item in a Trash's
+/// `files`, for an item at `landed`.
+fn trash_info(landed: &Path) -> Option<PathBuf> {
+    let files = landed.parent()?;
+    let mut name = landed.file_name()?.to_os_string();
+    name.push(".trashinfo");
+    (files.file_name()? == "files")
+        .then(|| files.parent().map(|root| root.join("info").join(name)))?
+}
+
+/// Removes the `.trashinfo` of an item Empty Trash erased from `landed`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the record of an item Empty Trash already erased"
+)]
+pub(crate) fn forget_trashed(landed: &Path) {
+    if let Some(info) = trash_info(landed) {
+        let _ = std::fs::remove_file(info);
+    }
+}
+
+/// The Trash for an item on the filesystem `dev`: the home Trash when it's
+/// on the same one, else one at the top of the item's filesystem.
+fn trash_for(path: &Path, dev: u64) -> Option<TrashDir> {
+    let home = home_trash_root()?;
+    let home_dev = home
+        .ancestors()
+        .find_map(|dir| std::fs::metadata(dir).ok())
+        .map(|meta| meta.dev());
+    if home_dev == Some(dev) {
+        return Some(TrashDir {
+            root: home,
+            top: None,
+        });
+    }
+    let top = mount_top(path, dev)?;
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let shared = top.join(".Trash");
+    let usable = std::fs::symlink_metadata(&shared)
+        .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & libc::S_ISVTX != 0);
+    let root = if usable {
+        shared.join(uid.to_string())
+    } else {
+        top.join(format!(".Trash-{uid}"))
+    };
+    Some(TrashDir {
+        root,
+        top: Some(top),
+    })
+}
+
+/// The highest folder above `path` still on the filesystem `dev`.
+fn mount_top(path: &Path, dev: u64) -> Option<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.dev() == dev))
+        .last()
+        .map(Path::to_path_buf)
+}
+
+/// Percent-encodes a path as the Trash specification's `Path` key and
+/// `file:` URIs ask, keeping the slashes.
+pub(crate) fn percent_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Now in local time, as the specification's `DeletionDate` asks.
+fn deletion_date() -> String {
+    // SAFETY: time and localtime_r write only into what they're given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        libc::localtime_r(&now, &mut tm);
+    }
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
+pub(super) fn find_in_trash(
+    id: super::FileId,
+    original: &Path,
+    taken: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let files = trash_for(original, id.dev)?.root.join("files");
+    std::fs::read_dir(files)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|item| item.path())
+        .find(|path| super::id(path) == Some(id) && !taken(path))
+}
+
+pub(super) fn rename_excl(from: &CString, to: &CString) -> io::Result<()> {
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    let renamed = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if renamed == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // Some filesystems (FAT, many network ones) don't take the flag. Checking
+    // first leaves a moment for another process to make `to`.
+    if error.raw_os_error() == Some(libc::EINVAL) {
+        let to = Path::new(OsStr::from_bytes(to.as_bytes()));
+        if id(to).is_some() {
+            return Err(io::Error::from_raw_os_error(libc::EEXIST));
+        }
+        return std::fs::rename(OsStr::from_bytes(from.as_bytes()), to);
+    }
+    Err(error)
+}
+
+/// Copies `from` to the new path `to`, folders whole, keeping permissions
+/// and times, and copying links rather than what they point to. Each file
+/// clones where the filesystem can (Btrfs, XFS, bcachefs) and otherwise
+/// goes through `copy_file_range`, which shares blocks or copies in the
+/// kernel where it can. It never replaces `to`. A `meter` can stop it
+/// partway, leaving what's at `to` incomplete, and sees the bytes copied
+/// so far. A pipe, socket or device inside fails it, as on macOS.
+pub fn copy(from: &Path, to: &Path, meter: Option<&Meter>) -> io::Result<()> {
+    let mut copied = 0;
+    copy_item(from, to, meter, &mut copied)
+}
+
+fn copy_item(from: &Path, to: &Path, meter: Option<&Meter>, copied: &mut u64) -> io::Result<()> {
+    if meter.is_some_and(|meter| meter.cancel.load(Ordering::Relaxed)) {
+        return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+    }
+    let meta = std::fs::symlink_metadata(from)?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+    } else if kind.is_dir() {
+        std::fs::DirBuilder::new().mode(0o700).create(to)?;
+        for item in std::fs::read_dir(from)? {
+            let name = item?.file_name();
+            copy_item(&from.join(&name), &to.join(&name), meter, copied)?;
+        }
+    } else if kind.is_file() {
+        copy_file(from, to, meter, copied)?;
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{}: can't copy a pipe, socket or device", from.display()),
+        ));
+    }
+    keep_metadata(to, &meta)
+}
+
+fn copy_file(from: &Path, to: &Path, meter: Option<&Meter>, copied: &mut u64) -> io::Result<()> {
+    let source = File::open(from)?;
+    let target = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    // SAFETY: two open descriptors.
+    if unsafe { libc::ioctl(target.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } == 0 {
+        *copied += source.metadata()?.len();
+        report(meter, *copied);
+        return Ok(());
+    }
+    const CHUNK: usize = 8 << 20;
+    loop {
+        if meter.is_some_and(|meter| meter.cancel.load(Ordering::Relaxed)) {
+            return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+        }
+        // SAFETY: two open descriptors; null offsets use and move theirs.
+        let n = unsafe {
+            libc::copy_file_range(
+                source.as_raw_fd(),
+                std::ptr::null_mut(),
+                target.as_raw_fd(),
+                std::ptr::null_mut(),
+                CHUNK,
+                0,
+            )
+        };
+        match n {
+            0 => return Ok(()),
+            n if n > 0 => {
+                *copied += n as u64;
+                report(meter, *copied);
+            }
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                // Filesystems that can't, such as some FUSE ones, take a
+                // plain copy instead, from where the kernel stopped.
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EXDEV | libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)
+                ) {
+                    return copy_rest(&source, &target, meter, copied);
+                }
+                return Err(error);
+            }
+        }
+    }
+}
+
+fn copy_rest(
+    mut source: &File,
+    mut target: &File,
+    meter: Option<&Meter>,
+    copied: &mut u64,
+) -> io::Result<()> {
+    use std::io::Read as _;
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        if meter.is_some_and(|meter| meter.cancel.load(Ordering::Relaxed)) {
+            return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+        }
+        let n = match source.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        target.write_all(&buf[..n])?;
+        *copied += n as u64;
+        report(meter, *copied);
+    }
+}
+
+fn report(meter: Option<&Meter>, copied: u64) {
+    if let Some(meter) = meter {
+        meter.copied.store(copied, Ordering::Relaxed);
+    }
+}
+
+/// Gives the copy at `to` the permissions and times `meta` has. A link
+/// keeps its own permissions, which Linux ignores.
+fn keep_metadata(to: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    if !meta.file_type().is_symlink() {
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(meta.mode() & 0o7777))?;
+    }
+    let times = [
+        libc::timespec {
+            tv_sec: meta.atime(),
+            tv_nsec: meta.atime_nsec(),
+        },
+        libc::timespec {
+            tv_sec: meta.mtime(),
+            tv_nsec: meta.mtime_nsec(),
+        },
+    ];
+    let path = c_path(to)?;
+    // SAFETY: a NUL-terminated path and two timespecs.
+    let set = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The bytes this user may still write on the filesystem `path` is on.
+pub fn free(path: &Path) -> io::Result<u64> {
+    let path = c_path(path)?;
+    // SAFETY: an all-zero statvfs is valid, and the call writes only into it.
+    let mut fs: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut fs) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fs.f_bavail.saturating_mul(fs.f_frsize))
+}
+
+/// Whether names in `folder` match whatever their case: on FAT and exFAT,
+/// which removable drives use. Linux's own filesystems tell case apart.
+pub fn ignores_case(folder: &Path) -> bool {
+    const EXFAT_SUPER_MAGIC: i64 = 0x2011_BAB0;
+    let Ok(folder) = c_path(folder) else {
+        return false;
+    };
+    // SAFETY: an all-zero statfs is valid, and the call writes only into it.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(folder.as_ptr(), &mut fs) } != 0 {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let kind = fs.f_type as i64;
+    kind == libc::MSDOS_SUPER_MAGIC as i64 || kind == EXFAT_SUPER_MAGIC
+}
+
+/// Opens `path` and flocks it as `operation` says, until the `Lock` is
+/// dropped. Linux can't lock as it opens, so a file a sweep removed while
+/// this waited is opened again.
+pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<Lock> {
+    loop {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(libc::O_CLOEXEC)
+            .open(path)?;
+        // SAFETY: the file is open for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let held = file.metadata()?;
+        if std::fs::metadata(path)
+            .is_ok_and(|now| (now.dev(), now.ino()) == (held.dev(), held.ino()))
+        {
+            return Ok(Lock(file));
+        }
+    }
+}
+
+/// Calls `changed` on its own thread each time a file is written, made or
+/// replaced, or anything else changes in its folder. For the owner's journal
+/// that means someone asked for a change, maybe an agent for a new job: the
+/// window checks its jobs then, instead of asking the owner all the time. It
+/// reads nothing and holds no connection, so it never keeps an owner running.
+/// Dropping it stops the thread.
+pub struct Watch {
+    stop: OwnedFd,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Watches the file `name` in `folder`, which must exist. Watching the
+    /// folder hears the file written as well as made or replaced.
+    pub(crate) fn start(
+        folder: &Path,
+        _name: &OsStr,
+        changed: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        let owned = |fd: libc::c_int| match fd {
+            -1 => Err(io::Error::last_os_error()),
+            // SAFETY: a descriptor just made, owned from here.
+            fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        };
+        // SAFETY: plain system calls; the descriptors are owned below.
+        let inotify = owned(unsafe { libc::inotify_init1(libc::IN_CLOEXEC) })?;
+        let stop = owned(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) })?;
+        let folder = c_path(folder)?;
+        let mask = libc::IN_MODIFY
+            | libc::IN_CLOSE_WRITE
+            | libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_MOVED_TO
+            | libc::IN_MOVED_FROM
+            | libc::IN_ATTRIB;
+        // SAFETY: an open inotify descriptor and a NUL-terminated path.
+        if unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), folder.as_ptr(), mask) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stop_fd = stop.as_raw_fd();
+        let thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                let mut fds = [
+                    libc::pollfd {
+                        fd: inotify.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: stop_fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: two pollfds, both descriptors open while this runs.
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                if n < 0 {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return;
+                }
+                if fds[1].revents != 0 {
+                    return;
+                }
+                // SAFETY: reads at most `buf.len()` bytes into it.
+                let read =
+                    unsafe { libc::read(inotify.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                if read <= 0 {
+                    return;
+                }
+                changed();
+            }
+        });
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // SAFETY: the eventfd is open until this returns.
+        unsafe { libc::eventfd_write(self.stop.as_raw_fd(), 1) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Swaps two paths at once.
+pub(crate) fn swap(a: &CString, b: &CString) -> io::Result<()> {
+    // SAFETY: both are NUL-terminated strings that outlive the call.
+    let swapped = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if swapped == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Makes what was written to `file` reach the disk before anything written
+/// after this does. Linux has no barrier alone, so this waits for the data.
+pub(crate) fn barrier(file: &File) -> io::Result<()> {
+    file.sync_data()
+}
+
+/// The user on the other end of a Unix socket.
+pub(crate) fn peer_uid(socket: &std::os::unix::net::UnixStream) -> Option<libc::uid_t> {
+    // SAFETY: an all-zero ucred is valid.
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the socket is open, and the call writes at most `len` bytes.
+    let got = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    (got == 0).then_some(cred.uid)
+}
+
+/// The extended attribute `name` of the item at `path` itself, up to
+/// `max` bytes.
+pub(crate) fn xattr(path: &CString, name: &std::ffi::CStr, max: usize) -> Option<Vec<u8>> {
+    let mut value = vec![0u8; max];
+    // SAFETY: both strings end in NUL, and `value` holds the length given.
+    let read = unsafe {
+        libc::lgetxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+        )
+    };
+    let read = usize::try_from(read).ok()?;
+    value.truncate(read);
+    Some(value)
+}
+
+/// Sets the extended attribute `name` of the item at `path` itself.
+pub(crate) fn set_xattr(path: &CString, name: &std::ffi::CStr, value: &[u8]) -> io::Result<()> {
+    // SAFETY: both strings are NUL-terminated and outlive the call, and the
+    // value is `value.len()` bytes long.
+    let set = unsafe {
+        libc::lsetxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Whether the filesystem `path` is on clones files through `FICLONE`:
+/// Btrfs, XFS made with reflinks, and bcachefs. XFS without them fails the
+/// clone, and the copy writes the bytes instead.
+pub(crate) fn clones_on(path: &Path) -> bool {
+    const BTRFS: i64 = 0x9123_683E;
+    const XFS: i64 = 0x5846_5342;
+    const BCACHEFS: i64 = 0xCA45_1A4E;
+    let Ok(path) = c_path(path) else {
+        return false;
+    };
+    // SAFETY: an all-zero statfs is valid, and the call only fills it.
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stats) } != 0 {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let kind = stats.f_type as i64;
+    [BTRFS, XFS, BCACHEFS].contains(&kind)
+}
+
+/// What deleting the file at `path` would free, which Linux's filesystems
+/// don't say.
+pub(crate) fn unshared(_path: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_encoded_as_the_trash_spec_asks() {
+        assert_eq!(
+            percent_encode(b"/home/me/a b%c.txt"),
+            "/home/me/a%20b%25c.txt"
+        );
+        assert_eq!(percent_encode("ç".as_bytes()), "%C3%A7");
+    }
+
+    #[test]
+    fn a_trashed_item_lands_in_files_with_its_info_beside() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let item = dir.path().join("a b");
+        std::fs::write(&item, "x").unwrap();
+        let landed = with_data_home(&data, || trash(&item)).unwrap();
+        assert_eq!(landed, data.join("Trash/files/a b"));
+        assert!(!item.exists());
+        let info = std::fs::read_to_string(trash_info(&landed).unwrap()).unwrap();
+        assert!(info.starts_with(&format!(
+            "[Trash Info]\nPath={}\n",
+            percent_encode(item.as_os_str().as_bytes())
+        )));
+
+        std::fs::write(&item, "y").unwrap();
+        let again = with_data_home(&data, || trash(&item)).unwrap();
+        assert_eq!(again, data.join("Trash/files/a b 2"));
+        assert!(trash_info(&again).unwrap().is_file());
+    }
+
+    fn with_data_home<T>(data: &Path, f: impl FnOnce() -> T) -> T {
+        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = ENV
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was = std::env::var_os("XDG_DATA_HOME");
+        // SAFETY: tests that read this variable hold ENV.
+        unsafe { std::env::set_var("XDG_DATA_HOME", data) };
+        let result = f();
+        // SAFETY: as above.
+        unsafe {
+            match was {
+                Some(was) => std::env::set_var("XDG_DATA_HOME", was),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn a_copy_keeps_links_modes_and_times_and_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        std::fs::create_dir_all(from.join("inner")).unwrap();
+        std::fs::write(from.join("inner/file"), vec![1u8; 100_000]).unwrap();
+        std::fs::set_permissions(
+            from.join("inner/file"),
+            std::fs::Permissions::from_mode(0o751),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("inner/file", from.join("link")).unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        File::open(from.join("inner/file"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let to = dir.path().join("to");
+        let copied = std::sync::atomic::AtomicU64::new(0);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        copy(
+            &from,
+            &to,
+            Some(&Meter {
+                copied: &copied,
+                cancel: &cancel,
+            }),
+        )
+        .unwrap();
+        assert_eq!(copied.load(Ordering::Relaxed), 100_000);
+        let file = std::fs::metadata(to.join("inner/file")).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o751);
+        assert_eq!(file.modified().unwrap(), old);
+        assert_eq!(
+            std::fs::read_link(to.join("link")).unwrap(),
+            Path::new("inner/file")
+        );
+        assert_eq!(
+            copy(&from.join("inner/file"), &to.join("inner/file"), None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    }
+}

@@ -6,6 +6,7 @@ use super::contract::{self, Profile};
 use super::server::Server;
 use super::tools::TOOLS;
 use crate::Origin;
+use crate::disk;
 use crate::ops;
 use crate::places;
 use crate::places::Source;
@@ -175,7 +176,8 @@ fn the_core_profile_lists_file_tools_only_and_stays_cheap() {
         assert_eq!(rpc(&mut core, name, json!({}))["error"]["code"], -32602);
     }
     let all = &mut server().offering_localsend(true);
-    assert_eq!(listed(all).len(), TOOLS.len());
+    let here = TOOLS.iter().filter(|tool| tool.is_here()).count();
+    assert_eq!(listed(all).len(), here);
 }
 
 #[test]
@@ -384,15 +386,18 @@ fn stat_describes_each_path_and_fails_only_when_none_is_there() {
         contract::utc(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_793_314_588)),
         "2026-10-29T22:56:28Z"
     );
-    // Any date the attribute holds prints, however odd.
-    crate::info::tests::record_opened(&file, i64::MIN, 0);
-    let result = call(&mut server, "stat", json!({"paths": [file]}));
-    assert!(
-        text(&result)
-            .lines()
-            .any(|line| line == "opened: -9223372036854775808 seconds from 1970-01-01T00:00:00Z"),
-        "{result}"
-    );
+    #[cfg(target_os = "macos")]
+    {
+        // Any date the attribute holds prints, however odd.
+        crate::info::tests::record_opened(&file, i64::MIN, 0);
+        let result = call(&mut server, "stat", json!({"paths": [file]}));
+        assert!(
+            text(&result).lines().any(
+                |line| line == "opened: -9223372036854775808 seconds from 1970-01-01T00:00:00Z"
+            ),
+            "{result}"
+        );
+    }
     let result = call(&mut server, "stat", json!({"paths": [missing]}));
     assert_eq!(code(&result), "not_found");
 
@@ -470,13 +475,17 @@ fn thumbnail_replies_with_an_image_or_says_why_not() {
         .decode(content["data"].as_str().unwrap())
         .unwrap();
     assert!(jpeg.starts_with(&[0xff, 0xd8]));
-    let result = call(
-        &mut server,
-        "thumbnail",
-        json!({"path": fixtures.join("clip.mkv")}),
-    );
-    assert!(failed(&result));
-    assert_eq!(result["content"][0]["type"], "text");
+    // macOS's generator reads no Matroska; Linux's thumbnailers may.
+    #[cfg(target_os = "macos")]
+    {
+        let result = call(
+            &mut server,
+            "thumbnail",
+            json!({"path": fixtures.join("clip.mkv")}),
+        );
+        assert!(failed(&result));
+        assert_eq!(result["content"][0]["type"], "text");
+    }
 }
 
 #[test]
@@ -747,6 +756,7 @@ fn organize_dry_runs_then_runs_only_what_it_showed() {
     stop(serving, server);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn edit_image_writes_beside_the_original_and_a_bad_step_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -788,8 +798,13 @@ fn copy_replies_with_a_job_that_waits_continues_and_reports_how_it_copied() {
     assert_eq!(job["state"], "completed", "{result}");
     assert_eq!(job["kind"], "copy");
     assert_eq!(job["items"][0]["to"], shown(&into.join("a.txt")));
-    // A temp folder and its copy are on one APFS volume.
-    assert_eq!(job["items"][0]["method"], "clone");
+    // A temp folder and its copy are on one volume, which clones on APFS.
+    let method = if disk::clones_on(&into) {
+        "clone"
+    } else {
+        "copy"
+    };
+    assert_eq!(job["items"][0]["method"], method);
     let id = job["id"].as_str().unwrap().to_owned();
     let result = call(&mut server, "job_status", json!({"job": id}));
     assert!(
@@ -1770,7 +1785,7 @@ fn remove_worktree_trashes_a_clean_worktree_and_shows_work_at_risk_before_a_toke
     let result = call(&mut server, "remove_worktree", json!({"path": clean}));
     let trashed: Vec<&str> = text(&result).lines().collect();
     assert!(
-        trashed.len() == 2 && trashed.iter().all(|path| path.contains("/.Trash/")),
+        trashed.len() == 2 && trashed.iter().all(|path| path.contains("/.Trash")),
         "{result}"
     );
     assert!(!clean.exists() && !main.join(".git/worktrees/clean").exists());

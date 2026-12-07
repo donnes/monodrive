@@ -1,4 +1,4 @@
-//! A disposable SFTP server for tests: `/usr/libexec/sftp-server` over pipes,
+//! A disposable SFTP server for tests: OpenSSH's `sftp-server` over pipes,
 //! with no ssh, network or keys, reaching only the paths a test names under its
 //! temp folder.
 
@@ -8,7 +8,12 @@ use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-const SERVER: &str = "/usr/libexec/sftp-server";
+/// Where macOS, Arch and Debian keep OpenSSH's server.
+const SERVERS: [&str; 3] = [
+    "/usr/libexec/sftp-server",
+    "/usr/lib/ssh/sftp-server",
+    "/usr/lib/openssh/sftp-server",
+];
 
 /// Calls `then` once, as soon as this many bytes have come from the server.
 pub(crate) struct Trip {
@@ -55,13 +60,17 @@ pub(crate) struct Server {
 }
 
 pub(crate) fn start(trip: Option<Trip>) -> Server {
-    let mut child = Command::new(SERVER)
+    let server = SERVERS
+        .into_iter()
+        .find(|server| std::path::Path::new(server).exists())
+        .expect("OpenSSH's sftp-server");
+    let mut child = Command::new(server)
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .expect("sftp-server is part of macOS");
+        .expect("sftp-server runs");
     let (stdin, out) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let child = Arc::new(Mutex::new(child));
     let stream = Stream {
