@@ -1,0 +1,33 @@
+# Maintainer: Donald Silveira
+
+pkgname=monodrive-bin
+_version=0.1.0-nightly.20261208.207
+# pacman orders 0.1.0nightly… before 0.1.0, so a stable release replaces nightlies.
+pkgver=${_version//-nightly./nightly}
+pkgrel=1
+pkgdesc='A fast file manager that finds any file in about a millisecond, with an MCP server for coding agents'
+arch=('x86_64')
+url='https://monodrive.app'
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'vulkan-driver' 'vulkan-icd-loader' 'wayland')
+optdepends=('ffmpegthumbnailer: previews of videos'
+            'papers: previews of PDFs'
+            'git: the Worktrees page'
+            'openssh: SFTP servers')
+provides=('monodrive')
+conflicts=('monodrive')
+options=('!strip' '!debug')
+_dist="Monodrive-${_version}-x86_64-linux"
+source=("https://github.com/donnes/monodrive/releases/download/v${_version}/${_dist}.tar.gz"
+        "LICENSE-${_version}::https://raw.githubusercontent.com/donnes/monodrive/v${_version}/LICENSE")
+sha256sums=('952521e0500555ba33e99e77c6769d23e52ed09393beeeb94a945a630ec70944'
+            '89e86cfa19864c69dc530c04dd64cb5d91035b109041fad40c43202ec1b43167')
+
+package() {
+  cd "$_dist"
+  install -Dm755 monodrive "$pkgdir/usr/bin/monodrive"
+  install -Dm644 monodrive.desktop "$pkgdir/usr/share/applications/monodrive.desktop"
+  install -Dm644 monodrive.png "$pkgdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
+  install -Dm644 "$srcdir/LICENSE-${_version}" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
