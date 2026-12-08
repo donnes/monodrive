@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq, Eq)]
 struct Mount {
     path: PathBuf,
+    /// The kernel's `major:minor` for it.
+    number: String,
     kind: String,
     source: String,
     read_only: bool,
@@ -105,13 +107,15 @@ fn parse(table: &[u8]) -> Vec<Mount> {
         .filter_map(|line| {
             let (before, after) = line.split_once(" - ")?;
             let mut fields = before.split(' ');
-            let path = fields.nth(4)?;
+            let number = fields.nth(2)?.to_owned();
+            let path = fields.nth(1)?;
             let options = fields.next()?;
             let mut rest = after.split(' ');
             let kind = rest.next()?.to_owned();
             let source = unescape(rest.next()?);
             Some(Mount {
                 path: PathBuf::from(OsStr::from_bytes(&unescape_bytes(path))),
+                number,
                 kind,
                 source,
                 read_only: options.split(',').any(|option| option == "ro"),
@@ -184,9 +188,7 @@ fn shown(mount: &Mount, home: Option<&Path>) -> bool {
 }
 
 fn volume(mount: Mount) -> Volume {
-    let device = is_block(&mount)
-        .then(|| std::fs::canonicalize(&mount.source).ok())
-        .flatten();
+    let device = is_block(&mount).then(|| block_device(&mount)).flatten();
     let block = device
         .as_deref()
         .and_then(Path::file_name)
@@ -225,6 +227,16 @@ fn volume(mount: Mount) -> Volume {
         system: None,
         mount: mount.path,
     }
+}
+
+/// The block device a mount is on. A root mounted as `/dev/root` names no
+/// file, so the kernel's number for it finds the device, except on Btrfs,
+/// whose number is the filesystem's own.
+fn block_device(mount: &Mount) -> Option<PathBuf> {
+    std::fs::canonicalize(&mount.source).ok().or_else(|| {
+        let sys = std::fs::canonicalize(Path::new("/sys/dev/block").join(&mount.number)).ok()?;
+        Some(Path::new("/dev").join(sys.file_name()?))
+    })
 }
 
 /// The disk under the block device `name`: a partition's disk, and for a
@@ -466,6 +478,7 @@ mod tests {
         assert_eq!(mounts[3].path, Path::new("/run/media/me/My Drive"));
         assert!(mounts[3].read_only && !mounts[0].read_only);
         assert_eq!(mounts[1].source, "/dev/mapper/root");
+        assert_eq!(mounts[3].number, "8:17");
         let shown: Vec<&Mount> = mounts
             .iter()
             .filter(|mount| real(mount) && shown(mount, Some(Path::new("/home/me"))))
