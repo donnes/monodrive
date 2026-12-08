@@ -144,7 +144,11 @@ mod tests {
         assert!(startup.startup, "{volumes:?}");
         assert_eq!(startup.mount, Path::new("/"));
         assert!(startup.total > 0 && startup.free <= startup.total);
+        // Linux reads it from udev's links, which a container or a CI VM
+        // may lack.
+        #[cfg(target_os = "macos")]
         assert!(matches!(startup.id, Some(VolumeId::Uuid(_))));
+        assert!(!matches!(startup.id, Some(VolumeId::Url(_))));
         assert!(!startup.network);
         assert!(startup.disk.is_some());
         #[cfg(target_os = "macos")]
