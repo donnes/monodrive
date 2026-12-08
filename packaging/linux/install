@@ -50,11 +50,21 @@ case "${1:-}" in
   *) echo "usage: install [--uninstall]" >&2; exit 2 ;;
 esac
 
+# A desktop entry's Exec quotes the path, and these would need escaping
+# inside the quotes.
+case "$bin" in
+  *[\"\`\$\\%]*) echo "install: $bin has a \", \`, \$, \\ or % in it; set PREFIX to a plainer path." >&2; exit 1 ;;
+esac
 install -Dm755 "$here/monodrive" "$bin.new"
 # A rename, so a running copy keeps the binary it started from.
 mv -f "$bin.new" "$bin"
 mkdir -p "$(dirname "$entry")"
-sed "s|^Exec=monodrive|Exec=$bin|" "$here/monodrive.desktop" > "$entry"
+while IFS= read -r line; do
+  if [[ "$line" == Exec=monodrive* ]]; then
+    line="Exec=\"$bin\"${line#Exec=monodrive}"
+  fi
+  printf '%s\n' "$line"
+done < "$here/monodrive.desktop" > "$entry"
 install -Dm644 "$here/monodrive.png" "$icon"
 refresh
 echo "Installed $("$bin" --version) at $bin."
