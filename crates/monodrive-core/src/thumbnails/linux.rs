@@ -50,9 +50,12 @@ fn bgra(image: &image::DynamicImage, side: u32) -> Bitmap {
     }
 }
 
+/// How big a thumbnailer draws: past this a PDF page takes seconds.
+const THUMBNAILER_SIDE: u32 = 2048;
+
 /// A picture of `path`, `side` pixels on its longer edge at most: decoded
 /// directly when it's a picture, and otherwise from the thumbnailer that
-/// says it handles the file's type. Blocks until it's ready, `cancelled`
+/// says it handles the file's type, up to `THUMBNAILER_SIDE`. Blocks until it's ready, `cancelled`
 /// returns true, or `PATIENCE` runs out, so call it off the UI thread.
 pub fn generate(
     path: &Path,
@@ -62,6 +65,7 @@ pub fn generate(
     if let Ok(bitmap) = picture(path, side) {
         return Ok(bitmap);
     }
+    let side = side.min(THUMBNAILER_SIDE);
     let mime = crate::apps::mime_by_name(path)
         .ok_or_else(|| format!("no thumbnail of {}: its type isn't known", path.display()))?;
     let exec = thumbnailer(&mime)
