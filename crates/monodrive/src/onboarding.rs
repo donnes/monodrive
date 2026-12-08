@@ -13,7 +13,7 @@ use crate::commands::{NewTab, QuickLook};
 use crate::finder::{self, Viewer};
 use crate::preferences::{self, Preferences};
 use crate::theme::{self, ButtonLook, content, icon, text_button};
-use crate::traffic_lights;
+use crate::traffic_lights::{self, Side};
 use async_channel::{Receiver, Sender};
 use gpui::{
     Action as _, AnyElement, App, ClickEvent, Context, Div, ExternalDragPayload, FileDragPaths,
@@ -1134,16 +1134,17 @@ impl Render for Onboarding {
             window.appearance(),
             WindowAppearance::Light | WindowAppearance::VibrantLight
         );
-        let glass = theme::configure(prefs, system_light);
+        let glass = theme::configure(prefs, system_light, traffic_lights::blurs(window));
         if self.glass != Some(glass) {
             self.glass = Some(glass);
             window.set_background_appearance(theme::backdrop(glass));
         }
+        let corners = traffic_lights::corners(window);
         let body = match self.step {
             Step::Welcome => self.welcome(cx),
             Step::Checklist => self.checklist(cx),
         };
-        div()
+        let root = div()
             .key_context("Onboarding")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Continue, window, cx| {
@@ -1175,7 +1176,21 @@ impl Render for Onboarding {
                     .flex()
                     .flex_col()
                     .bg(theme::pane_fill())
-                    .child(theme::drag_area().h(px(theme::TITLE_BAR_HEIGHT)).w_full())
+                    .rounded_tl(corners.top_left)
+                    .rounded_tr(corners.top_right)
+                    .rounded_bl(corners.bottom_left)
+                    .rounded_br(corners.bottom_right)
+                    .child(
+                        div()
+                            .h(px(theme::TITLE_BAR_HEIGHT))
+                            .w_full()
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .children(traffic_lights::buttons(Side::Left, window, cx))
+                            .child(theme::drag_area().flex_1().h_full())
+                            .children(traffic_lights::buttons(Side::Right, window, cx)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1187,7 +1202,8 @@ impl Render for Onboarding {
                             .child(body)
                             .child(self.footer(cx)),
                     ),
-            )
+            );
+        traffic_lights::frame(root, window)
     }
 }
 

@@ -528,7 +528,11 @@ fn show_window(
         .collect();
     let others = cx.windows().len();
     // The part clear of the menu bar and the Dock, as `frame::apply` uses.
-    let screen = cx.primary_display().map(|display| display.visible_bounds());
+    // Wayland names no primary display, so there the first one sizes it.
+    let screen = cx
+        .primary_display()
+        .or_else(|| cx.displays().into_iter().next())
+        .map(|display| display.visible_bounds());
     let bounds = screen.map(|screen| {
         let prefs = cx.global::<Preferences>();
         let size = if saved_frame.is_some() {

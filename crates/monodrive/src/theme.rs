@@ -71,18 +71,19 @@ thread_local! {
 fn tokens() -> Tokens {
     TOKENS
         .get()
-        .unwrap_or_else(|| derive(&Preferences::default(), false))
+        .unwrap_or_else(|| derive(&Preferences::default(), false, true))
 }
 
-fn derive(p: &Preferences, system_light: bool) -> Tokens {
+fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
     let light = match p.theme {
         Theme::Light => true,
         Theme::Dark => false,
         Theme::System => system_light,
     };
     let palette = palettes::palette(&p.palette, light);
-    // Light themes paint opaque, as Monocode's do.
-    let glass = !light;
+    // Light themes paint opaque, as Monocode's do, and so does a window no
+    // one blurs the background of.
+    let glass = !light && blurs;
     let shell = gpui::hsla(
         p.hue.min(360) as f32 / 360.,
         p.saturation.min(100) as f32 / 100.,
@@ -114,8 +115,8 @@ fn derive(p: &Preferences, system_light: bool) -> Tokens {
 
 /// Sets the tokens views paint with. Returns whether the window shows the
 /// blurred desktop behind it.
-pub fn configure(p: &Preferences, system_light: bool) -> bool {
-    let tokens = derive(p, system_light);
+pub fn configure(p: &Preferences, system_light: bool, blurs: bool) -> bool {
+    let tokens = derive(p, system_light, blurs);
     TOKENS.set(Some(tokens));
     !tokens.light
 }
@@ -852,10 +853,22 @@ pub(crate) fn drag_area() -> Div {
         .on_mouse_down(MouseButton::Left, |event, window, cx| {
             cx.stop_propagation();
             if event.click_count == 2 {
-                window.titlebar_double_click();
+                if cfg!(target_os = "macos") {
+                    window.titlebar_double_click();
+                } else {
+                    window.zoom_window();
+                }
             } else {
                 window.start_window_move();
             }
+        })
+        .when(!cfg!(target_os = "macos"), |d| {
+            d.on_mouse_down(MouseButton::Right, |event, window, cx| {
+                if window.window_controls().window_menu {
+                    cx.stop_propagation();
+                    window.show_window_menu(event.position);
+                }
+            })
         })
 }
 
@@ -893,7 +906,7 @@ mod tests {
                 theme,
                 ..Preferences::default()
             };
-            configure(&p, false);
+            configure(&p, false, true);
             let highlighted = contrast(destructive_ink(true), danger_fill());
             assert!(highlighted >= 4.5, "highlighted: {highlighted}");
             let at_rest = contrast(
@@ -916,7 +929,7 @@ mod tests {
                     theme,
                     ..Preferences::default()
                 };
-                configure(&p, false);
+                configure(&p, false, true);
                 let ratio = contrast(row_muted(true), accent());
                 assert!(ratio >= 4.5, "{}: {ratio}", row.0);
             }

@@ -1400,7 +1400,7 @@ impl Render for Browser {
             window.appearance(),
             WindowAppearance::Light | WindowAppearance::VibrantLight
         );
-        let glass = theme::configure(&prefs, system_light);
+        let glass = theme::configure(&prefs, system_light, traffic_lights::blurs(window));
         if self.glass != Some(glass) {
             self.glass = Some(glass);
             window.set_background_appearance(theme::backdrop(glass));
@@ -1497,7 +1497,7 @@ impl Render for Browser {
             .pane()
             .update(cx, |pane, cx| pane.commands(root, sheet, &cloud, cx));
         let root = self.inspector_commands(root, sheet, selected, &prefs, cx);
-        root
+        let root = root
             // While a sheet is open, its commands (from the menu bar too) wait.
             .when(!sheet, |d| {
                 Browser::favorite_commands(d, cx)
@@ -1698,7 +1698,15 @@ impl Render for Browser {
                     .flex_col()
                     // Boxy runs the pane the window's full height.
                     .when(boxy, |d| {
+                        let corners = traffic_lights::corners(window);
+                        let open = self.sidebar_fraction > 0.;
                         d.bg(theme::pane_fill())
+                            .rounded_tr(corners.top_right)
+                            .rounded_br(corners.bottom_right)
+                            .when(!open, |d| {
+                                d.rounded_tl(corners.top_left)
+                                    .rounded_bl(corners.bottom_left)
+                            })
                             .when(self.sidebar_fraction > 0., |d| d.border_l_1())
                             .border_color(content(0.06))
                     })
@@ -1763,7 +1771,8 @@ impl Render for Browser {
             .children(
                 self.split_drag
                     .map(|drag| self.split_drag_listener(drag, cx)),
-            )
+            );
+        traffic_lights::frame(root, window)
     }
 }
 

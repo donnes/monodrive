@@ -6,6 +6,7 @@ use super::pane::drag::{Spot, Target, offers};
 use crate::feedback::{self, Haptic};
 use crate::preferences::Preferences;
 use crate::theme::{self, content, drag_area, icon_button, row_icon_button};
+use crate::traffic_lights::{self, Side};
 use gpui::prelude::*;
 use gpui::{
     ClickEvent, Context, FontWeight, MouseButton, Render, Role, Stateful, Window, div, point, px,
@@ -79,6 +80,7 @@ impl Browser {
             .gap_1()
             .pl(px(lead))
             .pr_3()
+            .children(traffic_lights::buttons(Side::Left, window, cx).map(|b| b.mr_2()))
             .when(leads, |d| d.child(self.toggle_button(cx)))
             .child(
                 theme::tip_below(icon_button("back", "Back", "chevron-left", back), "Back")
@@ -139,6 +141,7 @@ impl Browser {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_jobs(window, cx)))
             }))
+            .children(traffic_lights::buttons(Side::Right, window, cx).map(|b| b.ml_2()))
     }
 
     /// A tab in the strip. Alone it's the bare folder name, in the same place.

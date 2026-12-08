@@ -80,3 +80,28 @@ pub fn ns_view(window: &Window) -> Option<objc2::rc::Retained<NSView>> {
     let view = unsafe { &*appkit.ns_view.as_ptr().cast::<NSView>() };
     Some(view.retain())
 }
+
+/// Where the title bar puts the window's buttons. AppKit draws them on macOS.
+#[derive(Clone, Copy)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// AppKit draws the buttons, so the title bar adds none.
+pub fn buttons(_side: Side, _window: &Window, _cx: &gpui::App) -> Option<gpui::Div> {
+    None
+}
+
+/// AppKit draws the window's frame, rounds it and blurs what's behind it.
+pub fn frame(root: gpui::Div, _window: &mut Window) -> gpui::AnyElement {
+    gpui::IntoElement::into_any_element(root)
+}
+
+pub fn corners(_window: &Window) -> gpui::Corners<gpui::Pixels> {
+    gpui::Corners::default()
+}
+
+pub fn blurs(_window: &Window) -> bool {
+    true
+}
