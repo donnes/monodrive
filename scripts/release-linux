@@ -48,7 +48,7 @@ root=$dist/deb
 rm -rf "$root"
 install -Dm755 "$binary" "$root/usr/bin/monodrive"
 install -Dm644 packaging/linux/monodrive.desktop "$root/usr/share/applications/monodrive.desktop"
-install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
+install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
 install -Dm644 LICENSE "$root/usr/share/doc/monodrive/copyright"
 mkdir -p "$root/DEBIAN"
 arch=$(dpkg --print-architecture)
