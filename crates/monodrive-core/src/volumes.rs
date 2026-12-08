@@ -150,8 +150,31 @@ mod tests {
         assert!(matches!(startup.id, Some(VolumeId::Uuid(_))));
         assert!(!matches!(startup.id, Some(VolumeId::Url(_))));
         assert!(!startup.network);
-        assert!(startup.disk.is_some());
+        assert!(startup.disk.is_some(), "{startup:?}\n{}", root_mount());
         #[cfg(target_os = "macos")]
         assert!(startup.system.is_some_and(|system| system > 0));
+    }
+
+    /// The system's own account of the root's mount, for a failure to show.
+    fn root_mount() -> String {
+        let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        table
+            .lines()
+            .filter(|line| line.split(' ').nth(4) == Some("/"))
+            .map(|line| {
+                let number = line.split(' ').nth(2).unwrap_or_default();
+                let sys = std::fs::canonicalize(format!("/sys/dev/block/{number}"));
+                let source = line
+                    .split(" - ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(' ').nth(1))
+                    .unwrap_or_default();
+                format!(
+                    "{line}\n  /sys/dev/block/{number} -> {sys:?}\n  {source} -> {:?}",
+                    std::fs::canonicalize(source)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
