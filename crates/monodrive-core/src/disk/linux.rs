@@ -673,11 +673,27 @@ pub(crate) fn set_xattr(path: &CString, name: &std::ffi::CStr, value: &[u8]) -> 
     }
 }
 
-/// Whether a copy of `from` into the folder `into` clones through `FICLONE`.
-/// Btrfs refuses to clone between a no-copy-on-write file and one that
-/// isn't, and a new file takes its folder's flag.
+/// Whether a copy of `from` into the folder `into` clones through `FICLONE`,
+/// every file of it when it's a folder. Btrfs refuses to clone between a
+/// no-copy-on-write file and one that isn't, and a new file takes its
+/// folder's flag.
 pub(crate) fn clones(from: &Path, into: &Path) -> bool {
-    clones_on(from) && no_cow(from) == no_cow(into)
+    clones_on(from) && files_flagged(from, no_cow(into))
+}
+
+/// Whether every file at or under `path` has the no-copy-on-write flag
+/// `flag`. Links copy as links, so they hold no data to clone.
+fn files_flagged(path: &Path, flag: Option<bool>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.is_dir() {
+        std::fs::read_dir(path).is_ok_and(|mut items| {
+            items.all(|item| item.is_ok_and(|item| files_flagged(&item.path(), flag)))
+        })
+    } else {
+        !meta.is_file() || no_cow(path) == flag
+    }
 }
 
 /// Whether `path` has the no-copy-on-write flag, `chattr +C`.
@@ -740,6 +756,28 @@ mod tests {
         assert_eq!(clones(&file, &plain), clones_on(&file));
         if set {
             assert!(!clones(&file, &no_cow));
+        }
+    }
+
+    /// A plain folder holding one `chattr +C` file, such as a VM's disk,
+    /// copies that file in full into a plain folder.
+    #[test]
+    fn a_folder_with_a_no_copy_on_write_file_takes_a_copy() {
+        const FS_NOCOW_FL: libc::c_int = 0x0080_0000;
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let dir = tempfile::tempdir_in(target).unwrap();
+        let folder = dir.path().join("folder");
+        let into = dir.path().join("into");
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::create_dir(&into).unwrap();
+        std::fs::write(folder.join("plain"), "x").unwrap();
+        let disk = File::create(folder.join("inner/disk.img")).unwrap();
+        let flags = FS_NOCOW_FL;
+        // SAFETY: FS_IOC_SETFLAGS reads one int through the pointer.
+        let set = unsafe { libc::ioctl(disk.as_raw_fd(), libc::FS_IOC_SETFLAGS, &flags) } == 0;
+        if clones_on(&folder) && set {
+            assert!(!clones(&folder, &into));
+            assert!(clones(&folder.join("plain"), &into));
         }
     }
 

@@ -304,7 +304,7 @@ fn require_clone<'a>(
             return Err(ToolError::new(
                 Code::CloneUnavailable,
                 format!(
-                    "{} can't be cloned into {}: they aren't on one APFS volume.",
+                    "{} can't be cloned into {}: its data would be written again there.",
                     path.display(),
                     into.display()
                 ),
