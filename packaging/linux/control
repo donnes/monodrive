@@ -1,0 +1,14 @@
+Package: monodrive
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Donald Silveira <donnes@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libvulkan1, mesa-vulkan-drivers | vulkan-icd
+Recommends: ffmpegthumbnailer
+Suggests: git, openssh-client
+Section: utils
+Priority: optional
+Homepage: https://monodrive.app
+Description: Fast file manager with whole-disk search
+ Monodrive finds any file on your disk by name in about a millisecond, and
+ runs an MCP server so coding agents search the same index.

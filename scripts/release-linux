@@ -4,9 +4,12 @@
 #
 #   scripts/release-linux <version>
 #     target/release/dist/Monodrive-<version>-x86_64-linux.tar.gz and its .sha256
+#     target/release/dist/Monodrive-<version>-amd64.deb and its .sha256, where
+#     dpkg-deb is installed to build it
 #
 # The tarball holds one folder with the binary, its desktop entry, its icon
-# and packaging/linux/install, which puts them in ~/.local.
+# and packaging/linux/install, which puts them in ~/.local. The .deb puts the
+# same files in /usr for Debian and Ubuntu.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,3 +39,24 @@ tar -C "$dist" -czf "$dist/$name.tar.gz" "$name"
 rm -rf "${dist:?}/$name"
 (cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "$dist/$name.tar.gz"
+
+if ! command -v dpkg-deb >/dev/null; then
+  echo "no dpkg-deb here, so no .deb" >&2
+  exit 0
+fi
+root=$dist/deb
+rm -rf "$root"
+install -Dm755 "$binary" "$root/usr/bin/monodrive"
+install -Dm644 packaging/linux/monodrive.desktop "$root/usr/share/applications/monodrive.desktop"
+install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
+install -Dm644 LICENSE "$root/usr/share/doc/monodrive/copyright"
+mkdir -p "$root/DEBIAN"
+arch=$(dpkg --print-architecture)
+# A tilde sorts first, so 0.1.0~nightly.1 comes before 0.1.0.
+sed -e "s/@VERSION@/${version/-/\~}/" -e "s/@ARCH@/$arch/" \
+  -e "s/@SIZE@/$(du -sk "$root/usr" | cut -f1)/" packaging/linux/control > "$root/DEBIAN/control"
+deb=Monodrive-$version-$arch.deb
+dpkg-deb --root-owner-group --build "$root" "$dist/$deb" >/dev/null
+rm -rf "${root:?}"
+(cd "$dist" && sha256sum "$deb" > "$deb.sha256")
+echo "$dist/$deb"
