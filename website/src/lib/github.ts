@@ -34,8 +34,6 @@ export type Platform = "macos" | "linux" | "deb";
 export interface Download {
   name: string;
   url: string;
-  size: number;
-  checksum?: string;
 }
 
 export interface Release {
@@ -49,7 +47,7 @@ interface ApiRelease {
   html_url: string;
   draft: boolean;
   prerelease: boolean;
-  assets: { name: string; browser_download_url: string; size: number }[];
+  assets: { name: string; browser_download_url: string }[];
 }
 
 // The names scripts/release and scripts/release-linux give their files.
@@ -71,16 +69,7 @@ export const latestRelease = () =>
     for (const platform of Object.keys(FILES) as Platform[]) {
       const file = pick.assets.find((a) => FILES[platform].test(a.name));
       if (!file) continue;
-      const sum = pick.assets.find((a) => a.name === `${file.name}.sha256`);
-      downloads[platform] = {
-        name: file.name,
-        url: file.browser_download_url,
-        size: file.size,
-        checksum: sum?.browser_download_url,
-      };
+      downloads[platform] = { name: file.name, url: file.browser_download_url };
     }
     return { version: pick.tag_name.replace(/^v/, ""), url: pick.html_url, downloads };
   }));
-
-/** 21 MB. */
-export const formatSize = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;

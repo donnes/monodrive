@@ -1,192 +1,179 @@
 ---
 import Base from "../layouts/Base.astro";
-import { RELEASES_URL, formatSize, latestRelease } from "../lib/github";
+import AppIcon from "../components/AppIcon.astro";
+import { RELEASES_URL, latestRelease, type Platform } from "../lib/github";
+import { markSvg } from "../lib/icons";
+import { APPLE, LINUX } from "../lib/logos";
 
 const release = await latestRelease();
-const mac = release?.downloads.macos;
-const linux = release?.downloads.linux;
-const deb = release?.downloads.deb;
-const folder = linux?.name.replace(/\.tar\.gz$/, "");
+const url = (platform: Platform) => release?.downloads[platform]?.url ?? RELEASES_URL;
+
+const platforms = [
+  {
+    id: "macos",
+    name: "macOS",
+    logo: APPLE,
+    files: [{ name: "Apple silicon", kind: ".dmg", url: url("macos") }],
+    note: "macOS 14 or later.",
+  },
+  {
+    id: "linux",
+    name: "Linux",
+    logo: LINUX,
+    files: [
+      { name: "Debian, Ubuntu", kind: ".deb", url: url("deb") },
+      { name: "x86_64", kind: ".tar.gz", url: url("linux") },
+    ],
+    note: "Ubuntu 24.04 or Debian 13 and later. Elsewhere, extract the .tar.gz and run its install script.",
+  },
+];
 ---
 
-<Base title="Download Monodrive for macOS and Linux">
+<Base title="Download Monodrive">
   <main class="wrap download">
     <header class="head">
-      <h1 class="h2">Download Monodrive</h1>
-      {
-        release ? (
-          <p class="lede">
-            Version {release.version} · <a href={release.url}>Release notes</a>
-          </p>
-        ) : (
-          <p class="lede">
-            Every build is on <a href={RELEASES_URL}>GitHub Releases</a>.
-          </p>
-        )
-      }
-      <p class="lede" data-for="other">Monodrive runs on macOS and Linux. Windows is planned.</p>
+      <div class="title">
+        <AppIcon size={56} />
+        <h1>Download Monodrive</h1>
+      </div>
+      <a class="version" href={release?.url ?? RELEASES_URL}>
+        {release ? `v${release.version}` : "All releases"} ↗
+      </a>
     </header>
 
     <div class="platforms">
-      <section class="platform" data-platform="macos" aria-labelledby="macos">
-        <h2 id="macos">macOS</h2>
-        <p class="needs">Apple silicon · macOS 14 or later</p>
-        <a class="btn btn-primary" href={mac?.url ?? RELEASES_URL}>
-          Download .dmg{mac && <span class="size">{formatSize(mac.size)}</span>}
-        </a>
-        <p class="how">Open it and drag Monodrive to Applications.</p>
-      </section>
-
-      <section class="platform" data-platform="linux" aria-labelledby="linux">
-        <h2 id="linux">Linux</h2>
-        <p class="needs">x86_64 · Wayland or X11</p>
-        <div class="choice">
-          <h3>Ubuntu and Debian</h3>
-          <a class="btn btn-primary" href={deb?.url ?? RELEASES_URL}>
-            Download .deb{deb && <span class="size">{formatSize(deb.size)}</span>}
-          </a>
-          {
-            deb && (
-              <>
-                <pre class="mono"><code>{`sudo apt install ./${deb.name}`}</code></pre>
-                <p class="how">Ubuntu 24.04 or later, Debian 13 or later.</p>
-              </>
-            )
-          }
-        </div>
-        <div class="choice">
-          <h3>Other distributions</h3>
-          <a class="btn btn-ghost" href={linux?.url ?? RELEASES_URL}>
-            Download .tar.gz{linux && <span class="size">{formatSize(linux.size)}</span>}
-          </a>
-          {
-            linux && (
-              <>
-                <pre class="mono"><code>{`tar -xzf ${linux.name}\n./${folder}/install`}</code></pre>
-                <p class="how">
-                  It installs Monodrive in ~/.local for you, with its app launcher entry. <code>install --uninstall</code>{" "}
-                  removes it.
-                  {linux.checksum && (
-                    <>
-                      {" "}
-                      <a href={linux.checksum}>SHA-256</a>
-                    </>
-                  )}
-                </p>
-              </>
-            )
-          }
-        </div>
-      </section>
+      {
+        platforms.map((p) => (
+          <section class="platform" data-platform={p.id} aria-labelledby={p.id}>
+            <h2 id={p.id}>
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path d={p.logo} fill="currentColor" />
+              </svg>
+              {p.name}
+            </h2>
+            <div class="files">
+              {p.files.map((f) => (
+                <a class="file" href={f.url}>
+                  <span class="mark" set:html={markSvg(14)} />
+                  <span>
+                    <span class="name">{f.name}</span>
+                    <span class="kind">{f.kind}</span>
+                  </span>
+                </a>
+              ))}
+            </div>
+            <p class="note">{p.note}</p>
+          </section>
+        ))
+      }
     </div>
   </main>
 </Base>
 
 <style>
   .download {
+    width: min(800px, 100% - 32px);
     padding-block: 140px 96px;
   }
   .head {
     display: grid;
-    gap: 12px;
-    margin-bottom: 40px;
+    justify-items: center;
+    gap: 20px;
+    margin-bottom: 72px;
   }
-  .head a,
-  .how a {
-    color: var(--ink-1);
-    text-decoration: underline;
-    text-decoration-color: var(--ink-30);
-    text-underline-offset: 3px;
-  }
-  .platforms {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
-    gap: 16px;
-  }
-  .platform {
+  .title {
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 14px;
-    padding: 28px;
-    border-radius: var(--radius-card);
-    background: var(--bg-raised);
-    box-shadow: inset 0 0 0 1px var(--ink-06);
+    align-items: center;
+    gap: 20px;
   }
-  /* The visitor's platform comes first and stands out. */
-  :root[data-os="macos"] .platform[data-platform="macos"],
-  :root[data-os="linux"] .platform[data-platform="linux"] {
-    order: -1;
-    box-shadow:
-      inset 0 0 0 1px var(--ink-20),
-      0 20px 60px rgb(0 0 0 / 0.35);
-  }
-  :root[data-os="macos"] .platform:not([data-platform="macos"]) .btn-primary,
-  :root[data-os="linux"] .platform:not([data-platform="linux"]) .btn-primary {
-    background: var(--ink-08);
-    color: var(--ink-1);
-    box-shadow: inset 0 0 0 1px var(--ink-06);
-  }
-  .choice {
-    align-self: stretch;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-  }
-  .choice + .choice {
-    margin-top: 8px;
-    padding-top: 22px;
-    border-top: 1px solid var(--ink-06);
-  }
-  h3 {
+  h1 {
     margin: 0;
-    font-size: 15px;
-    font-weight: 600;
-  }
-  h2 {
-    margin: 0;
-    font-size: 22px;
+    font-size: clamp(1.75rem, 5vw, 3rem);
     font-weight: 620;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
   }
-  .needs {
-    margin: -8px 0 4px;
+  .version {
     font-size: 14px;
     color: var(--ink-55);
+    transition: color 160ms ease;
   }
-  .size {
-    font-weight: 450;
-    opacity: 0.6;
+  .platforms {
+    display: flex;
+    flex-direction: column;
+    gap: 56px;
   }
-  pre {
-    align-self: stretch;
-    margin: 0;
-    padding: 14px 16px;
-    overflow-x: auto;
+  /* The visitor's platform comes first. */
+  :root[data-os="macos"] [data-platform="macos"],
+  :root[data-os="linux"] [data-platform="linux"] {
+    order: -1;
+  }
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--ink-08);
+    font-size: 19px;
+    font-weight: 560;
+    letter-spacing: -0.015em;
+  }
+  .files {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+    gap: 10px;
+  }
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 18px;
     border-radius: var(--radius-row);
-    background: var(--bg-sunk);
-    box-shadow: inset 0 0 0 1px var(--ink-06);
+    box-shadow: inset 0 0 0 1px var(--ink-08);
+    transition:
+      background-color 160ms ease,
+      transform 160ms var(--ease-out);
+  }
+  .file:active {
+    transform: scale(0.98);
+    transition-duration: 80ms;
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: 7px;
+    background: #000;
+    box-shadow: inset 0 0 0 1px var(--ink-12);
+  }
+  .name,
+  .kind {
+    display: block;
+  }
+  .name {
+    font-size: 15px;
+    font-weight: 560;
+    letter-spacing: -0.01em;
+  }
+  .kind {
     font-size: 13px;
-    line-height: 1.7;
-    color: var(--ink-65);
+    color: var(--ink-55);
   }
-  pre code {
-    padding: 0;
-    background: none;
-    box-shadow: none;
-  }
-  .how {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.55;
+  .note {
+    margin: 12px 0 0;
+    font-size: 13px;
     color: var(--ink-55);
     text-wrap: pretty;
   }
-  .how code {
-    white-space: nowrap;
-    font-family: var(--mono);
-    font-size: 13px;
-    color: var(--ink-65);
+  @media (hover: hover) and (pointer: fine) {
+    .file:hover {
+      background: var(--ink-03);
+    }
+    .version:hover {
+      color: var(--ink-1);
+    }
   }
 </style>
