@@ -35,7 +35,7 @@ claude mcp add monodrive -- "$PWD/target/debug/monodrive" mcp
 
 On a Mac without an fsearch index, opening the window or running the first MCP search crawls the whole disk in the background, which takes a few minutes. The index lives in `~/Library/Application Support/FSearch` and is shared with the fsearch CLI. Grant Full Disk Access to the binary to index protected folders.
 
-On Linux, under Wayland or X11, `scripts/install-linux` builds a release and installs it in `~/.local` with its desktop entry and icon; `scripts/install-linux --uninstall` removes it. Each release also carries a tarball whose `install` does the same, and the app updates itself from there. Settings › General › Make default file browser has it open folders and answer other apps' Show in Folder. The index lives in `~/.local/share/fsearch`.
+On Linux, under Wayland or X11, `scripts/install-linux` builds a release and installs it in `~/.local` with its desktop entry and icon; `scripts/install-linux --uninstall` removes it. Each release also carries a tarball whose `install` does the same, and the app updates itself from there, and a `.deb` for Ubuntu 24.04 and Debian 13 or later. `packaging/aur` is the `monodrive-bin` package for Arch. On GNOME, which leaves window buttons to apps, Monodrive draws its own. Settings › General › Make default file browser has it open folders and answer other apps' Show in Folder. The index lives in `~/.local/share/fsearch`.
 
 ## Develop
 
