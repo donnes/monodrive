@@ -1139,7 +1139,7 @@ impl Render for Onboarding {
             self.glass = Some(glass);
             window.set_background_appearance(theme::backdrop(glass));
         }
-        let corners = traffic_lights::corners(window);
+        let round = traffic_lights::rounds(window);
         let body = match self.step {
             Step::Welcome => self.welcome(cx),
             Step::Checklist => self.checklist(cx),
@@ -1176,10 +1176,7 @@ impl Render for Onboarding {
                     .flex()
                     .flex_col()
                     .bg(theme::pane_fill())
-                    .rounded_tl(corners.top_left)
-                    .rounded_tr(corners.top_right)
-                    .rounded_bl(corners.bottom_left)
-                    .rounded_br(corners.bottom_right)
+                    .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
                     .child(
                         div()
                             .h(px(theme::TITLE_BAR_HEIGHT))

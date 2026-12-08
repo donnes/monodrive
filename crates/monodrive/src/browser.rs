@@ -1698,14 +1698,9 @@ impl Render for Browser {
                     .flex_col()
                     // Boxy runs the pane the window's full height.
                     .when(boxy, |d| {
-                        let corners = traffic_lights::corners(window);
-                        let open = self.sidebar_fraction > 0.;
                         d.bg(theme::pane_fill())
-                            .rounded_tr(corners.top_right)
-                            .rounded_br(corners.bottom_right)
-                            .when(!open, |d| {
-                                d.rounded_tl(corners.top_left)
-                                    .rounded_bl(corners.bottom_left)
+                            .when(traffic_lights::rounds(window), |d| {
+                                d.rounded(px(theme::RADIUS_CARD))
                             })
                             .when(self.sidebar_fraction > 0., |d| d.border_l_1())
                             .border_color(content(0.06))

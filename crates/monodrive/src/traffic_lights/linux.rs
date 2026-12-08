@@ -7,8 +7,8 @@
 use crate::theme::{self, content};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BoxShadow, Corners, CursorStyle, Decorations, Div, MouseButton, Pixels,
-    ResizeEdge, Tiling, Window, WindowButton, WindowButtonLayout, div, hsla, point, px,
+    AnyElement, App, Corners, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Tiling,
+    Window, WindowButton, WindowButtonLayout, div, px,
 };
 
 /// Nothing sits at the title bar's left on its own: buttons GNOME puts there
@@ -36,20 +36,12 @@ pub fn blurs(window: &Window) -> bool {
     drawn_here(window).is_none()
 }
 
-/// The radii of the window's corners where the app draws its frame and the
-/// window isn't tiled against an edge. A fill that reaches a corner rounds to
-/// match, since GPUI clips children to rectangles.
-pub fn corners(window: &Window) -> Corners<Pixels> {
-    let Some(tiling) = drawn_here(window) else {
-        return Corners::default();
-    };
-    let round = |a: bool, b: bool| px(if a || b { 0. } else { theme::RADIUS_CARD });
-    Corners {
-        top_left: round(tiling.top, tiling.left),
-        top_right: round(tiling.top, tiling.right),
-        bottom_left: round(tiling.bottom, tiling.left),
-        bottom_right: round(tiling.bottom, tiling.right),
-    }
+/// Whether the window's corners are round: where the app draws its frame and
+/// the window isn't tiled against any edge, as GNOME's own windows are. A
+/// fill that reaches a corner rounds to match, since GPUI clips children to
+/// rectangles.
+pub fn rounds(window: &Window) -> bool {
+    drawn_here(window).is_some_and(|tiling| tiling == Tiling::default())
 }
 
 /// The window's root, given the frame when the app draws it: rounded, with a
@@ -59,8 +51,12 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
         return root.into_any_element();
     };
     window.set_client_inset(px(SHADOW));
-    let radii = corners(window);
-    window.set_client_corner_radii(radii);
+    let round = rounds(window);
+    window.set_client_corner_radii(if round {
+        Corners::all(px(theme::RADIUS_CARD))
+    } else {
+        Corners::default()
+    });
     let reach = px(SHADOW);
     let edge = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
         div().id(id).absolute().cursor(cursor).on_mouse_down(
@@ -170,19 +166,10 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
         .when(!tiling.right, |d| d.pr(reach))
         .child(
             root.size_full()
-                .rounded_tl(radii.top_left)
-                .rounded_tr(radii.top_right)
-                .rounded_bl(radii.bottom_left)
-                .rounded_br(radii.bottom_right)
+                .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
                 .border_1()
                 .border_color(content(0.12))
-                .shadow(vec![BoxShadow {
-                    color: hsla(0., 0., 0., 0.35),
-                    offset: point(px(0.), px(2.)),
-                    blur_radius: px(SHADOW - 2.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }]),
+                .shadow(theme::window_shadow()),
         )
         .children(
             sides
@@ -238,7 +225,7 @@ fn window_button(button: WindowButton, maximized: bool) -> impl IntoElement {
         WindowButton::Maximize => "Maximize",
         WindowButton::Close => "Close",
     };
-    let ink = content(0.8);
+    let ink = content(0.65);
     let glyph = match button {
         WindowButton::Minimize => div()
             .mt(px(GLYPH - 2.))
@@ -256,8 +243,7 @@ fn window_button(button: WindowButton, maximized: bool) -> impl IntoElement {
                     .right_0()
                     .size(px(GLYPH - 3.))
                     .border(px(1.5))
-                    .border_color(ink)
-                    .rounded(px(1.5)),
+                    .border_color(ink),
             )
             .child(
                 div()
@@ -267,7 +253,6 @@ fn window_button(button: WindowButton, maximized: bool) -> impl IntoElement {
                     .size(px(GLYPH - 3.))
                     .border(px(1.5))
                     .border_color(ink)
-                    .rounded(px(1.5))
                     .bg(theme::shell_fill()),
             )
             .into_any_element(),
@@ -275,13 +260,12 @@ fn window_button(button: WindowButton, maximized: bool) -> impl IntoElement {
             .size(px(GLYPH))
             .border(px(1.5))
             .border_color(ink)
-            .rounded(px(1.5))
             .into_any_element(),
         WindowButton::Close => theme::icon("cancel-01", 12.)
             .text_color(ink)
             .into_any_element(),
     };
-    theme::circle_button(button.id(), label, BUTTON)
+    theme::tip_below(theme::circle_button(button.id(), label, BUTTON), label)
         .debug_selector(move || format!("window-{}", button.id()))
         .cursor_pointer()
         .bg(content(0.08))

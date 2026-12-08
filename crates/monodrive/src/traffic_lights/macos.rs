@@ -98,8 +98,9 @@ pub fn frame(root: gpui::Div, _window: &mut Window) -> gpui::AnyElement {
     gpui::IntoElement::into_any_element(root)
 }
 
-pub fn corners(_window: &Window) -> gpui::Corners<gpui::Pixels> {
-    gpui::Corners::default()
+/// AppKit rounds the window itself.
+pub fn rounds(_window: &Window) -> bool {
+    false
 }
 
 pub fn blurs(_window: &Window) -> bool {

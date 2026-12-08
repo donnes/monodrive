@@ -345,6 +345,11 @@ pub fn knob_shadow() -> Vec<BoxShadow> {
     ]
 }
 
+/// Around a window whose frame the app draws, as on GNOME.
+pub fn window_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(2.), black(0.35)).blur_radius(px(10.))]
+}
+
 pub fn raised_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(1.), black(0.15)).blur_radius(px(2.))]
 }
