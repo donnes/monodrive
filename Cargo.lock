@@ -2036,7 +2036,7 @@ dependencies = [
 [[package]]
 name = "fsearch"
 version = "0.2.2"
-source = "git+https://github.com/donnes/fsearch?rev=263b1bf90b9f359ab5b0eaf2ca23ea829f431509#263b1bf90b9f359ab5b0eaf2ca23ea829f431509"
+source = "git+https://github.com/donnes/fsearch?rev=8ef5c00323f6b55c14d27edaba4b175247088c6c#8ef5c00323f6b55c14d27edaba4b175247088c6c"
 dependencies = [
  "libc",
  "memchr",
