@@ -32,7 +32,6 @@ export const formatStars = (n: number) =>
 export type Platform = "macos" | "linux" | "deb";
 
 export interface Download {
-  name: string;
   url: string;
 }
 
@@ -69,7 +68,7 @@ export const latestRelease = () =>
     for (const platform of Object.keys(FILES) as Platform[]) {
       const file = pick.assets.find((a) => FILES[platform].test(a.name));
       if (!file) continue;
-      downloads[platform] = { name: file.name, url: file.browser_download_url };
+      downloads[platform] = { url: file.browser_download_url };
     }
     return { version: pick.tag_name.replace(/^v/, ""), url: pick.html_url, downloads };
   }));

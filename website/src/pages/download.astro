@@ -24,7 +24,7 @@ const platforms = [
       { name: "Debian, Ubuntu", kind: ".deb", url: url("deb") },
       { name: "x86_64", kind: ".tar.gz", url: url("linux") },
     ],
-    note: "Ubuntu 24.04 or Debian 13 and later. Elsewhere, extract the .tar.gz and run its install script.",
+    note: "x86_64. The .deb needs Ubuntu 24.04 or Debian 13 or later; elsewhere, run the install script inside the .tar.gz.",
   },
 ];
 ---
@@ -44,7 +44,7 @@ const platforms = [
     <div class="platforms">
       {
         platforms.map((p) => (
-          <section class="platform" data-platform={p.id} aria-labelledby={p.id}>
+          <section class="platform" aria-labelledby={p.id}>
             <h2 id={p.id}>
               <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
                 <path d={p.logo} fill="currentColor" />
@@ -102,11 +102,6 @@ const platforms = [
     display: flex;
     flex-direction: column;
     gap: 56px;
-  }
-  /* The visitor's platform comes first. */
-  :root[data-os="macos"] [data-platform="macos"],
-  :root[data-os="linux"] [data-platform="linux"] {
-    order: -1;
   }
   h2 {
     display: flex;
