@@ -576,6 +576,8 @@ fn show_window(
             traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT * window.content_zoom());
             // AppKit rebuilds the buttons on some titlebar changes.
             view.update(cx, |_, cx| {
+                cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+                    .detach();
                 cx.observe_window_activation(window, |browser, window, cx| {
                     traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT * window.content_zoom());
                     if window.is_window_active() {

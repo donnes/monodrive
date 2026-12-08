@@ -400,6 +400,8 @@ fn open(step: Step, then: Option<Then>, cx: &mut App) {
             window.focus(&view.focus_handle(cx), cx);
             traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT);
             view.update(cx, |_, cx| {
+                cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+                    .detach();
                 // Back from System Settings, the grant may be there.
                 cx.observe_window_activation(window, |this, window, cx| {
                     traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT);

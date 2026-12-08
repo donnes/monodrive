@@ -118,7 +118,7 @@ fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
 pub fn configure(p: &Preferences, system_light: bool, blurs: bool) -> bool {
     let tokens = derive(p, system_light, blurs);
     TOKENS.set(Some(tokens));
-    !tokens.light
+    !tokens.light && blurs
 }
 
 pub fn backdrop(glass: bool) -> WindowBackgroundAppearance {
@@ -343,12 +343,6 @@ pub fn knob_shadow() -> Vec<BoxShadow> {
         BoxShadow::new(px(0.), px(1.), black(0.3)).blur_radius(px(3.)),
         BoxShadow::new(px(0.), px(0.), black(0.1)).spread_radius(px(0.5)),
     ]
-}
-
-/// Around a window whose frame the app draws, as on GNOME.
-#[cfg(target_os = "linux")]
-pub fn window_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(2.), black(0.35)).blur_radius(px(10.))]
 }
 
 pub fn raised_shadow() -> Vec<BoxShadow> {
@@ -861,7 +855,7 @@ pub(crate) fn drag_area() -> Div {
             if event.click_count == 2 {
                 if cfg!(target_os = "macos") {
                     window.titlebar_double_click();
-                } else {
+                } else if window.is_resizable() {
                     window.zoom_window();
                 }
             } else {

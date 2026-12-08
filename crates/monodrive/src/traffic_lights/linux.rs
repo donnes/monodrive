@@ -1,15 +1,15 @@
 //! Linux's window frame. Compositors that draw it, such as KDE's and
-//! Hyprland, also draw the buttons and blur what's behind the window. GNOME
-//! leaves the frame to the app and blurs nothing, so there Monodrive draws
-//! the buttons GNOME's button layout names, a shadow, rounded corners and
-//! edges that resize the window, and paints itself opaque.
+//! Hyprland, also draw the buttons. GNOME leaves the frame to the app, so
+//! there Monodrive draws the buttons GNOME's button layout names, rounded
+//! corners and edges that resize the window.
 
 use crate::theme::{self, content};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Corners, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Tiling,
-    Window, WindowButton, WindowButtonLayout, div, px,
+    AnyElement, App, Corners, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Stateful,
+    Tiling, Window, WindowButton, WindowButtonLayout, div, px,
 };
+use std::sync::OnceLock;
 
 /// Nothing sits at the title bar's left on its own: buttons GNOME puts there
 /// are part of the title bar's row.
@@ -17,9 +17,8 @@ pub const REACH: f32 = 0.;
 
 pub fn pin(_window: &Window, _title_bar_height: f32) {}
 
-/// How far the shadow reaches past the window's edge, which is also where a
-/// press resizes it.
-const SHADOW: f32 = 12.;
+/// How far in from the window's edge a press resizes it.
+const GRIP: f32 = 4.;
 const BUTTON: f32 = 24.;
 const GLYPH: f32 = 10.;
 
@@ -31,9 +30,20 @@ fn drawn_here(window: &Window) -> Option<Tiling> {
     }
 }
 
-/// Whether the compositor blurs what shows through the window.
+/// Whether the compositor blurs what shows through the window. Hyprland
+/// does, and KDE's KWin when the app asks, as GPUI does on Wayland. X11 and
+/// compositors that leave the frame to the app, such as GNOME's, blur nothing.
 pub fn blurs(window: &Window) -> bool {
-    drawn_here(window).is_none()
+    static DESKTOP_BLURS: OnceLock<bool> = OnceLock::new();
+    let desktop_blurs = *DESKTOP_BLURS.get_or_init(|| {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {
+                desktops
+                    .split(':')
+                    .any(|desktop| matches!(desktop, "Hyprland" | "KDE"))
+            })
+    });
+    drawn_here(window).is_none() && desktop_blurs
 }
 
 /// Whether the window's corners are round: where the app draws its frame and
@@ -45,19 +55,41 @@ pub fn rounds(window: &Window) -> bool {
 }
 
 /// The window's root, given the frame when the app draws it: rounded, with a
-/// hairline and a shadow, and edges outside it that resize the window.
+/// hairline, and edges just inside it that resize the window. The root keeps
+/// the whole window, so positions in it stay the window's.
 pub fn frame(root: Div, window: &mut Window) -> AnyElement {
     let Some(tiling) = drawn_here(window) else {
         return root.into_any_element();
     };
-    window.set_client_inset(px(SHADOW));
     let round = rounds(window);
     window.set_client_corner_radii(if round {
-        Corners::all(px(theme::RADIUS_CARD))
+        Corners::all(px(theme::RADIUS_CARD * window.content_zoom()))
     } else {
         Corners::default()
     });
-    let reach = px(SHADOW);
+    let grips = window
+        .is_resizable()
+        .then(|| grips(tiling))
+        .into_iter()
+        .flatten();
+    root.relative()
+        .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
+        .children(grips)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
+                .border_1()
+                .border_color(content(0.12)),
+        )
+        .into_any_element()
+}
+
+/// The strips along the window's untiled edges, and its corners, that resize it.
+fn grips(tiling: Tiling) -> Vec<Stateful<Div>> {
+    let grip = px(GRIP);
+    let corner = px(GRIP * 3.);
     let edge = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
         div().id(id).absolute().cursor(cursor).on_mouse_down(
             MouseButton::Left,
@@ -67,53 +99,54 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
             },
         )
     };
-    let sides = [
+    let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
+    [
         (
-            !tiling.top,
+            top,
             edge("resize-top", ResizeEdge::Top, CursorStyle::ResizeUpDown)
                 .top_0()
-                .left(reach)
-                .right(reach)
-                .h(reach),
+                .left_0()
+                .right_0()
+                .h(grip),
         ),
         (
-            !tiling.bottom,
+            bottom,
             edge(
                 "resize-bottom",
                 ResizeEdge::Bottom,
                 CursorStyle::ResizeUpDown,
             )
             .bottom_0()
-            .left(reach)
-            .right(reach)
-            .h(reach),
+            .left_0()
+            .right_0()
+            .h(grip),
         ),
         (
-            !tiling.left,
+            left,
             edge(
                 "resize-left",
                 ResizeEdge::Left,
                 CursorStyle::ResizeLeftRight,
             )
             .left_0()
-            .top(reach)
-            .bottom(reach)
-            .w(reach),
+            .top_0()
+            .bottom_0()
+            .w(grip),
         ),
         (
-            !tiling.right,
+            right,
             edge(
                 "resize-right",
                 ResizeEdge::Right,
                 CursorStyle::ResizeLeftRight,
             )
             .right_0()
-            .top(reach)
-            .bottom(reach)
-            .w(reach),
+            .top_0()
+            .bottom_0()
+            .w(grip),
         ),
         (
-            !tiling.top && !tiling.left,
+            top && left,
             edge(
                 "resize-top-left",
                 ResizeEdge::TopLeft,
@@ -121,10 +154,10 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
             )
             .top_0()
             .left_0()
-            .size(reach),
+            .size(corner),
         ),
         (
-            !tiling.top && !tiling.right,
+            top && right,
             edge(
                 "resize-top-right",
                 ResizeEdge::TopRight,
@@ -132,10 +165,10 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
             )
             .top_0()
             .right_0()
-            .size(reach),
+            .size(corner),
         ),
         (
-            !tiling.bottom && !tiling.left,
+            bottom && left,
             edge(
                 "resize-bottom-left",
                 ResizeEdge::BottomLeft,
@@ -143,10 +176,10 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
             )
             .bottom_0()
             .left_0()
-            .size(reach),
+            .size(corner),
         ),
         (
-            !tiling.bottom && !tiling.right,
+            bottom && right,
             edge(
                 "resize-bottom-right",
                 ResizeEdge::BottomRight,
@@ -154,29 +187,12 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
             )
             .bottom_0()
             .right_0()
-            .size(reach),
+            .size(corner),
         ),
-    ];
-    div()
-        .relative()
-        .size_full()
-        .when(!tiling.top, |d| d.pt(reach))
-        .when(!tiling.bottom, |d| d.pb(reach))
-        .when(!tiling.left, |d| d.pl(reach))
-        .when(!tiling.right, |d| d.pr(reach))
-        .child(
-            root.size_full()
-                .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
-                .border_1()
-                .border_color(content(0.12))
-                .shadow(theme::window_shadow()),
-        )
-        .children(
-            sides
-                .into_iter()
-                .filter_map(|(open, side)| open.then_some(side)),
-        )
-        .into_any_element()
+    ]
+    .into_iter()
+    .filter_map(|(open, grip)| open.then_some(grip))
+    .collect()
 }
 
 /// Where the title bar puts the window's buttons.
@@ -203,7 +219,7 @@ pub fn buttons(side: Side, window: &Window, cx: &App) -> Option<Div> {
         .flatten()
         .filter(|button| match button {
             WindowButton::Minimize => controls.minimize,
-            WindowButton::Maximize => controls.maximize,
+            WindowButton::Maximize => controls.maximize && window.is_resizable(),
             WindowButton::Close => true,
         })
         .map(|button| window_button(button, maximized))

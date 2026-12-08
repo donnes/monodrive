@@ -9,8 +9,8 @@ pkgdesc='A fast file manager that finds any file in about a millisecond, with an
 arch=('x86_64')
 url='https://monodrive.app'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
-         'vulkan-driver' 'vulkan-icd-loader' 'wayland')
+depends=('glibc' 'gcc-libs' 'glib2' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'vulkan-driver' 'vulkan-icd-loader' 'wayland' 'xdg-utils')
 optdepends=('ffmpegthumbnailer: previews of videos'
             'papers: previews of PDFs'
             'git: the Worktrees page'
