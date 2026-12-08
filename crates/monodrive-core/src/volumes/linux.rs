@@ -229,14 +229,15 @@ fn volume(mount: Mount) -> Volume {
     }
 }
 
-/// The block device a mount is on. A root mounted as `/dev/root` names no
-/// file, so the kernel's number for it finds the device, except on Btrfs,
-/// whose number is the filesystem's own.
+/// The block device a mount is on, by the kernel's number for it: a root
+/// mounted as `/dev/root` may name no file, or a node with no entry in
+/// `/sys/class/block`. Btrfs gives its mounts a number of its own, so those
+/// go by the device they name.
 fn block_device(mount: &Mount) -> Option<PathBuf> {
-    std::fs::canonicalize(&mount.source).ok().or_else(|| {
-        let sys = std::fs::canonicalize(Path::new("/sys/dev/block").join(&mount.number)).ok()?;
-        Some(Path::new("/dev").join(sys.file_name()?))
-    })
+    std::fs::canonicalize(Path::new("/sys/dev/block").join(&mount.number))
+        .ok()
+        .and_then(|sys| Some(Path::new("/dev").join(sys.file_name()?)))
+        .or_else(|| std::fs::canonicalize(&mount.source).ok())
 }
 
 /// The disk under the block device `name`: a partition's disk, and for a
@@ -489,6 +490,31 @@ mod tests {
                 .map(|mount| mount.path.as_path())
                 .collect::<Vec<_>>(),
             [Path::new("/"), Path::new("/run/media/me/My Drive")]
+        );
+    }
+
+    /// Azure's runners mount their root from a `/dev/root` node that
+    /// `/sys/class/block` doesn't list, so the name finds no disk.
+    #[test]
+    fn a_mount_finds_its_device_by_number_whatever_its_source_is_called() {
+        let Some(number) = std::fs::read_dir("/sys/dev/block")
+            .ok()
+            .and_then(|mut items| items.next()?.ok())
+            .map(|item| item.file_name().to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        let device = std::fs::canonicalize(format!("/sys/dev/block/{number}")).unwrap();
+        let mount = Mount {
+            path: PathBuf::from("/"),
+            number,
+            kind: "ext4".into(),
+            source: "/dev/null".into(),
+            read_only: false,
+        };
+        assert_eq!(
+            block_device(&mount),
+            Some(Path::new("/dev").join(device.file_name().unwrap()))
         );
     }
 
