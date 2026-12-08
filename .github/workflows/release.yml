@@ -241,6 +241,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -288,3 +289,8 @@ jobs:
             args+=(--latest)
           fi
           gh release create "${args[@]}"
+      # monodrive.app links straight to the newest release's files.
+      - name: Rebuild the website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run website.yml --repo "$GITHUB_REPOSITORY" --ref main

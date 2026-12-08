@@ -1,0 +1,152 @@
+---
+import Base from "../layouts/Base.astro";
+import { RELEASES_URL, formatSize, latestRelease } from "../lib/github";
+
+const release = await latestRelease();
+const mac = release?.downloads.macos;
+const linux = release?.downloads.linux;
+const folder = linux?.name.replace(/\.tar\.gz$/, "");
+---
+
+<Base title="Download Monodrive for macOS and Linux">
+  <main class="wrap download">
+    <header class="head">
+      <h1 class="h2">Download Monodrive</h1>
+      {
+        release ? (
+          <p class="lede">
+            Version {release.version} · <a href={release.url}>Release notes</a>
+          </p>
+        ) : (
+          <p class="lede">
+            Every build is on <a href={RELEASES_URL}>GitHub Releases</a>.
+          </p>
+        )
+      }
+      <p class="lede" data-for="other">Monodrive runs on macOS and Linux. Windows is planned.</p>
+    </header>
+
+    <div class="platforms">
+      <section class="platform" data-platform="macos" aria-labelledby="macos">
+        <h2 id="macos">macOS</h2>
+        <p class="needs">Apple silicon · macOS 14 or later</p>
+        <a class="btn btn-primary" href={mac?.url ?? RELEASES_URL}>
+          Download .dmg{mac && <span class="size">{formatSize(mac.size)}</span>}
+        </a>
+        <p class="how">Open it and drag Monodrive to Applications.</p>
+      </section>
+
+      <section class="platform" data-platform="linux" aria-labelledby="linux">
+        <h2 id="linux">Linux</h2>
+        <p class="needs">x86_64 · Wayland or X11</p>
+        <a class="btn btn-primary" href={linux?.url ?? RELEASES_URL}>
+          Download .tar.gz{linux && <span class="size">{formatSize(linux.size)}</span>}
+        </a>
+        {
+          linux && (
+            <>
+              <pre class="mono"><code>{`tar -xzf ${linux.name}\n./${folder}/install`}</code></pre>
+              <p class="how">
+                It installs Monodrive in ~/.local for you, with its app launcher entry. <code>install --uninstall</code>{" "}
+                removes it.
+                {linux.checksum && (
+                  <>
+                    {" "}
+                    <a href={linux.checksum}>SHA-256</a>
+                  </>
+                )}
+              </p>
+            </>
+          )
+        }
+      </section>
+    </div>
+  </main>
+</Base>
+
+<style>
+  .download {
+    padding-block: 140px 96px;
+  }
+  .head {
+    display: grid;
+    gap: 12px;
+    margin-bottom: 40px;
+  }
+  .head a,
+  .how a {
+    color: var(--ink-1);
+    text-decoration: underline;
+    text-decoration-color: var(--ink-30);
+    text-underline-offset: 3px;
+  }
+  .platforms {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+    gap: 16px;
+  }
+  .platform {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 28px;
+    border-radius: var(--radius-card);
+    background: var(--bg-raised);
+    box-shadow: inset 0 0 0 1px var(--ink-06);
+  }
+  /* The visitor's platform comes first and stands out. */
+  :root[data-os="macos"] .platform[data-platform="macos"],
+  :root[data-os="linux"] .platform[data-platform="linux"] {
+    order: -1;
+    box-shadow:
+      inset 0 0 0 1px var(--ink-20),
+      0 20px 60px rgb(0 0 0 / 0.35);
+  }
+  :root[data-os="macos"] .platform:not([data-platform="macos"]) .btn-primary,
+  :root[data-os="linux"] .platform:not([data-platform="linux"]) .btn-primary {
+    background: var(--ink-08);
+    color: var(--ink-1);
+    box-shadow: inset 0 0 0 1px var(--ink-06);
+  }
+  h2 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 620;
+    letter-spacing: -0.02em;
+  }
+  .needs {
+    margin: -8px 0 4px;
+    font-size: 14px;
+    color: var(--ink-55);
+  }
+  .size {
+    font-weight: 450;
+    opacity: 0.6;
+  }
+  pre {
+    align-self: stretch;
+    margin: 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    border-radius: var(--radius-row);
+    background: var(--bg-sunk);
+    box-shadow: inset 0 0 0 1px var(--ink-06);
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--ink-65);
+  }
+  .how {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--ink-55);
+    text-wrap: pretty;
+  }
+  .how code {
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--ink-65);
+  }
+</style>

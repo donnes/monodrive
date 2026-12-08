@@ -207,3 +207,12 @@ code {
   padding: 1px 6px;
   border-radius: 999px;
 }
+
+/* What only one platform's visitors see, picked by the script in Base's head.
+   Without it, everyone gets the general download. */
+:root:not([data-os="macos"]) [data-for="macos"],
+:root:not([data-os="linux"]) [data-for="linux"],
+:root[data-os="macos"] [data-for="other"],
+:root[data-os="linux"] [data-for="other"] {
+  display: none !important;
+}

@@ -1,15 +1,13 @@
 ---
 import "../styles/global.css";
 import { markSvg } from "../lib/icons";
-import { formatStars, githubStars } from "../lib/github";
+import { REPO_URL as REPO, formatStars, githubStars } from "../lib/github";
 
 interface Props {
   title: string;
 }
 
 const { title } = Astro.props;
-const RELEASES = "https://github.com/donnes/monodrive/releases";
-const REPO = "https://github.com/donnes/monodrive";
 const stars = await githubStars();
 ---
 
@@ -18,9 +16,20 @@ const stars = await githubStars();
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Monodrive is a fast, native file manager for macOS that your coding agents can use too." />
+    <meta name="description" content="Monodrive is a fast, native file manager for macOS and Linux that your coding agents can use too." />
     <link rel="icon" href="/logo.svg" type="image/svg+xml" />
     <title>{title}</title>
+    <script is:inline>
+      // Which download to offer, set before the first paint so the page never
+      // swaps buttons. Phones and tablets, iPads included, get the general one.
+      (() => {
+        const ua = navigator.userAgent;
+        const platform = (navigator.userAgentData?.platform || navigator.platform || "").toLowerCase();
+        const mobile = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+        const os = mobile ? "other" : /mac/.test(platform) ? "macos" : /linux/.test(platform) ? "linux" : "other";
+        document.documentElement.dataset.os = os;
+      })();
+    </script>
   </head>
   <body>
     <header class="nav">
@@ -46,7 +55,7 @@ const stars = await githubStars();
               </a>
             )
           }
-          <a href={RELEASES} class="nav-cta">Download</a>
+          <a href="/download" class="nav-cta">Download</a>
         </nav>
       </div>
     </header>
@@ -62,6 +71,8 @@ const stars = await githubStars();
         new IntersectionObserver(([entry]) => {
           header.toggleAttribute("data-show", !entry.isIntersecting && entry.boundingClientRect.top < 0);
         }).observe(cta);
+      } else {
+        header.setAttribute("data-show", "");
       }
       const edge = () => header.toggleAttribute("data-scrolled", scrollY > 4);
       addEventListener("scroll", edge, { passive: true });

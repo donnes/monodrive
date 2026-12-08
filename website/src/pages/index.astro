@@ -4,12 +4,14 @@ import AppIcon from "../components/AppIcon.astro";
 import WindowDemo from "../components/WindowDemo.astro";
 import WindowHints from "../components/WindowHints.astro";
 import AgentsSection from "../components/AgentsSection.astro";
+import { REPO_URL as REPO, latestRelease } from "../lib/github";
 
-const RELEASES = "https://github.com/donnes/monodrive/releases";
-const REPO = "https://github.com/donnes/monodrive";
+const release = await latestRelease();
+const mac = release?.downloads.macos?.url ?? "/download";
+const linux = release?.downloads.linux?.url ?? "/download";
 ---
 
-<Base title="Monodrive: a fast file manager for macOS">
+<Base title="Monodrive: a fast file manager for macOS and Linux">
   <main class="page-f">
     <section class="morph" data-morph>
       <div class="cta-sentinel" data-cta aria-hidden="true"></div>
@@ -25,14 +27,21 @@ const REPO = "https://github.com/donnes/monodrive";
         <div class="morph-copy" data-copy>
           <h1 class="display" data-rise style="--i:2">Finder, minus<br />the waiting.</h1>
           <p class="lede" data-rise style="--i:3">
-            A native file manager for macOS, written in Rust. It finds any file on your disk by name in about a
+            A native file manager for macOS and Linux, written in Rust. It finds any file on your disk by name in about a
             millisecond, and your coding agents search the same index.
           </p>
           <div class="cta" data-rise style="--i:4">
-            <a class="btn btn-primary" href={RELEASES}>Download for macOS</a>
+            <a class="btn btn-primary" href={mac} data-for="macos">Download for macOS</a>
+            <a class="btn btn-primary" href={linux} data-for="linux">Download for Linux</a>
+            <a class="btn btn-primary" href="/download" data-for="other">Download</a>
             <a class="btn btn-ghost" href={REPO}>View source</a>
           </div>
-          <p class="meta" data-rise style="--i:5">Apple silicon · macOS 14 or later · MIT licensed</p>
+          <p class="meta" data-rise style="--i:5">
+            <span data-for="macos">Apple silicon · macOS 14 or later · </span>
+            <span data-for="linux">x86_64 · Wayland or X11 · </span>
+            <span data-for="other">macOS and Linux · </span>
+            <a href="/download">All downloads</a>
+          </p>
         </div>
         <div class="morph-hints" data-mhints>
           <WindowHints />
@@ -208,6 +217,12 @@ const REPO = "https://github.com/donnes/monodrive";
     margin: 0;
     font-size: 13px;
     color: var(--ink-55);
+  }
+  .morph-copy .meta a {
+    color: var(--ink-1);
+    text-decoration: underline;
+    text-decoration-color: var(--ink-30);
+    text-underline-offset: 3px;
   }
   .morph-hints {
     position: absolute;
