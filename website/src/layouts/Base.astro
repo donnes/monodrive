@@ -28,6 +28,8 @@ const stars = await githubStars();
         const mobile = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
         const os = mobile ? "other" : /mac/.test(platform) ? "macos" : /linux/.test(platform) ? "linux" : "other";
         document.documentElement.dataset.os = os;
+        // Ubuntu's and Debian's own browsers say so; elsewhere the distro is unknown.
+        if (os === "linux" && /Ubuntu|Debian/.test(ua)) document.documentElement.dataset.deb = "";
       })();
     </script>
   </head>

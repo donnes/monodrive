@@ -213,6 +213,8 @@ code {
 :root:not([data-os="macos"]) [data-for="macos"],
 :root:not([data-os="linux"]) [data-for="linux"],
 :root[data-os="macos"] [data-for="other"],
-:root[data-os="linux"] [data-for="other"] {
+:root[data-os="linux"] [data-for="other"],
+:root:not([data-deb]) [data-deb-only],
+:root[data-deb] [data-deb-not] {
   display: none !important;
 }

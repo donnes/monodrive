@@ -8,7 +8,7 @@ import { REPO_URL as REPO, latestRelease } from "../lib/github";
 
 const release = await latestRelease();
 const mac = release?.downloads.macos?.url ?? "/download";
-const linux = release?.downloads.linux?.url ?? "/download";
+const deb = release?.downloads.deb?.url ?? "/download#linux";
 ---
 
 <Base title="Monodrive: a fast file manager for macOS and Linux">
@@ -32,7 +32,8 @@ const linux = release?.downloads.linux?.url ?? "/download";
           </p>
           <div class="cta" data-rise style="--i:4">
             <a class="btn btn-primary" href={mac} data-for="macos">Download for macOS</a>
-            <a class="btn btn-primary" href={linux} data-for="linux">Download for Linux</a>
+            <a class="btn btn-primary" href={deb} data-for="linux" data-deb-only>Download for Linux</a>
+            <a class="btn btn-primary" href="/download#linux" data-for="linux" data-deb-not>Download for Linux</a>
             <a class="btn btn-primary" href="/download" data-for="other">Download</a>
             <a class="btn btn-ghost" href={REPO}>View source</a>
           </div>

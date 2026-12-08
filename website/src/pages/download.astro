@@ -5,6 +5,7 @@ import { RELEASES_URL, formatSize, latestRelease } from "../lib/github";
 const release = await latestRelease();
 const mac = release?.downloads.macos;
 const linux = release?.downloads.linux;
+const deb = release?.downloads.deb;
 const folder = linux?.name.replace(/\.tar\.gz$/, "");
 ---
 
@@ -39,26 +40,43 @@ const folder = linux?.name.replace(/\.tar\.gz$/, "");
       <section class="platform" data-platform="linux" aria-labelledby="linux">
         <h2 id="linux">Linux</h2>
         <p class="needs">x86_64 · Wayland or X11</p>
-        <a class="btn btn-primary" href={linux?.url ?? RELEASES_URL}>
-          Download .tar.gz{linux && <span class="size">{formatSize(linux.size)}</span>}
-        </a>
-        {
-          linux && (
-            <>
-              <pre class="mono"><code>{`tar -xzf ${linux.name}\n./${folder}/install`}</code></pre>
-              <p class="how">
-                It installs Monodrive in ~/.local for you, with its app launcher entry. <code>install --uninstall</code>{" "}
-                removes it.
-                {linux.checksum && (
-                  <>
-                    {" "}
-                    <a href={linux.checksum}>SHA-256</a>
-                  </>
-                )}
-              </p>
-            </>
-          )
-        }
+        <div class="choice">
+          <h3>Ubuntu and Debian</h3>
+          <a class="btn btn-primary" href={deb?.url ?? RELEASES_URL}>
+            Download .deb{deb && <span class="size">{formatSize(deb.size)}</span>}
+          </a>
+          {
+            deb && (
+              <>
+                <pre class="mono"><code>{`sudo apt install ./${deb.name}`}</code></pre>
+                <p class="how">Ubuntu 24.04 or later, Debian 13 or later.</p>
+              </>
+            )
+          }
+        </div>
+        <div class="choice">
+          <h3>Other distributions</h3>
+          <a class="btn btn-ghost" href={linux?.url ?? RELEASES_URL}>
+            Download .tar.gz{linux && <span class="size">{formatSize(linux.size)}</span>}
+          </a>
+          {
+            linux && (
+              <>
+                <pre class="mono"><code>{`tar -xzf ${linux.name}\n./${folder}/install`}</code></pre>
+                <p class="how">
+                  It installs Monodrive in ~/.local for you, with its app launcher entry. <code>install --uninstall</code>{" "}
+                  removes it.
+                  {linux.checksum && (
+                    <>
+                      {" "}
+                      <a href={linux.checksum}>SHA-256</a>
+                    </>
+                  )}
+                </p>
+              </>
+            )
+          }
+        </div>
       </section>
     </div>
   </main>
@@ -109,6 +127,23 @@ const folder = linux?.name.replace(/\.tar\.gz$/, "");
     color: var(--ink-1);
     box-shadow: inset 0 0 0 1px var(--ink-06);
   }
+  .choice {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .choice + .choice {
+    margin-top: 8px;
+    padding-top: 22px;
+    border-top: 1px solid var(--ink-06);
+  }
+  h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
   h2 {
     margin: 0;
     font-size: 22px;
@@ -135,6 +170,11 @@ const folder = linux?.name.replace(/\.tar\.gz$/, "");
     font-size: 13px;
     line-height: 1.7;
     color: var(--ink-65);
+  }
+  pre code {
+    padding: 0;
+    background: none;
+    box-shadow: none;
   }
   .how {
     margin: 0;
