@@ -320,7 +320,7 @@ impl SettingsView {
                     )),
             )
             .into_any_element();
-        let effects: Vec<_> = Effect::ALL.iter().map(|&e| (e, e.label())).collect();
+        let effects: Vec<_> = Effect::OFFERED.iter().map(|&e| (e, e.label())).collect();
         group(
             TITLE,
             Some(DESCRIPTION),

@@ -2,11 +2,12 @@
 //! `project_appearance.rs` and `project_background.rs`. Choosing an image
 //! imports a validated copy; each effect is baked into a texture once, off
 //! the UI thread; the patched Metal renderer crops, fades and hazes it while
-//! painting, so resizing never redoes the work.
+//! painting, so resizing never redoes the work. Linux's stock renderer draws
+//! the fade as strips of the image at falling opacity, and has no haze.
 
 use gpui::{
     App, Asset, Context, Corners, ObjectFit, RenderImage, Role, Subscription, Window, canvas, div,
-    img, prelude::*, px,
+    img, prelude::*, px, relative,
 };
 use image::{ImageReader, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
@@ -28,14 +29,25 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [Effect; 6] = [
-        Effect::None,
-        Effect::Dither,
-        Effect::Ascii,
-        Effect::Halftone,
-        Effect::Scanlines,
-        Effect::Haze,
-    ];
+    /// The effects this platform draws: Haze's blur is the Metal renderer's.
+    pub const OFFERED: &[Effect] = if MASKED {
+        &[
+            Effect::None,
+            Effect::Dither,
+            Effect::Ascii,
+            Effect::Halftone,
+            Effect::Scanlines,
+            Effect::Haze,
+        ]
+    } else {
+        &[
+            Effect::None,
+            Effect::Dither,
+            Effect::Ascii,
+            Effect::Halftone,
+            Effect::Scanlines,
+        ]
+    };
 
     pub fn label(self) -> &'static str {
         match self {
@@ -58,6 +70,58 @@ impl Effect {
             Effect::Haze => "Blurs and fades the artwork into the background below.",
         }
     }
+}
+
+/// Whether the renderer composites the image between `Backdrop::mask`'s
+/// markers, as the patched Metal renderer does. Any other draws the markers
+/// as the opaque quads they are.
+const MASKED: bool = cfg!(target_os = "macos");
+
+/// How much of the artwork shows `y` of the way down the view: Monocode's
+/// gradient stops, which the Metal shader also draws.
+fn fade(y: f32, empty: bool) -> f32 {
+    let stops: &[(f32, f32)] = if empty {
+        &[
+            (0.19, 1.),
+            (0.30, 0.79),
+            (0.42, 0.50),
+            (0.54, 0.20),
+            (0.64, 0.05),
+            (0.72, 0.),
+        ]
+    } else {
+        &[
+            (0.18, 1.),
+            (0.32, 0.61),
+            (0.47, 0.32),
+            (0.62, 0.11),
+            (0.72, 0.),
+        ]
+    };
+    let mut above = (0., 1.);
+    for &(at, shown) in stops {
+        if y <= at {
+            let t = (y - above.0) / (at - above.0);
+            return above.1 + (shown - above.1) * t.clamp(0., 1.);
+        }
+        above = (at, shown);
+    }
+    0.
+}
+
+/// The strips the fade is drawn in, as the share of the view each starts at,
+/// its height and how much of the artwork it shows: one for the part that
+/// shows whole, then even strips down to where nothing shows.
+fn strips(empty: bool) -> Vec<(f32, f32, f32)> {
+    const STRIPS: usize = 64;
+    let (whole, gone) = (if empty { 0.19 } else { 0.18 }, 0.72);
+    let height = (gone - whole) / STRIPS as f32;
+    std::iter::once((0., whole, 1.))
+        .chain((0..STRIPS).map(|i| {
+            let top = whole + height * i as f32;
+            (top, height, fade(top + height / 2., empty))
+        }))
+        .collect()
 }
 
 /// Where the image shows: only in empty folders, or in every folder.
@@ -319,6 +383,34 @@ impl Backdrop {
         }
     }
 
+    /// The image drawn strip by strip, each strip at its share of the fade.
+    fn faded(image: Arc<RenderImage>, look: &Look) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .children(strips(look.empty).into_iter().map(|(top, height, shown)| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .w_full()
+                    .top(relative(top))
+                    .h(relative(height))
+                    .overflow_hidden()
+                    .opacity(shown * look.opacity)
+                    .child(
+                        img(image.clone())
+                            .absolute()
+                            .left_0()
+                            .w_full()
+                            .top(relative(-top / height))
+                            .h(relative(1. / height))
+                            .object_fit(ObjectFit::Cover)
+                            // design: the corners of the view it fills.
+                            .rounded(px(look.radius)),
+                    )
+            }))
+    }
+
     /// Brackets the image so the renderer fades, rounds and hazes it.
     fn mask(begin: bool, look: &Look) -> impl IntoElement {
         let marker = gpui::background_mask_marker(
@@ -372,9 +464,13 @@ impl Render for Backdrop {
             .inset_0()
             .overflow_hidden()
             .when_some(self.image.clone(), |d, image| {
-                d.child(Self::mask(true, &look))
-                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    .child(Self::mask(false, &look))
+                if MASKED {
+                    d.child(Self::mask(true, &look))
+                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                        .child(Self::mask(false, &look))
+                } else {
+                    d.child(Self::faded(image, &look))
+                }
             })
             .into_any_element()
     }

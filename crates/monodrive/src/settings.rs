@@ -73,6 +73,9 @@ const FIXED_CONTROLS: [&str; 7] = [
 pub struct Dismissed;
 
 const NAV_WIDTH: f32 = 200.;
+/// Below this window width the page list shows only its icons. A tiling
+/// compositor can make the window narrower than its minimum size.
+const NARROW: f32 = 640.;
 const KNOB: f32 = 16.;
 
 /// Monocode's accent presets; the theme's own accent comes first.
@@ -492,9 +495,9 @@ impl SettingsView {
         preferences::update(cx, |p| kind.set(p, value));
     }
 
-    fn nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(NAV_WIDTH))
+            .when(!narrow, |d| d.w(px(NAV_WIDTH)))
             .flex_shrink_0()
             .h_full()
             .flex()
@@ -547,7 +550,7 @@ impl SettingsView {
                     } else {
                         0.55
                     })))
-                    .child(page.label())
+                    .when(!narrow, |d| d.child(page.label()))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)));
                 self.focusable(page.nav_id(), true, item, cx)
             }))
@@ -925,7 +928,7 @@ impl Render for SettingsView {
                     .relative()
                     .size_full()
                     .flex()
-                    .child(self.nav(cx))
+                    .child(self.nav(window.viewport_size().width < px(NARROW), cx))
                     .child(
                         div()
                             .flex_1()
@@ -1093,12 +1096,14 @@ fn row_with(
         .min_h(px(44.))
         .py(px(10.))
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap_6()
+        .gap_x_6()
+        .gap_y_2()
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(120.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
