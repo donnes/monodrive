@@ -148,18 +148,22 @@ struct FileManager {
 
 #[zbus::interface(name = "org.freedesktop.FileManager1")]
 impl FileManager {
-    fn show_folders(&self, uris: Vec<String>, _startup_id: &str) {
-        let _ = self.requests.try_send(Request::opened(&uris));
-    }
-
-    fn show_items(&self, uris: Vec<String>, _startup_id: &str) {
-        let _ = self.requests.try_send(Request::of(&uris, Asker::ShowItems));
-    }
-
-    fn show_item_properties(&self, uris: Vec<String>, _startup_id: &str) {
+    fn show_folders(&self, uris: Vec<String>, startup_id: &str) {
         let _ = self
             .requests
-            .try_send(Request::of(&uris, Asker::Properties));
+            .try_send(Request::opened(&uris).with_token(startup_id));
+    }
+
+    fn show_items(&self, uris: Vec<String>, startup_id: &str) {
+        let _ = self
+            .requests
+            .try_send(Request::of(&uris, Asker::ShowItems).with_token(startup_id));
+    }
+
+    fn show_item_properties(&self, uris: Vec<String>, startup_id: &str) {
+        let _ = self
+            .requests
+            .try_send(Request::of(&uris, Asker::Properties).with_token(startup_id));
     }
 }
 
@@ -174,6 +178,7 @@ impl Launches {
         let _ = self.requests.try_send(Request {
             paths: Vec::new(),
             from: Asker::Launch,
+            token: None,
         });
     }
 }

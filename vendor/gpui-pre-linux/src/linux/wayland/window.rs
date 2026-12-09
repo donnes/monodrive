@@ -598,12 +598,22 @@ impl WaylandWindowState {
                 xdg_state.toplevel.set_app_id(app_id.clone());
             }
 
-            // Set max window size based on the GPU's maximum texture dimension.
-            // This prevents the window from being resized larger than what the GPU can render.
-            let max_texture_size = renderer.max_texture_size() as i32;
-            xdg_state
-                .toplevel
-                .set_max_size(max_texture_size, max_texture_size);
+            // Modified by Monodrive: a window that can't be resized says so, with
+            // its size as both limits, which tiling compositors such as Hyprland
+            // float as they do a dialog.
+            if options.is_resizable {
+                // Set max window size based on the GPU's maximum texture dimension.
+                // This prevents the window from being resized larger than what the GPU can render.
+                let max_texture_size = renderer.max_texture_size() as i32;
+                xdg_state
+                    .toplevel
+                    .set_max_size(max_texture_size, max_texture_size);
+            } else {
+                let width = f32::from(options.bounds.size.width) as i32;
+                let height = f32::from(options.bounds.size.height) as i32;
+                xdg_state.toplevel.set_min_size(width, height);
+                xdg_state.toplevel.set_max_size(width, height);
+            }
         }
 
         Ok(Self {
@@ -785,6 +795,11 @@ impl Drop for WaylandWindow {
         let client = state.client.clone();
 
         state.renderer.take();
+
+        // Modified by Monodrive: the adapter takes the window out of the
+        // accessibility tree when it drops, and the state can outlive the
+        // window.
+        state.accesskit_adapter.take();
 
         // Destroy blur first, this has no dependencies.
         if let Some(blur) = &state.kde_blur {
@@ -1910,6 +1925,16 @@ impl PlatformWindow for WaylandWindow {
             }
             token.commit();
         }
+    }
+
+    // Modified by Monodrive: see `PlatformWindow::activate_with_token`.
+    fn activate_with_token(&self, token: &str) {
+        let state = self.borrow();
+        let Some(activation) = state.globals.activation.as_ref() else {
+            drop(state);
+            return self.activate();
+        };
+        activation.activate(token.to_owned(), &state.surface);
     }
 
     fn request_attention(&self) {}

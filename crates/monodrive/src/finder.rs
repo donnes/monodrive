@@ -54,6 +54,9 @@ pub struct Status {
 pub struct Request {
     paths: Vec<PathBuf>,
     from: Asker,
+    /// The activation token the asking app passed, which lets the window
+    /// answering it take focus on Wayland.
+    token: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +87,21 @@ impl Request {
             .iter()
             .filter_map(|url| platform::path_of(url))
             .collect();
-        Self { paths, from }
+        Self {
+            paths,
+            from,
+            token: None,
+        }
+    }
+
+    /// The request, with the activation token FileManager1's `startup_id`
+    /// carries, when it carries one.
+    #[cfg(target_os = "linux")]
+    fn with_token(self, startup_id: &str) -> Self {
+        Self {
+            token: (!startup_id.is_empty()).then(|| startup_id.to_owned()),
+            ..self
+        }
     }
 
     /// What an open-documents event carries: one `file://` URL a file.
@@ -95,6 +112,7 @@ impl Request {
             return Self {
                 paths,
                 from: Asker::LocalSend,
+                token: None,
             };
         }
         let paths = urls
@@ -104,6 +122,7 @@ impl Request {
         Self {
             paths,
             from: Asker::ShowInFinder,
+            token: None,
         }
     }
 }
@@ -210,11 +229,13 @@ fn sort_out(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
 }
 
 /// What waits for a browser window, as on a launch that onboarding holds
-/// back: moves, and files to send with LocalSend.
+/// back: moves, files to send with LocalSend, and the token that lets the
+/// window take focus.
 #[derive(Default)]
 pub(crate) struct Waiting {
     pub(crate) moves: Vec<Move>,
     pub(crate) sending: Vec<PathBuf>,
+    pub(crate) token: Option<String>,
 }
 impl Global for Waiting {}
 
@@ -241,14 +262,17 @@ pub fn serve(
                 });
                 continue;
             }
+            let token = request.token;
             let items = cx
                 .background_executor()
                 .spawn(async move { sort_out(request.paths) })
                 .await;
             cx.update(|cx| {
-                cx.default_global::<Waiting>()
-                    .moves
-                    .extend(plan(items, from));
+                let waiting = cx.default_global::<Waiting>();
+                waiting.moves.extend(plan(items, from));
+                if token.is_some() {
+                    waiting.token = token;
+                }
                 crate::deliver(cx);
             });
         }

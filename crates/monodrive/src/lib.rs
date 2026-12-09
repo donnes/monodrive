@@ -172,7 +172,11 @@ pub(crate) fn deliver(cx: &mut App) {
     let Some(front): Option<WindowHandle<browser::Browser>> = front else {
         return;
     };
-    let finder::Waiting { moves, sending } = std::mem::take(cx.default_global::<finder::Waiting>());
+    let finder::Waiting {
+        moves,
+        sending,
+        token,
+    } = std::mem::take(cx.default_global::<finder::Waiting>());
     if moves.is_empty() && sending.is_empty() {
         return;
     }
@@ -185,7 +189,10 @@ pub(crate) fn deliver(cx: &mut App) {
             if !sending.is_empty() {
                 browser.send_with_localsend(sending, window, cx);
             }
-            window.activate_window();
+            match token {
+                Some(token) => window.activate_window_with_token(&token),
+                None => window.activate_window(),
+            }
         });
         frame::bring_forward(cx);
     });

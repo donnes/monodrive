@@ -7314,6 +7314,13 @@ impl Window {
         self.platform_window.activate();
     }
 
+    // Modified by Monodrive: see `PlatformWindow::activate_with_token`.
+    /// Focus the window with the activation token another app gave this one,
+    /// which lets a Wayland compositor grant focus without a press here.
+    pub fn activate_window_with_token(&self, token: &str) {
+        self.platform_window.activate_with_token(token);
+    }
+
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();

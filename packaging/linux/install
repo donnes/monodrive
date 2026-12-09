@@ -15,6 +15,12 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$prefix/bin/monodrive
 entry=$data/applications/monodrive.desktop
 icon=$data/icons/hicolor/512x512@2/apps/monodrive.png
+# How Exec names the binary. xdg-utils takes its first word as the binary,
+# quotes and all, so the path is quoted only when a space needs it.
+exec=$bin
+if [[ "$bin" == *" "* ]]; then
+  exec="\"$bin\""
+fi
 
 refresh() {
   if command -v update-desktop-database >/dev/null; then
@@ -31,12 +37,8 @@ case "${1:-}" in
     # Monodrive writes this while it's the default file browser; it would
     # start a binary that's gone.
     service=$data/dbus-1/services/org.freedesktop.FileManager1.service
-    line=$bin
-    if [[ "$bin" == *" "* ]]; then
-      line="\"$bin\""
-    fi
     if [[ -f "$service" && ! -L "$service" ]] &&
-      printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s\n' "$line" | cmp -s - "$service"; then
+      printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s\n' "$exec" | cmp -s - "$service"; then
       rm -f "$service"
       if [[ -e "$service.before-monodrive" || -L "$service.before-monodrive" ]]; then
         mv -n "$service.before-monodrive" "$service"
@@ -50,8 +52,7 @@ case "${1:-}" in
   *) echo "usage: install [--uninstall]" >&2; exit 2 ;;
 esac
 
-# A desktop entry's Exec quotes the path, and these would need escaping
-# inside the quotes.
+# A quoted Exec would need these escaped inside the quotes.
 case "$bin" in
   *[\"\`\$\\%]*) echo "install: $bin has a \", \`, \$, \\ or % in it; set PREFIX to a plainer path." >&2; exit 1 ;;
 esac
@@ -61,7 +62,7 @@ mv -f "$bin.new" "$bin"
 mkdir -p "$(dirname "$entry")"
 while IFS= read -r line; do
   if [[ "$line" == Exec=monodrive* ]]; then
-    line="Exec=\"$bin\"${line#Exec=monodrive}"
+    line="Exec=$exec${line#Exec=monodrive}"
   fi
   printf '%s\n' "$line"
 done < "$here/monodrive.desktop" > "$entry"

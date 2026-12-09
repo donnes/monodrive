@@ -249,6 +249,7 @@ define_class!(
                 let _ = requests.try_send(Request {
                     paths,
                     from: Asker::Service,
+                    token: None,
                 });
             }
         }
