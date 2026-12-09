@@ -1930,11 +1930,9 @@ impl PlatformWindow for WaylandWindow {
     // Modified by Monodrive: see `PlatformWindow::activate_with_token`.
     fn activate_with_token(&self, token: &str) {
         let state = self.borrow();
-        let Some(activation) = state.globals.activation.as_ref() else {
-            drop(state);
-            return self.activate();
-        };
-        activation.activate(token.to_owned(), &state.surface);
+        if let Some(activation) = state.globals.activation.as_ref() {
+            activation.activate(token.to_owned(), &state.surface);
+        }
     }
 
     fn request_attention(&self) {}

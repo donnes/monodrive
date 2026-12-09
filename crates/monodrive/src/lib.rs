@@ -162,13 +162,28 @@ pub fn application_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// The browser window used last. Requests land there while another app is in
+/// front, since a Wayland compositor then names no window of ours active.
+#[derive(Default)]
+struct LastUsed(Option<WindowHandle<browser::Browser>>);
+impl Global for LastUsed {}
+
 /// Lands what's waiting in the window in front, and brings it forward. Call
 /// it again once a window opens.
 pub(crate) fn deliver(cx: &mut App) {
+    let open = cx.windows();
+    let last = cx
+        .try_global::<LastUsed>()
+        .and_then(|last| last.0)
+        .filter(|last| {
+            open.iter()
+                .any(|window| window.window_id() == last.window_id())
+        });
     let front = cx
         .active_window()
         .and_then(|window| window.downcast::<browser::Browser>())
-        .or_else(|| cx.windows().iter().find_map(|window| window.downcast()));
+        .or(last)
+        .or_else(|| open.iter().find_map(|window| window.downcast()));
     let Some(front): Option<WindowHandle<browser::Browser>> = front else {
         return;
     };
@@ -591,6 +606,7 @@ fn show_window(
                         // Files may have come and gone while away.
                         browser.load_volumes(cx);
                         browser.window_activated(cx);
+                        cx.set_global(LastUsed(window.window_handle().downcast()));
                     }
                 })
                 .detach();
