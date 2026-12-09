@@ -46,18 +46,11 @@ pub fn blurs(window: &Window) -> bool {
     drawn_here(window).is_none() && desktop_blurs
 }
 
-/// Whether the window's corners are round: where it floats, as GNOME's own
-/// windows do. A fill that reaches a corner rounds to match, since GPUI clips
-/// children to rectangles.
+/// Whether the window's corners are round: where the app draws its frame and
+/// the window isn't tiled against any edge, as GNOME's own windows are. A
+/// fill that reaches a corner rounds to match, since GPUI clips children to
+/// rectangles.
 pub fn rounds(window: &Window) -> bool {
-    floats(window)
-}
-
-/// Whether the app draws the frame and the window isn't tiled against any
-/// edge, so it may size the window. Where the compositor draws the frame, as
-/// Hyprland's and KDE's do, GPUI can't tell whether it tiles the window, and a
-/// size set on a tiled one is drawn but never given: the compositor crops it.
-pub fn floats(window: &Window) -> bool {
     drawn_here(window).is_some_and(|tiling| tiling == Tiling::default())
 }
 

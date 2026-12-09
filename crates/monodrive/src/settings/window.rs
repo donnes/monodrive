@@ -10,7 +10,11 @@ impl SettingsView {
                 None,
                 vec![row(
                     "Default size",
-                    Some("Reasonable is 70% of the screen and Almost Full 90%, centered."),
+                    Some(if cfg!(target_os = "macos") {
+                        "Reasonable is 70% of the screen and Almost Full 90%, centered."
+                    } else {
+                        "New windows open at 70% of the screen with Reasonable, or 90% with Almost Full."
+                    }),
                     self.focusable(
                         "window-size",
                         true,

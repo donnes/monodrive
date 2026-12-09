@@ -131,6 +131,7 @@ fn resize(size: WindowSize, in_place: bool, window: &mut Window, cx: &App) {
 
 /// `part` of `screen`, centered there, or centered on `at` and moved only as
 /// far as it takes to stay on `screen`.
+#[cfg(target_os = "macos")]
 pub(crate) fn placed(
     screen: Bounds<Pixels>,
     part: Size<f32>,
@@ -171,6 +172,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn a_window_moved_to_another_display_takes_its_share_where_it_landed() {
         let laptop = Bounds::new(point(px(2000.), px(0.)), size(px(1500.), px(900.)));
         // Dropped from a bigger display, hanging off the laptop's right edge.

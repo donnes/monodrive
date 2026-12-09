@@ -6,17 +6,7 @@ pub fn in_front() -> bool {
     false
 }
 
-/// Resizes `window` to `part` of its display, centered there or, `in_place`,
-/// around where it is, when the window is the app's to size. A compositor
-/// may still place it as it likes.
-pub(super) fn resize(part: Size<f32>, in_place: bool, window: &mut Window, cx: &App) {
-    if !crate::traffic_lights::floats(window) {
-        return;
-    }
-    let Some(display) = window.display(cx) else {
-        return;
-    };
-    let at = in_place.then(|| window.bounds());
-    let fit = super::placed(display.visible_bounds(), part, at);
-    window.resize(fit.size);
-}
+/// Leaves an open window's size alone. Wayland gives an app no say in where
+/// its window sits, so a window resized here grows from its corner off the
+/// screen, and a tiled one is cropped. Default size applies to new windows.
+pub(super) fn resize(_part: Size<f32>, _in_place: bool, _window: &mut Window, _cx: &App) {}
