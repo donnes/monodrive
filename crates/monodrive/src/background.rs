@@ -384,8 +384,8 @@ impl Backdrop {
     }
 
     /// The image drawn strip by strip, each strip at its share of the fade.
-    /// Neighbors clip to the same edge, on a device pixel, so no row between
-    /// them is left out or drawn twice.
+    /// Neighbors clip to the same device row, so no row between them is left
+    /// out or drawn twice.
     fn faded(image: Arc<RenderImage>, look: &Look) -> impl IntoElement {
         let radius = px(look.radius);
         div()
@@ -402,13 +402,19 @@ impl Backdrop {
                             |_, _, _| {},
                             move |bounds, _, window, _| {
                                 let scale = window.scale_factor();
-                                let edge = |share: f32| {
+                                let row = |share: f32| {
                                     let y = bounds.top() + bounds.size.height * share;
-                                    px((y.as_f32() * scale).round() / scale)
+                                    (y.as_f32() * scale).round()
                                 };
+                                let (first, end) = (row(top), row(bottom));
+                                if end <= first {
+                                    return;
+                                }
+                                // A quarter row inside each edge, which GPUI's
+                                // outward rounding of the mask puts back exactly.
                                 let strip = Bounds::from_corners(
-                                    point(bounds.left(), edge(top)),
-                                    point(bounds.right(), edge(bottom)),
+                                    point(bounds.left(), px((first + 0.25) / scale)),
+                                    point(bounds.right(), px((end - 0.25) / scale)),
                                 );
                                 let cover = ObjectFit::Cover.get_bounds(bounds, image.size(0));
                                 window.with_content_mask(
