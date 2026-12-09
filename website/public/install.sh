@@ -5,7 +5,7 @@
 #
 # Running it again updates Monodrive. Options go after `sh -s --`:
 #
-#   --nightly          the newest nightly, instead of the newest stable release
+#   --nightly          the newest release, nightlies included
 #   --version <ver>    one release, like 0.1.0 or 0.1.0-nightly.20261209.217
 #   --uninstall        removes Monodrive
 #
@@ -25,12 +25,7 @@ fail() {
   exit 1
 }
 
-# Neither lookup goes through GitHub's API, which allows 60 an hour per address.
-newest_stable() {
-  curl -fsSI "https://github.com/$repo/releases/latest" 2>/dev/null |
-    sed -n 's|^[Ll]ocation: .*/releases/tag/v\([^[:space:]]*\).*|\1|p'
-}
-
+# The lookups skip GitHub's API, which allows 60 an hour per address.
 newest_release() {
   curl -fsSL "https://github.com/$repo/releases.atom" 2>/dev/null |
     grep -o '/releases/tag/v[^"<]*' | head -n 1 | sed 's|.*/tag/v||'
@@ -49,6 +44,7 @@ sha256() {
 main() {
   channel=stable
   version=
+  pinned=false
   uninstall=false
   while [ $# -gt 0 ]; do
     case $1 in
@@ -56,6 +52,7 @@ main() {
       --version)
         [ $# -ge 2 ] || fail "--version needs a version, like 0.1.0."
         version=${2#v}
+        pinned=true
         shift
         ;;
       --uninstall) uninstall=true ;;
@@ -90,8 +87,10 @@ main() {
 
   if [ -z "$version" ]; then
     if [ "$channel" = stable ]; then
-      version=$(newest_stable)
-      # Until the first stable release, the newest nightly is all there is.
+      latest=$(curl -fsSI "https://github.com/$repo/releases/latest") ||
+        fail "couldn't reach GitHub. Check your connection, or pass --version."
+      version=$(printf '%s\n' "$latest" | sed -n 's|^[Ll]ocation: .*/releases/tag/v\([^[:space:]]*\).*|\1|p')
+      # GitHub sends this to the list of releases until there's a stable one.
       [ -n "$version" ] || channel=nightly
     fi
     if [ "$channel" = nightly ]; then
@@ -135,7 +134,11 @@ main() {
       echo "$dir isn't on your PATH yet; log out and back in, or add it to your shell's profile."
       ;;
   esac
-  echo "To update, run the same command again."
+  if [ "$pinned" = true ]; then
+    echo "To update to the newest release: $command"
+  else
+    echo "To update, run the same command again."
+  fi
   echo "To uninstall: $command -s -- --uninstall"
 }
 
