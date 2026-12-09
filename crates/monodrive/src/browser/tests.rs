@@ -898,6 +898,31 @@ fn the_path_bar_takes_a_typed_path_and_tab_completes_it(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_click_past_the_crumbs_types_a_path_and_a_crumb_still_goes(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    let project_crumb: &'static str = format!("crumb-{}", project.components().count() - 1).leak();
+    assert!(on_screen(cx, project_crumb));
+    let last = cx.debug_bounds(project_crumb).unwrap();
+    let past = point(last.right() + px(1.), last.center().y);
+    cx.simulate_click(past, with(""));
+    assert!(on_screen(cx, "address-bar"));
+    // The path starts selected, as ⌘L leaves it.
+    cx.simulate_input(&format!("{}/docs", project.display()));
+    press(cx, "enter");
+    assert_eq!(shown(&browser, cx).0, ["inner.md"]);
+
+    assert!(on_screen(cx, project_crumb));
+    let crumb = cx.debug_bounds(project_crumb).unwrap().center();
+    cx.simulate_click(crumb, with(""));
+    cx.run_until_parked();
+    assert_eq!(
+        in_pane(&browser, cx, |pane, _| pane.folder().to_path_buf()),
+        project
+    );
+}
+
+#[gpui::test]
 fn a_path_that_isnt_there_says_so_and_stays(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let (browser, cx) = browse(&project, cx);

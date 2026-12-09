@@ -99,6 +99,8 @@ const CRUMB_GAP: f32 = 1.;
 const CRUMB_CHEVRON: f32 = 12. + 2. * CRUMB_GAP;
 /// The path bar's side padding and a point of slack.
 const PATH_BAR_CHROME: f32 = theme::PANE_INSET * 2. - theme::CRUMB_INSET + 2.;
+/// The room between the path and the status, which a click opens Edit Path in.
+const STATUS_GAPS: f32 = 2. * 12.;
 
 /// What a pane asks of its window.
 pub(super) enum PaneEvent {

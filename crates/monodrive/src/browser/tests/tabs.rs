@@ -221,6 +221,25 @@ fn two_panes_keep_their_own_folder_history_and_selection(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_click_past_the_other_panes_crumbs_takes_the_commands_there(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let (browser, cx) = browse(&project, cx);
+    press(cx, "cmd-alt-s");
+    assert!(split(&browser, cx).1);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let space = browser.read_with(cx, |b, cx| {
+        let list = b.tabs[b.active].pane.read(cx).list_bounds.get();
+        gpui::point(list.right() - px(80.), list.bottom() + px(14.))
+    });
+    cx.simulate_click(space, with(""));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(!split(&browser, cx).1);
+    assert!(in_pane(&browser, cx, |pane, _| pane.address.is_some()));
+}
+
+#[gpui::test]
 fn the_divider_drags_and_double_click_shares_equally(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let (browser, cx) = browse(&project, cx);

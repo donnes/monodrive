@@ -28,10 +28,10 @@ use crate::thumbnails::{self, Thumb};
 use crate::{file_icons, home};
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, Entity,
-    FocusHandle, Focusable, FontWeight, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription, Window, canvas, div,
-    px, uniform_list,
+    AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    Div, Entity, FocusHandle, Focusable, FontWeight, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription, Window,
+    canvas, div, px, uniform_list,
 };
 use monodrive_core::cloud::CloudFolder;
 use monodrive_core::entries::{Sort, SortBy};
@@ -751,7 +751,8 @@ impl Pane {
         };
         let width = self.chrome.width - PATH_BAR_CHROME;
         let most = width.max(0.);
-        let taken = text_width(&status, theme::TEXT_SMALL, FontWeight::NORMAL, window) + 2. * 12.;
+        let taken =
+            text_width(&status, theme::TEXT_SMALL, FontWeight::NORMAL, window) + STATUS_GAPS;
         let crumbs = self.showing_folder() || self.showing_archive();
         Some(
             theme::pane_bar(theme::PATH_BAR_HEIGHT)
@@ -759,14 +760,27 @@ impl Pane {
                 // The first crumb's padding is part of the inset, so its text
                 // lines up with the bars above.
                 .when(crumbs, |d| d.pl(px(theme::PANE_INSET - theme::CRUMB_INSET)))
-                .gap_3()
                 .border_t_1()
                 .border_color(content(0.06))
                 .text_size(px(theme::TEXT_SMALL))
                 .when(crumbs, |d| {
                     d.child(self.crumbs(most - taken, most, window, cx))
                 })
-                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("path-bar-space")
+                        .flex_1()
+                        .min_w(px(STATUS_GAPS))
+                        .self_stretch()
+                        .when(self.has_address(), |d| {
+                            d.role(gpui::Role::Button)
+                                .aria_label("Edit Path")
+                                .cursor(CursorStyle::IBeam)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.edit_path(window, cx);
+                                }))
+                        }),
+                )
                 .child(
                     div()
                         .min_w_0()
@@ -1810,6 +1824,10 @@ impl Pane {
     pub(in crate::browser) fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.list_focus.contains_focused(window, cx)
             || self.batch.as_ref().is_some_and(|b| b.has_keys(window, cx))
+            || self
+                .address
+                .as_ref()
+                .is_some_and(|a| a.view.focus_handle(cx).contains_focused(window, cx))
     }
 
     /// What the window tells it this frame, and whether Tab may stop in it.
@@ -1908,14 +1926,19 @@ pub(in crate::browser) struct Address {
 }
 
 impl Pane {
+    /// Only a folder on this Mac has a path to type over.
+    fn has_address(&self) -> bool {
+        self.showing_folder() && self.unavailable.is_none()
+    }
+
     /// Turns the path bar into the folder's path, selected, to type over.
-    /// Only a folder on this Mac has one; elsewhere it says no.
+    /// Elsewhere it says no.
     pub(in crate::browser) fn edit_path(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.showing_folder() || self.unavailable.is_some() {
+        if !self.has_address() {
             return false;
         }
         if let Some(address) = &self.address {
