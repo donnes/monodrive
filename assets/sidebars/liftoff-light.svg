@@ -1,0 +1,28 @@
+<svg width="400" height="150" viewBox="0 0 400 150" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="120" y2="150" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#BCD3EA"/><stop offset="0.6" stop-color="#D6E3EF"/><stop offset="1" stop-color="#E9E6E0"/></linearGradient>
+    <linearGradient id="trail" x1="0" y1="38" x2="0" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF8A3D"/><stop offset="0.3" stop-color="#FFFFFF" stop-opacity="0.9"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>
+    <pattern id="dots" width="3" height="3" patternUnits="userSpaceOnUse"><rect width="1.4" height="1.4" fill="#000000"/></pattern>
+    <filter id="edge" filterUnits="userSpaceOnUse" x="-200" y="-200" width="800" height="550"><feGaussianBlur stdDeviation="20"/></filter>
+    <mask id="out" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="150"><rect x="-200" y="-200" width="566" height="306" rx="78" fill="white" filter="url(#edge)"/></mask>
+    <filter id="blur4" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="blur8" x="-50%" y="-80%" width="200%" height="260%"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="soft" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="softer" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="24"/></filter>
+  </defs>
+  <g mask="url(#out)">
+    <rect width="400" height="150" fill="url(#sky)"/>
+    <ellipse cx="312" cy="118" rx="70" ry="40" fill="#FFC58A" fill-opacity="0.55" filter="url(#softer)"/>
+    <ellipse cx="250" cy="112" rx="70" ry="22" fill="#C9C3B8" fill-opacity="0.5" filter="url(#soft)"/>
+    <ellipse cx="292" cy="104" rx="44" ry="18" fill="#FFFFFF" fill-opacity="0.9" filter="url(#blur8)"/>
+    <ellipse cx="342" cy="112" rx="50" ry="20" fill="#FFFFFF" fill-opacity="0.81" filter="url(#blur8)"/>
+    <ellipse cx="220" cy="98" rx="60" ry="20" fill="#FFFFFF" fill-opacity="0.7200000000000001" filter="url(#blur8)"/>
+    <ellipse cx="130" cy="88" rx="70" ry="18" fill="#FFFFFF" fill-opacity="0.49500000000000005" filter="url(#soft)"/>
+    <rect x="309" y="38" width="6" height="70" fill="url(#trail)" filter="url(#blur4)"/>
+    <rect x="311" y="40" width="2" height="66" fill="url(#trail)"/>
+    <ellipse cx="312" cy="42" rx="4" ry="7" fill="#FF8A3D" fill-opacity="0.95" filter="url(#blur4)"/>
+    <path d="M312 4C315 8 315.4 12 315.4 16V36H308.6V16C308.6 12 309 8 312 4Z" fill="#3A3F48"/>
+    <path d="M308.6 28L305 38H308.6ZM315.4 28L319 38H315.4Z" fill="#3A3F48"/>
+    <rect width="400" height="150" fill="url(#dots)" fill-opacity="0.07"/>
+  </g>
+</svg>

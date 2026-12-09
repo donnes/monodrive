@@ -9,8 +9,9 @@ mod keyboard;
 mod window;
 
 use crate::agents::{self, Action, Harness, Setup};
+use crate::app_icon::AppIcon;
 #[cfg(target_os = "macos")]
-use crate::app_icon::{AppIcon, Picture};
+use crate::app_icon::Picture;
 use crate::background::{self, Backdrop, Effect, Look, Scope};
 use crate::commands::CheckForUpdates;
 use crate::commands::{self, Group};
@@ -1325,18 +1326,98 @@ fn app_icon_picker(chosen: Option<AppIcon>, window: &mut Window, cx: &mut App) -
     // The pictures keep macOS's icon margin, 100 of every 1024 points on each
     // side; the icons' own edges line up with the plate's text instead.
     let margin = SIDE * 100. / 1024.;
-    let shown = chosen.or(AppIcon::bundled());
+    let pixels = (SIDE * window.scale_factor()).ceil() as u32;
+    let pictures = AppIcon::ALL.map(|icon| {
+        match window
+            .use_asset::<Picture>(&Picture { icon, pixels }, cx)
+            .flatten()
+        {
+            Some(picture) => img(picture).size(px(SIDE)).into_any_element(),
+            None => div().size(px(SIDE)).into_any_element(),
+        }
+    });
+    look_picker(
+        "app-icon",
+        "App icon",
+        chosen.or(AppIcon::bundled()),
+        margin,
+        pictures,
+        |p, icon| p.app_icon = Some(icon),
+    )
+}
+
+/// Each icon's sidebar art, over a sidebar shrunk to a tile. With no choice,
+/// the app icon's is selected.
+fn sidebar_art_picker(p: &Preferences) -> Stateful<Div> {
+    const WIDTH: f32 = 76.;
+    const HEIGHT: f32 = 56.;
+    // A sidebar at its default width, drawn at the tile's.
+    let scale = WIDTH / Preferences::default().sidebar_width;
+    let shown = p.shown_sidebar_art();
+    let light = theme::is_light();
+    let tiles = AppIcon::ALL.map(|icon| {
+        div()
+            .relative()
+            .w(px(WIDTH))
+            .h(px(HEIGHT))
+            .overflow_hidden()
+            .rounded(px(theme::RADIUS_ROW))
+            .bg(theme::shell_fill())
+            .border_1()
+            .border_color(if shown == Some(icon) {
+                accent()
+            } else {
+                content(0.12)
+            })
+            .children(icon.sidebar_art(light, scale))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(12.))
+                    .px(px(5.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(div().h(px(7.)).rounded_full().bg(content(0.12)))
+                    .children([34., 26., 30.].map(|width| {
+                        div()
+                            .ml(px(3.))
+                            .w(px(width))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(content(0.3))
+                    })),
+            )
+            .into_any_element()
+    });
+    look_picker("sidebar-art", "App sidebar", shown, 0., tiles, |p, icon| {
+        p.sidebar_art = Some(icon)
+    })
+}
+
+/// A radio group of `AppIcon::ALL`, each `pictures` entry over its name,
+/// that the arrow keys step through. `margin` is the clear edge each picture
+/// keeps, which the group hangs outside its plate.
+fn look_picker(
+    id: &'static str,
+    label: &'static str,
+    shown: Option<AppIcon>,
+    margin: f32,
+    pictures: [AnyElement; AppIcon::ALL.len()],
+    choose: fn(&mut Preferences, AppIcon),
+) -> Stateful<Div> {
     let at = shown.and_then(|shown| AppIcon::ALL.iter().position(|icon| *icon == shown));
     div()
-        .id("app-icon")
+        .id(id)
         .role(Role::RadioGroup)
-        .aria_label("App icon")
+        .aria_label(label)
         .on_key_down(move |event: &KeyDownEvent, _, cx| {
             if let Some(step) = arrow(&event.keystroke.key) {
                 let next = at.map_or(0, |at| {
                     at.saturating_add_signed(step).min(AppIcon::ALL.len() - 1)
                 });
-                preferences::update(cx, |p| p.app_icon = Some(AppIcon::ALL[next]));
+                preferences::update(cx, |p| choose(p, AppIcon::ALL[next]));
                 cx.stop_propagation();
             }
         })
@@ -1348,42 +1429,39 @@ fn app_icon_picker(chosen: Option<AppIcon>, window: &mut Window, cx: &mut App) -
         .flex_wrap()
         .justify_between()
         .gap(px(8.))
-        .children(AppIcon::ALL.into_iter().enumerate().map(|(ix, choice)| {
-            let selected = shown == Some(choice);
-            let picture = Picture {
-                icon: choice,
-                pixels: (SIDE * window.scale_factor()).ceil() as u32,
-            };
-            let picture = window.use_asset::<Picture>(&picture, cx).flatten();
-            div()
-                .id(("app-icon", ix))
-                .role(Role::RadioButton)
-                .aria_label(choice.label())
-                .aria_selected(selected)
-                .flex()
-                .flex_col()
-                .items_center()
-                .cursor_pointer()
-                .child(match picture {
-                    Some(picture) => img(picture).size(px(SIDE)).into_any_element(),
-                    None => div().size(px(SIDE)).into_any_element(),
-                })
-                .child(
+        .children(
+            AppIcon::ALL
+                .into_iter()
+                .zip(pictures)
+                .map(|(choice, picture)| {
+                    let selected = shown == Some(choice);
                     div()
-                        .mt(px(6. - margin))
-                        .text_size(px(theme::TEXT_SMALL))
-                        .map(|d| {
-                            if selected {
-                                d.font_weight(FontWeight::MEDIUM).text_color(accent())
-                            } else {
-                                d.text_color(content(0.65))
-                            }
-                        })
-                        .child(choice.label()),
-                )
-                .when(!selected, |d| d.hover(|s| s.text_color(content(1.))))
-                .on_click(move |_, _, cx| preferences::update(cx, |p| p.app_icon = Some(choice)))
-        }))
+                        .id((id, choice as usize))
+                        .role(Role::RadioButton)
+                        .aria_label(choice.label())
+                        .aria_selected(selected)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .cursor_pointer()
+                        .child(picture)
+                        .child(
+                            div()
+                                .mt(px(6. - margin))
+                                .text_size(px(theme::TEXT_SMALL))
+                                .map(|d| {
+                                    if selected {
+                                        d.font_weight(FontWeight::MEDIUM).text_color(accent())
+                                    } else {
+                                        d.text_color(content(0.65))
+                                    }
+                                })
+                                .child(choice.label()),
+                        )
+                        .when(!selected, |d| d.hover(|s| s.text_color(content(1.))))
+                        .on_click(move |_, _, cx| preferences::update(cx, |p| choose(p, choice)))
+                }),
+        )
 }
 
 /// The step an arrow key takes through a group: back for ← and ↑.

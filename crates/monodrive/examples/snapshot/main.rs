@@ -31,7 +31,9 @@
 //! a path, `settings-menu.png` and one
 //! `settings-<page>.png` for each Settings page, `background.png`, the list
 //! over a picture that runs from bright to dark, `narrow.png`, where the path
-//! collapses, and `no-path-bar.png`.
+//! collapses, `no-path-bar.png`, and `sidebar-nightly.png`,
+//! `sidebar-daylight.png`, `sidebar-aurora.png` and `sidebar-liftoff.png`,
+//! each with that art behind the sidebar's top.
 //!
 //! `tabs-one.png`, `tabs-three.png` and `tabs-many.png` show the top bar, and
 //! `split.png` and `split-boxy.png` two panes with the keys on the right one.
@@ -91,6 +93,7 @@ use gpui::{
 };
 use monodrive::Operations;
 use monodrive::agents::{self, Harness};
+use monodrive::app_icon::AppIcon;
 use monodrive::browser::Browser;
 use monodrive::commands::{
     Back, CancelRename, CheckForUpdates, CommitRename, ConnectToServer, EditFavorites,
@@ -588,6 +591,22 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
     let window = open(&mut cx, folder)?;
     cx.run_until_parked();
     save(&mut cx, window, out, "no-path-bar")?;
+
+    for icon in AppIcon::ALL
+        .into_iter()
+        .filter(|icon| *icon != AppIcon::Classic)
+    {
+        cx.update(|cx| {
+            cx.set_global(Preferences {
+                sidebar_art: Some(icon),
+                ..base.clone()
+            })
+        });
+        let window = open(&mut cx, folder)?;
+        cx.run_until_parked();
+        let name = format!("sidebar-{}", icon.label().to_lowercase());
+        save(&mut cx, window, out, &name)?;
+    }
 
     let picture = scratch.path().join("background.png");
     let (bright, dark) = (0xf4 as f32, 0x18 as f32);

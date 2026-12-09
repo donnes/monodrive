@@ -1,0 +1,18 @@
+<svg width="400" height="150" viewBox="0 0 400 150" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="400" y2="70" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F1F2F6"/><stop offset="0.6" stop-color="#F4F1EE"/><stop offset="1" stop-color="#F7EEE2"/></linearGradient>
+    <radialGradient id="sun" cx="360" cy="-10" r="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFD58A" stop-opacity="0.95"/><stop offset="0.3" stop-color="#FFC9A0" stop-opacity="0.6"/><stop offset="0.65" stop-color="#F3D6E6" stop-opacity="0.3"/><stop offset="1" stop-color="#F3D6E6" stop-opacity="0"/></radialGradient>
+    <filter id="edge" filterUnits="userSpaceOnUse" x="-200" y="-200" width="800" height="550"><feGaussianBlur stdDeviation="20"/></filter>
+    <mask id="out" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="150"><rect x="-200" y="-200" width="566" height="306" rx="78" fill="white" filter="url(#edge)"/></mask>
+    <filter id="blur4" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="blur8" x="-50%" y="-80%" width="200%" height="260%"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="soft" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="softer" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="24"/></filter>
+  </defs>
+  <g mask="url(#out)">
+    <rect width="400" height="150" fill="url(#sky)"/>
+    <rect width="400" height="150" fill="url(#sun)"/>
+    <g filter="url(#soft)"><rect x="347.0" y="-10" width="10" height="230" fill="#FFFFFF" fill-opacity="0.60" transform="rotate(-70 352 -10)"/><rect x="344.0" y="-10" width="16" height="230" fill="#FFFFFF" fill-opacity="0.75" transform="rotate(-56 352 -10)"/><rect x="348.0" y="-10" width="8" height="230" fill="#FFFFFF" fill-opacity="0.45" transform="rotate(-42 352 -10)"/><rect x="342.0" y="-10" width="20" height="230" fill="#FFFFFF" fill-opacity="0.60" transform="rotate(-30 352 -10)"/><rect x="347.0" y="-10" width="10" height="230" fill="#FFFFFF" fill-opacity="0.45" transform="rotate(-16 352 -10)"/><rect x="340.0" y="-10" width="24" height="230" fill="#FFFFFF" fill-opacity="0.38" transform="rotate(-4 352 -10)"/></g>
+    <ellipse cx="352" cy="-4" rx="46" ry="26" fill="#FFFFFF" fill-opacity="1" filter="url(#soft)"/>
+  </g>
+</svg>

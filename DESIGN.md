@@ -76,9 +76,9 @@ Locations has its own Edit, like Favorites'. While it's on, each row leads with 
 
 ⌘1 to ⌘9 and ⌘0 open the first ten favorites, in the order the sidebar lists them. Recents sits above the Favorites section and isn't one. While ⌘ alone is held, each of those rows shows its shortcut at the end in a `key_cap`, at once and with no fade, and no row moves. An Edit session, a sheet or a menu hides them. A favorite that's unavailable says why in a toast, as a click does.
 
-### Nightly builds
+### Sidebar art
 
-A nightly has a night sky behind the top of its sidebar in a dark theme, `assets/nightly/sidebar-sky.svg`, one still picture whose right and bottom edges fade through a soft rounded corner, pinned to the sidebar's right edge. Its name and icon change in the Dock, unless Settings › Appearance picks another icon. Stable and debug builds have none of this.
+Each app icon but Classic has art behind the top of the sidebar, `assets/sidebars/<icon>-<dark|light>.svg`: one still picture per theme whose right and bottom edges fade through a soft rounded corner, pinned to the sidebar's right edge, so dragging the sidebar wider only uncovers more. The art follows the app icon until Settings › Appearance › App Sidebar picks another, so a nightly shows its night sky and a stable build a plain sidebar. On Linux, which has no icon picker, App Sidebar is the only choice, and it follows the icon the build came with. A nightly's name and icon change in the Dock, unless Settings › Appearance picks another icon.
 
 ### Search
 

@@ -2,8 +2,7 @@
 //! views from here.
 
 pub mod agents;
-#[cfg(target_os = "macos")]
-mod app_icon;
+pub mod app_icon;
 pub mod assets;
 mod background;
 pub mod browser;

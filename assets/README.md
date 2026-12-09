@@ -8,7 +8,7 @@ Don't edit the PNGs by hand.
 
 ## Nightly
 
-`nightly/app-icon.icon` is the same folder on a night sky, in the same project format, and `nightly/sidebar-sky.svg` is the art behind the top of a nightly's sidebar in a dark theme. `scripts/bundle` uses the nightly icon and the name "Monodrive (Nightly)" for a version containing `-nightly`, and the app shows the sky by the same test.
+`nightly/app-icon.icon` is the same folder on a night sky, in the same project format. `scripts/bundle` uses it and the name "Monodrive (Nightly)" for a version containing `-nightly`.
 
 ## Dev
 
@@ -17,6 +17,8 @@ Don't edit the PNGs by hand.
 ## Choices
 
 Settings › Appearance offers other icons: Classic and Nightly are the two above, and `app-icons/` holds the rest as Icon Composer projects, the same folder over different art. `scripts/icons` exports each to `app-icons/<name>.png`, 512 px framed as the Dock frames an app icon by `scripts/app-icon-frame.swift`, and the app embeds those PNGs. To add one, add its project, list it in `scripts/icons` and in `AppIcon`, and run `scripts/icons`.
+
+`sidebars/` holds each icon's art for the top of the sidebar, but Classic's, which has none: a dark and a light SVG, 400 by 150, whose right and bottom edges fade out. A new icon gets a pair there, listed in `AppIcon::sidebar_art` and `crates/monodrive/src/assets.rs`.
 
 The app shows the chosen icon in the Dock while it runs and writes it onto its bundle through `NSWorkspace`, so the Dock and Finder keep it after it quits. That Finder information fails `codesign --strict`, so the updater checks the running app without `--strict`, and `scripts/bundle` clears it before signing.
 

@@ -14,16 +14,13 @@ use super::{
     OpenInNewTab, OpenPlace, OpenSelected, PlaceNext, PlacePrevious, sidebar_width,
 };
 use crate::Operations;
-use crate::assets::NIGHT_SKY;
 use crate::commands::{self, OpenSettings, Scope};
 use crate::feedback::{self, Haptic};
 use crate::format::format_bytes;
 use crate::home;
 use crate::lock;
 use crate::motion::Slide;
-use crate::preferences::{
-    self, Collapsed, Drive, Location, LocationName, NamedDrive, Preferences, SIDEBAR_WIDTHS,
-};
+use crate::preferences::{self, Collapsed, Drive, Location, LocationName, NamedDrive, Preferences};
 use crate::session::RemoteAt;
 use crate::session::Shows;
 use crate::system::disconnect;
@@ -34,20 +31,16 @@ use crate::theme::{self, ButtonLook, accent, content, icon, icon_button};
 use crate::traffic_lights;
 use gpui::{
     Action, AnyElement, App, Context, CursorStyle, ElementId, Entity, Focusable, FontWeight,
-    ImageSource, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, Render,
-    Resource, Role, Stateful, Subscription, Task, Window, div, img, prelude::*, px,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role, Stateful, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 use monodrive_core::cloud::{CloudFolder, Quota};
 use monodrive_core::places::Source;
 use monodrive_core::places::{Availability, Place, Store};
-use monodrive_core::updates::Channel;
 use monodrive_core::volumes::Volume;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-/// The sky behind a nightly's sidebar, as drawn in its SVG.
-const NIGHT_SKY_HEIGHT: f32 = 150.;
 
 /// What the sidebar lists, as last read.
 #[derive(Default)]
@@ -1072,31 +1065,10 @@ impl Browser {
             .flex()
             .flex_col()
             .px_2()
-            // Its ink is for a dark sidebar, and it's a dark picture.
-            .when(
-                Channel::default() == Channel::Nightly && !theme::is_light(),
-                |d| {
-                    // Pinned to the right, where its own edge fades out, and as
-                    // wide as the sidebar gets, so dragging only uncovers more.
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(px(NIGHT_SKY_HEIGHT))
-                            .overflow_hidden()
-                            .child(
-                                img(ImageSource::Resource(Resource::Embedded(NIGHT_SKY.into())))
-                                    .absolute()
-                                    .top_0()
-                                    .right_0()
-                                    .w(px(*SIDEBAR_WIDTHS.end()))
-                                    .h(px(NIGHT_SKY_HEIGHT))
-                                    .object_fit(ObjectFit::Fill),
-                            ),
-                    )
-                },
+            .children(
+                cx.global::<Preferences>()
+                    .shown_sidebar_art()
+                    .and_then(|icon| icon.sidebar_art(theme::is_light(), 1.)),
             )
             .when(!TOGGLE_LEADS, |d| {
                 d.child(

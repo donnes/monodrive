@@ -1,6 +1,7 @@
 //! What Settings edits. It lives in a global and is saved as JSON in
 //! Monodrive's support folder.
 
+use crate::app_icon::AppIcon;
 use crate::background::{Effect, Scope};
 use crate::workspace::Terminal;
 use gpui::{App, Global, Task};
@@ -194,7 +195,10 @@ pub struct Preferences {
     /// `None` keeps the icon this build came with. Linux takes an app's icon
     /// from its desktop entry.
     #[cfg(target_os = "macos")]
-    pub app_icon: Option<crate::app_icon::AppIcon>,
+    pub app_icon: Option<AppIcon>,
+    /// The icon whose art sits behind the sidebar's top; `None` follows the
+    /// app icon.
+    pub sidebar_art: Option<AppIcon>,
     /// Percent; one of `UI_SCALE_PERCENTS`.
     pub ui_scale: u32,
     /// Points, within `SIDEBAR_WIDTHS`.
@@ -311,6 +315,7 @@ impl Default for Preferences {
             workspace_style: WorkspaceStyle::Rounded,
             #[cfg(target_os = "macos")]
             app_icon: None,
+            sidebar_art: None,
             ui_scale: 100,
             sidebar_width: 240.,
             show_sidebar: true,
@@ -407,6 +412,16 @@ impl Preferences {
         self.localsend_folder
             .clone()
             .unwrap_or_else(|| crate::home().join("Downloads"))
+    }
+
+    /// The icon whose art sits behind the sidebar's top: the one picked, or
+    /// else the app's icon.
+    pub fn shown_sidebar_art(&self) -> Option<AppIcon> {
+        #[cfg(target_os = "macos")]
+        let icon = self.app_icon.or(AppIcon::bundled());
+        #[cfg(not(target_os = "macos"))]
+        let icon = AppIcon::bundled();
+        self.sidebar_art.or(icon)
     }
 
     /// Everything on the Appearance page. What other pages own, and the

@@ -136,6 +136,14 @@ impl SettingsView {
                 ],
             ),
             group(
+                "App Sidebar",
+                None,
+                vec![
+                    self.focusable("sidebar-art", true, sidebar_art_picker(p), cx)
+                        .into_any_element(),
+                ],
+            ),
+            group(
                 "Color",
                 None,
                 vec![

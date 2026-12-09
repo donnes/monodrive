@@ -1,16 +1,19 @@
-//! The icon the Dock, the app switcher and Finder show for Monodrive, picked
-//! in Settings from `assets/app-icons`.
+//! The looks Settings offers for Monodrive: each is an icon for the Dock,
+//! the app switcher and Finder, picked from `assets/app-icons` on macOS, and
+//! art behind the top of the sidebar, picked from `assets/sidebars` on both.
 
-use crate::file_icons;
-use gpui::{App, Asset, RenderImage};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{Picture, apply};
+
+use gpui::{Div, ImageSource, ObjectFit, Resource, div, img, prelude::*, px};
 use monodrive_core::updates::Channel;
-use objc2::rc::{Retained, autoreleasepool};
-use objc2::{AllocAnyThread, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
-use objc2_foundation::{NSBundle, NSData, NSString};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+
+/// The sidebar art's size, as its SVGs draw it: as wide as the sidebar gets.
+const SIDEBAR_ART_WIDTH: f32 = 400.;
+const SIDEBAR_ART_HEIGHT: f32 = 150.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,18 +44,8 @@ impl AppIcon {
         }
     }
 
-    fn png(self) -> &'static [u8] {
-        match self {
-            AppIcon::Classic => include_bytes!("../../../assets/app-icons/classic.png"),
-            AppIcon::Nightly => include_bytes!("../../../assets/app-icons/nightly.png"),
-            AppIcon::Daylight => include_bytes!("../../../assets/app-icons/daylight.png"),
-            AppIcon::Aurora => include_bytes!("../../../assets/app-icons/aurora.png"),
-            AppIcon::Liftoff => include_bytes!("../../../assets/app-icons/liftoff.png"),
-        }
-    }
-
-    /// The icon `scripts/bundle` built this app with, or none for a dev
-    /// build's blueprint.
+    /// The icon this build was bundled with, or none for a dev build's
+    /// blueprint.
     pub fn bundled() -> Option<Self> {
         if monodrive_core::DEV {
             None
@@ -63,89 +56,44 @@ impl AppIcon {
         }
     }
 
-    fn image(self) -> Option<Retained<NSImage>> {
-        let data = NSData::with_bytes(self.png());
-        NSImage::initWithData(NSImage::alloc(), &data)
+    /// Its art across the sidebar's top, at `scale` for a smaller sidebar,
+    /// for a `relative` parent; Classic keeps the sidebar plain. The art is
+    /// pinned to the right, where its own edge fades out, and as wide as the
+    /// sidebar gets, so dragging only uncovers more.
+    pub fn sidebar_art(self, light: bool, scale: f32) -> Option<Div> {
+        let art = self.sidebar_art_path(light)?;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(SIDEBAR_ART_HEIGHT * scale))
+                .overflow_hidden()
+                .child(
+                    img(ImageSource::Resource(Resource::Embedded(art.into())))
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(SIDEBAR_ART_WIDTH * scale))
+                        .h(px(SIDEBAR_ART_HEIGHT * scale))
+                        .object_fit(ObjectFit::Fill),
+                ),
+        )
     }
-}
 
-/// An icon's picture at `pixels` square, for Settings. GPUI samples a texture
-/// without mipmaps, so the 512-pixel PNG shrunk at draw time comes out jagged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Picture {
-    pub icon: AppIcon,
-    pub pixels: u32,
-}
-
-impl Asset for Picture {
-    type Source = Picture;
-    type Output = Option<Arc<RenderImage>>;
-
-    // An `async fn` would hold the `&mut App` borrow; the asset cache needs
-    // a future that outlives it.
-    #[allow(clippy::manual_async_fn)]
-    fn load(
-        picture: Picture,
-        _: &mut App,
-    ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
-        async move {
-            autoreleasepool(|_| {
-                let image = picture.icon.image()?;
-                file_icons::draw(&image, picture.pixels)
-            })
-            .map(Arc::new)
-        }
-    }
-}
-
-/// The icon the bundle should carry. Writes run off the UI thread in no set
-/// order, so each takes `WRITING` and then writes what's wanted at that moment.
-static WANTED: Mutex<Option<AppIcon>> = Mutex::new(None);
-static WRITING: Mutex<()> = Mutex::new(());
-
-/// Shows `choice` in the Dock and the app switcher, and writes it onto the
-/// app bundle, so the Dock and Finder keep it after Monodrive quits. `None`,
-/// or the icon the bundle was built with, puts the bundle's own back. At
-/// `launch`, the bundle is written only when an update has replaced it.
-pub fn apply(choice: Option<AppIcon>, launch: bool, cx: &App) {
-    let Some(main) = MainThreadMarker::new() else {
-        return;
-    };
-    let custom = choice.filter(|icon| Some(*icon) != AppIcon::bundled());
-    let image = custom.and_then(AppIcon::image);
-    // SAFETY: nil is how AppKit restores the bundle's icon.
-    unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(image.as_deref()) };
-    let Some(bundle) = bundle() else {
-        return;
-    };
-    *WANTED.lock().unwrap_or_else(PoisonError::into_inner) = custom;
-    cx.background_executor()
-        .spawn(async move {
-            let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-            let wanted = *WANTED.lock().unwrap_or_else(PoisonError::into_inner);
-            if !launch || wanted.is_some() != has_custom_icon(&bundle) {
-                write(wanted, &bundle);
-            }
+    /// Its art as a `crate::assets` path.
+    fn sidebar_art_path(self, light: bool) -> Option<&'static str> {
+        Some(match (self, light) {
+            (AppIcon::Classic, _) => return None,
+            (AppIcon::Nightly, false) => "sidebars/nightly-dark.svg",
+            (AppIcon::Nightly, true) => "sidebars/nightly-light.svg",
+            (AppIcon::Daylight, false) => "sidebars/daylight-dark.svg",
+            (AppIcon::Daylight, true) => "sidebars/daylight-light.svg",
+            (AppIcon::Aurora, false) => "sidebars/aurora-dark.svg",
+            (AppIcon::Aurora, true) => "sidebars/aurora-light.svg",
+            (AppIcon::Liftoff, false) => "sidebars/liftoff-dark.svg",
+            (AppIcon::Liftoff, true) => "sidebars/liftoff-light.svg",
         })
-        .detach();
-}
-
-/// The `.app` this process runs from; none when run from `target/` bare.
-fn bundle() -> Option<PathBuf> {
-    let path = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
-    (path.extension()? == "app").then_some(path)
-}
-
-/// Finder keeps a folder's custom icon in an `Icon\r` file inside it.
-fn has_custom_icon(bundle: &Path) -> bool {
-    bundle.join("Icon\r").exists()
-}
-
-fn write(icon: Option<AppIcon>, bundle: &Path) {
-    let image = icon.and_then(AppIcon::image);
-    NSWorkspace::sharedWorkspace().setIcon_forFile_options(
-        image.as_deref(),
-        &NSString::from_str(&bundle.to_string_lossy()),
-        NSWorkspaceIconCreationOptions::empty(),
-    );
+    }
 }

@@ -93,8 +93,29 @@ icons!(
 
 /// The app's mark in full color, for `img`.
 pub const LOGO: &str = "logo";
-/// The sky behind a nightly's sidebar, for `img`.
-pub const NIGHT_SKY: &str = "night-sky";
+
+macro_rules! sidebar_arts {
+    ($($name:literal),* $(,)?) => {
+        /// The art behind the sidebar's top, at the paths `AppIcon::sidebar_art` gives.
+        const SIDEBAR_ARTS: &[(&str, &[u8])] = &[
+            $((
+                concat!("sidebars/", $name, ".svg"),
+                include_bytes!(concat!("../../../assets/sidebars/", $name, ".svg")),
+            )),*
+        ];
+    };
+}
+
+sidebar_arts!(
+    "nightly-dark",
+    "nightly-light",
+    "daylight-dark",
+    "daylight-light",
+    "aurora-dark",
+    "aurora-light",
+    "liftoff-dark",
+    "liftoff-light",
+);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
@@ -103,13 +124,9 @@ impl AssetSource for Assets {
                 "../../../assets/prod/logo.svg"
             ))));
         }
-        if path == NIGHT_SKY {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../assets/nightly/sidebar-sky.svg"
-            ))));
-        }
         Ok(ICONS
             .iter()
+            .chain(SIDEBAR_ARTS)
             .find(|(name, _)| *name == path)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
