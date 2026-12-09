@@ -6,8 +6,8 @@
 //! the fade as strips of the image at falling opacity, and has no haze.
 
 use gpui::{
-    App, Asset, Context, Corners, ObjectFit, RenderImage, Role, Subscription, Window, canvas, div,
-    img, prelude::*, px, relative,
+    App, Asset, Bounds, ContentMask, Context, Corners, ObjectFit, RenderImage, Role, Subscription,
+    Window, canvas, div, img, point, prelude::*, px,
 };
 use image::{ImageReader, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
@@ -109,17 +109,17 @@ fn fade(y: f32, empty: bool) -> f32 {
     0.
 }
 
-/// The strips the fade is drawn in, as the share of the view each starts at,
-/// its height and how much of the artwork it shows: one for the part that
-/// shows whole, then even strips down to where nothing shows.
+/// The strips the fade is drawn in, as the shares of the view each runs
+/// between and how much of the artwork it shows: one for the part that shows
+/// whole, then even strips down to where nothing shows.
 fn strips(empty: bool) -> Vec<(f32, f32, f32)> {
     const STRIPS: usize = 64;
     let (whole, gone) = (if empty { 0.19 } else { 0.18 }, 0.72);
-    let height = (gone - whole) / STRIPS as f32;
+    let edge = |i: usize| whole + (gone - whole) * i as f32 / STRIPS as f32;
     std::iter::once((0., whole, 1.))
         .chain((0..STRIPS).map(|i| {
-            let top = whole + height * i as f32;
-            (top, height, fade(top + height / 2., empty))
+            let (top, bottom) = (edge(i), edge(i + 1));
+            (top, bottom, fade((top + bottom) / 2., empty))
         }))
         .collect()
 }
@@ -384,29 +384,49 @@ impl Backdrop {
     }
 
     /// The image drawn strip by strip, each strip at its share of the fade.
+    /// Neighbors clip to the same edge, on a device pixel, so no row between
+    /// them is left out or drawn twice.
     fn faded(image: Arc<RenderImage>, look: &Look) -> impl IntoElement {
+        let radius = px(look.radius);
         div()
             .absolute()
             .inset_0()
-            .children(strips(look.empty).into_iter().map(|(top, height, shown)| {
+            .children(strips(look.empty).into_iter().map(|(top, bottom, shown)| {
+                let image = image.clone();
                 div()
                     .absolute()
-                    .left_0()
-                    .w_full()
-                    .top(relative(top))
-                    .h(relative(height))
-                    .overflow_hidden()
+                    .inset_0()
                     .opacity(shown * look.opacity)
                     .child(
-                        img(image.clone())
-                            .absolute()
-                            .left_0()
-                            .w_full()
-                            .top(relative(-top / height))
-                            .h(relative(1. / height))
-                            .object_fit(ObjectFit::Cover)
-                            // design: the corners of the view it fills.
-                            .rounded(px(look.radius)),
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let scale = window.scale_factor();
+                                let edge = |share: f32| {
+                                    let y = bounds.top() + bounds.size.height * share;
+                                    px((y.as_f32() * scale).round() / scale)
+                                };
+                                let strip = Bounds::from_corners(
+                                    point(bounds.left(), edge(top)),
+                                    point(bounds.right(), edge(bottom)),
+                                );
+                                let cover = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                                window.with_content_mask(
+                                    Some(ContentMask { bounds: strip }),
+                                    |window| {
+                                        let _ = window.paint_image(
+                                            bounds,
+                                            cover,
+                                            Corners::all(radius),
+                                            image.clone(),
+                                            0,
+                                            false,
+                                        );
+                                    },
+                                );
+                            },
+                        )
+                        .size_full(),
                     )
             }))
     }
