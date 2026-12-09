@@ -16,11 +16,12 @@ serde_json = "1"
 fsearch = { git = "https://github.com/donnes/fsearch", rev = "8ef5c00323f6b55c14d27edaba4b175247088c6c" }
 
 # gpui-pre 0.3.15 with Monodrive's patches, which began as Monocode's. See
-# AGENTS.md rule 4 before changing them. The Linux and Windows backends aren't
-# vendored until a port needs them.
+# AGENTS.md rule 4 before changing them. The Windows backend isn't vendored
+# until a port needs it.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 
 # GPUI is slow unoptimized and slow to build with full debug info.
@@ -37,6 +38,9 @@ debug = false
 incremental = false
 
 [profile.dev.package.gpui-pre-apple]
+incremental = false
+
+[profile.dev.package.gpui-pre-linux]
 incremental = false
 
 [profile.dev.package.gpui-pre-macos]
