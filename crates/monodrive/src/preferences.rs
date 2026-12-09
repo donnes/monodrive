@@ -497,12 +497,17 @@ fn path() -> Option<PathBuf> {
 }
 
 /// Reads saved preferences. A missing or unreadable file means defaults, and
-/// fields an older file lacks take theirs.
+/// fields an older file lacks take theirs. An effect this platform doesn't
+/// draw becomes None.
 pub fn load() -> Preferences {
-    path()
+    let mut prefs: Preferences = path()
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !Effect::OFFERED.contains(&prefs.background_effect) {
+        prefs.background_effect = Effect::None;
+    }
+    prefs
 }
 
 /// Where preferences are saved. `init` sets it; without it, as in tests
