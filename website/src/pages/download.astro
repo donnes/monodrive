@@ -6,25 +6,40 @@ import { markSvg } from "../lib/icons";
 import { APPLE, LINUX } from "../lib/logos";
 
 const release = await latestRelease();
-const url = (platform: Platform) => release?.downloads[platform]?.url ?? RELEASES_URL;
+
+interface FileTile {
+  name: string;
+  kind: string;
+  url: string;
+}
+
+const matched = (specs: { platform: Platform; name: string; kind: string }[]): FileTile[] => {
+  const files = specs.flatMap((s) => {
+    const hit = release?.downloads[s.platform];
+    return hit ? [{ name: s.name, kind: s.kind, url: hit.url }] : [];
+  });
+  return files.length > 0 ? files : [{ name: "View releases", kind: "GitHub", url: release?.url ?? RELEASES_URL }];
+};
 
 const platforms = [
   {
     id: "macos",
     name: "macOS",
     logo: APPLE,
-    files: [{ name: "Apple silicon", kind: ".dmg", url: url("macos") }],
+    files: matched([{ platform: "macos", name: "Apple silicon", kind: ".dmg" }]),
     note: "macOS 14 or later.",
   },
   {
     id: "linux",
     name: "Linux",
     logo: LINUX,
-    files: [
-      { name: "Debian, Ubuntu", kind: ".deb", url: url("deb") },
-      { name: "x86_64", kind: ".tar.gz", url: url("linux") },
-    ],
-    note: "x86_64. The .deb needs Ubuntu 24.04 or Debian 13 or later; elsewhere, run the install script inside the .tar.gz.",
+    files: matched([
+      { platform: "deb", name: "Debian & Ubuntu (x86_64)", kind: ".deb" },
+      { platform: "debArm64", name: "Debian & Ubuntu (ARM64)", kind: ".deb" },
+      { platform: "linux", name: "Other distros (x86_64)", kind: ".tar.gz" },
+      { platform: "linuxArm64", name: "Other distros (ARM64)", kind: ".tar.gz" },
+    ]),
+    note: "Ubuntu 24.04+ or Debian 13+ for .deb. On other distros, extract the .tar.gz and run ./install.",
   },
 ];
 ---

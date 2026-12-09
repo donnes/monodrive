@@ -3,9 +3,9 @@
 # .github/workflows/release.yml runs this; running it here publishes nothing.
 #
 #   scripts/release-linux <version>
-#     target/release/dist/Monodrive-<version>-x86_64-linux.tar.gz and its .sha256
-#     target/release/dist/Monodrive-<version>-amd64.deb and its .sha256, where
-#     dpkg-deb is installed to build it
+#     target/release/dist/Monodrive-<version>-<arch>-linux.tar.gz and its .sha256
+#     target/release/dist/Monodrive-<version>-<dpkg-arch>.deb and its .sha256,
+#     where dpkg-deb is installed to build it
 #
 # The tarball holds one folder with the binary, its desktop entry, its icon
 # and packaging/linux/install, which puts them in ~/.local. The .deb puts the

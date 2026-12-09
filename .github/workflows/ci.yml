@@ -62,10 +62,18 @@ jobs:
         run: scripts/check test
 
   linux:
-    name: Linux
+    name: Linux (${{ matrix.arch }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       # GPUI's Wayland and X11 backends, OpenSSH's sftp-server, which the SFTP

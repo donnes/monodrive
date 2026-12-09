@@ -207,9 +207,17 @@ jobs:
           retention-days: 7
 
   build-linux:
-    name: Build for Linux
+    name: Build for Linux (${{ matrix.arch }})
     needs: [prepare, check, deny]
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -229,7 +237,7 @@ jobs:
         run: scripts/release-linux "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux
+          name: release-linux-${{ matrix.arch }}
           path: target/release/dist/
           if-no-files-found: error
           compression-level: 0

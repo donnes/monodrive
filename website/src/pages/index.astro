@@ -8,7 +8,7 @@ import { REPO_URL as REPO, latestRelease } from "../lib/github";
 
 const release = await latestRelease();
 const mac = release?.downloads.macos?.url ?? "/download";
-const deb = release?.downloads.deb?.url ?? "/download#linux";
+const linuxArch = release?.downloads.debArm64 || release?.downloads.linuxArm64 ? "x86_64 & ARM64" : "x86_64";
 ---
 
 <Base title="Monodrive: a fast file manager for macOS and Linux">
@@ -32,14 +32,13 @@ const deb = release?.downloads.deb?.url ?? "/download#linux";
           </p>
           <div class="cta" data-rise style="--i:4">
             <a class="btn btn-primary" href={mac} data-for="macos">Download for macOS</a>
-            <a class="btn btn-primary" href={deb} data-for="linux" data-deb-only>Download for Linux</a>
-            <a class="btn btn-primary" href="/download#linux" data-for="linux" data-deb-not>Download for Linux</a>
+            <a class="btn btn-primary" href="/download#linux" data-for="linux">Download for Linux</a>
             <a class="btn btn-primary" href="/download" data-for="other">Download</a>
             <a class="btn btn-ghost" href={REPO}>View source</a>
           </div>
           <p class="meta" data-rise style="--i:5">
             <span data-for="macos">Apple silicon · macOS 14 or later · </span>
-            <span data-for="linux">x86_64 · Wayland or X11 · </span>
+            <span data-for="linux">{linuxArch} · Wayland or X11 · </span>
             <span data-for="other">macOS and Linux · </span>
             <a href="/download">All downloads</a>
           </p>
