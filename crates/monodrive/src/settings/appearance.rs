@@ -194,7 +194,7 @@ impl SettingsView {
                 ],
             ));
         }
-        groups.push(self.background_group(p, cx));
+        groups.push(self.background_group(p, window, cx));
         groups.push(group(
             "Layout",
             None,
@@ -228,7 +228,12 @@ impl SettingsView {
         groups
     }
 
-    pub(super) fn background_group(&self, p: &Preferences, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn background_group(
+        &self,
+        p: &Preferences,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         const TITLE: &str = "Background";
         const DESCRIPTION: &str = concat!(
             "An image behind the file list. It stays on ",
@@ -332,16 +337,13 @@ impl SettingsView {
                 row(
                     "Background effect",
                     Some(p.background_effect.description()),
-                    self.focusable(
+                    self.choice(
                         "background-effect",
-                        true,
-                        segmented(
-                            "background-effect",
-                            "Background effect",
-                            p.background_effect,
-                            &effects,
-                            |p, effect| p.background_effect = effect,
-                        ),
+                        "Background effect",
+                        p.background_effect,
+                        &effects,
+                        |p, effect| p.background_effect = effect,
+                        window,
                         cx,
                     ),
                 ),

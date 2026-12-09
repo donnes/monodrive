@@ -3,7 +3,12 @@
 use super::*;
 
 impl SettingsView {
-    pub(super) fn general(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn general(
+        &self,
+        p: &Preferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         vec![
             group(
                 "Files",
@@ -79,20 +84,17 @@ impl SettingsView {
                     row(
                         "Terminal",
                         Some("What Open in Terminal uses."),
-                        self.focusable(
+                        self.choice(
                             "terminal",
-                            true,
-                            segmented(
-                                "terminal",
-                                "Terminal",
-                                p.terminal,
-                                &self
-                                    .terminals
-                                    .iter()
-                                    .map(|terminal| (*terminal, terminal.name()))
-                                    .collect::<Vec<_>>(),
-                                |p, terminal| p.terminal = terminal,
-                            ),
+                            "Terminal",
+                            p.terminal,
+                            &self
+                                .terminals
+                                .iter()
+                                .map(|terminal| (*terminal, terminal.name()))
+                                .collect::<Vec<_>>(),
+                            |p, terminal| p.terminal = terminal,
+                            window,
                             cx,
                         ),
                     ),
