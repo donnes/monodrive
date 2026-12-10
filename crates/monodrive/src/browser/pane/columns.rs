@@ -546,6 +546,7 @@ impl Pane {
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.click_column(dir.clone(), path.clone(), folder, event, window, cx)
                     }))
+                    .when_some(self.tab_folder(&entry), Self::opens_in_tab)
                     .into_any_element()
             })
             .collect()

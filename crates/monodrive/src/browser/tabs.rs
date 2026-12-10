@@ -5,10 +5,15 @@ use super::Browser;
 use super::pane::{Opening, Pane, Stop};
 use crate::theme::{self, accent, content};
 use gpui::{
-    App, Context, CursorStyle, DispatchPhase, Entity, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Role, Window, canvas, div, prelude::*, px,
+    Action, App, Context, CursorStyle, DispatchPhase, Entity, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Role, Window, canvas, div, prelude::*, px,
 };
 use std::path::PathBuf;
+
+/// Opens this folder in a new tab, for a middle-click on its row.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = browser, no_json, no_register)]
+pub(super) struct OpenFolderInTab(pub(super) PathBuf);
 
 /// The narrowest a pane gets while dragging the divider.
 pub(super) const NARROWEST_PANE: f32 = 240.;

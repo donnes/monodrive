@@ -24,6 +24,7 @@ pub(super) mod searches;
 pub(super) mod trash;
 pub(super) mod worktrees;
 
+use super::tabs::OpenFolderInTab;
 use super::{
     Back, ClearRecents, Compress, CopyPath, DeselectAll, Download, Duplicate, EditPreview,
     EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious, ExtendRight, Extract,
@@ -1992,6 +1993,19 @@ impl Pane {
         };
         let at = bounds.origin + self.scroll.0.borrow().base_handle.offset() + below;
         if bounds.contains(&at) { at } else { corner }
+    }
+    /// A middle-click on `element` opens `folder` in a new tab, as Dolphin
+    /// and browsers do.
+    pub(super) fn opens_in_tab<E: InteractiveElement>(element: E, folder: PathBuf) -> E {
+        element.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            window.dispatch_action(Box::new(OpenFolderInTab(folder.clone())), cx)
+        })
+    }
+    /// Where a middle-click on `entry`'s row opens a tab, if it's a folder on
+    /// the disk.
+    pub(super) fn tab_folder(&self, entry: &Entry) -> Option<PathBuf> {
+        (matches!(entry.kind, Kind::Dir | Kind::Link) && !self.showing_archive())
+            .then(|| entry.path.clone())
     }
     /// A right-click on `element` opens the context menu on row `ix`.
     pub(super) fn context_target<E: InteractiveElement>(

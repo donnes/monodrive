@@ -76,7 +76,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
-use tabs::{CARD_GAP, SplitDrag, Tab};
+use tabs::{CARD_GAP, OpenFolderInTab, SplitDrag, Tab};
 use toasts::Toast;
 
 /// The folders one batch of disk changes touched; see `Index::on_change`.
@@ -1571,6 +1571,9 @@ impl Render for Browser {
                     ))
                     .on_action(cx.listener(|this, _: &ToggleSplit, window, cx| {
                         this.toggle_split(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, open: &OpenFolderInTab, window, cx| {
+                        this.open_in_new_tab(open.0.clone(), window, cx)
                     }))
                     .when(other_takes, |d| {
                         d.on_action(cx.listener(|this, _: &CopyToOtherPane, window, cx| {

@@ -737,6 +737,7 @@ impl Pane {
                             this.click_entry(ix, event, window, cx)
                         }))
                         .map(|d| Self::context_target(d, ix, cx))
+                        .when_some(self.tab_folder(entry), Self::opens_in_tab)
                         .when(drops, |d| Self::takes_drops(d, ix, cx))
                         .into_any_element(),
                 )
@@ -1059,6 +1060,7 @@ impl Pane {
                 this.click_entry(ix, event, window, cx)
             }))
             .map(|d| Self::context_target(d, ix, cx))
+            .when_some(self.tab_folder(entry), Self::opens_in_tab)
             .when(drops, |d| Self::takes_drops(d, ix, cx))
             .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
                 d.relative().child(

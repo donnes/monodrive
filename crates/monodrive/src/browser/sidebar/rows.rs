@@ -28,6 +28,13 @@ impl Browser {
                         this.sidebar_cursor = ix;
                         this.open_place(window, cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            this.sidebar_cursor = ix;
+                            this.open_place_in_tab(window, cx);
+                        }),
+                    )
                 } else {
                     d.cursor_default()
                 }

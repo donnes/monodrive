@@ -881,6 +881,34 @@ fn edit_mode_shows_handles_and_removes_and_reorders_for_good(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_middle_click_opens_a_folder_or_a_place_in_a_new_tab(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let world = world(vec![startup()], cx);
+    let (one, _) = two_favorites(&world);
+    let (browser, cx) = open(&world, &project, cx);
+    let middle = |at, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(at, MouseButton::Middle, with(""));
+        cx.simulate_mouse_up(at, MouseButton::Middle, with(""));
+        cx.run_until_parked();
+    };
+    let tabs = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| (b.tabs.len(), b.active));
+    assert_eq!(shown(&browser, cx).0, ["docs", "zeta", "a.txt"]);
+    // A file has no tab to open.
+    middle(row(&browser, 2, cx), cx);
+    assert_eq!(tabs(cx), (1, 0));
+    middle(row(&browser, 0, cx), cx);
+    assert_eq!(
+        (here(&browser, cx), tabs(cx)),
+        (project.join("docs"), (2, 1))
+    );
+    middle(center(cx, "place-2"), cx);
+    assert_eq!((here(&browser, cx), tabs(cx)), (one, (3, 2)));
+    // The tab it was middle-clicked in keeps its place.
+    press(cx, "ctrl-shift-tab ctrl-shift-tab");
+    assert_eq!(here(&browser, cx), project);
+}
+
+#[gpui::test]
 fn command_and_a_number_opens_that_favorite(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);

@@ -1688,6 +1688,18 @@ fn column_view_moves_the_keys_across_columns(cx: &mut TestAppContext) {
         column.left() + px(40.),
         column.top() + px(4. + height * 1.5),
     );
+    // A middle-click there opens the folder in a new tab instead.
+    cx.simulate_mouse_down(zeta, MouseButton::Middle, with(""));
+    cx.simulate_mouse_up(zeta, MouseButton::Middle, with(""));
+    cx.run_until_parked();
+    assert_eq!(
+        (
+            location(&browser, cx),
+            browser.read_with(cx, |b, _| b.active)
+        ),
+        (project.join("zeta"), 1)
+    );
+    press(cx, "cmd-w");
     cx.simulate_click(zeta, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(location(&browser, cx), project);
