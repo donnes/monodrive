@@ -806,7 +806,9 @@ impl Pane {
             count
         };
         let status = match self.chrome.space.clone() {
+            Some(space) if self.waiting => space,
             Some(space) => format!("{count} · {space}"),
+            None if self.waiting => String::new(),
             None => count,
         };
         let width = self.chrome.width - PATH_BAR_CHROME;
@@ -1157,12 +1159,14 @@ impl Pane {
         }
         // Column view draws its own bounds and rectangle in the keys' column.
         let in_columns = self.layout() == View::Columns
+            && !self.waiting
             && self.error.is_none()
             && self.unavailable.is_none()
             && self.organizing.is_none()
             && !self.showing_overview()
             && self.preview.is_none();
         let list = match &self.error {
+            _ if self.waiting => self.skeleton(cx),
             _ if self.unavailable.is_some() => self.unavailable_view(cx).into_any_element(),
             Some(error) => div()
                 .flex_1()

@@ -1110,3 +1110,154 @@ impl Pane {
         )
     }
 }
+
+/// How much of the widest bar each placeholder row's name fills, so the
+/// rows read as names rather than a pattern.
+const SKELETON_NAMES: [f32; 12] = [
+    0.55, 0.8, 0.4, 0.7, 0.5, 0.9, 0.45, 0.65, 0.6, 0.35, 0.75, 0.5,
+];
+
+/// A placeholder for text `size` tall and `width` wide.
+fn bar(width: f32, size: f32) -> Div {
+    div()
+        .w(px(width))
+        .max_w_full()
+        .h(px((size * 0.75).round()))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(content(0.08))
+}
+
+/// A placeholder for an icon `side` across.
+fn icon_bar(side: f32) -> Div {
+    div()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px(theme::radius_thumb()))
+        .bg(content(0.08))
+}
+
+/// Each placeholder row fades toward the bottom, since how many there'll be
+/// isn't known.
+fn fading(ix: usize) -> f32 {
+    1. - ix as f32 / SKELETON_NAMES.len() as f32
+}
+
+impl Pane {
+    /// What stands in for a folder's rows while a slow listing loads, laid
+    /// out as the view it's in: list rows, grid cells or a column. It's
+    /// still, so it costs nothing however long the volume takes.
+    pub(in crate::browser) fn skeleton(&self, cx: &App) -> AnyElement {
+        let prefs = cx.global::<Preferences>();
+        let (row_height, icon_size, text_size) = prefs.row_size.metrics();
+        let shown = div()
+            .id("skeleton")
+            .role(gpui::Role::ProgressIndicator)
+            .aria_label("Loading")
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden();
+        match self.layout() {
+            View::List => {
+                let (date, size, kind) = columns(self.chrome.width);
+                let rows = SKELETON_NAMES.iter().enumerate().map(|(ix, name)| {
+                    div()
+                        .h(px(row_height))
+                        .px(px(theme::PANE_INSET - theme::CARD_PADDING))
+                        .rounded(px(theme::radius_row()))
+                        .when(ix % 2 == 1, |d| d.bg(content(0.03)))
+                        .opacity(fading(ix))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().size(px(14.)).flex_shrink_0())
+                                .child(icon_bar(icon_size))
+                                .child(bar(240. * name, text_size)),
+                        )
+                        .when(date, |d| {
+                            d.child(column(180., false).child(bar(110., text_size)))
+                        })
+                        .when(size, |d| {
+                            let wide = if ix % 3 == 0 { 32. } else { 48. };
+                            d.child(
+                                column(80., true)
+                                    .flex()
+                                    .justify_end()
+                                    .child(bar(wide, text_size)),
+                            )
+                        })
+                        .when(kind, |d| {
+                            d.child(column(110., false).child(bar(50. + 40. * name, text_size)))
+                        })
+                });
+                shown
+                    .p(px(theme::CARD_PADDING))
+                    .children(rows)
+                    .into_any_element()
+            }
+            View::Grid => {
+                let (side, label) = (prefs.grid_icon as f32, prefs.grid_label.metrics().2);
+                let cell_height = grid_cell(prefs.grid_icon).1;
+                let wide = self.chrome.width - self.grid_inset.get();
+                let (across, cell_width) = grid_layout(wide, prefs.grid_icon);
+                let lines = (0..3).map(|line| {
+                    let cells = (0..across).map(move |at| {
+                        let name = SKELETON_NAMES[(line * across + at) % SKELETON_NAMES.len()];
+                        div()
+                            .w(px(cell_width))
+                            .h(px(cell_height))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(6.))
+                            .pt(px(8.))
+                            .child(div().p_1().child(icon_bar(side)))
+                            .child(bar((side * (0.5 + name / 2.)).min(cell_width - 20.), label))
+                    });
+                    div()
+                        .flex()
+                        .px_1()
+                        .opacity(1. - line as f32 / 3.)
+                        .children(cells)
+                });
+                shown.p_1().children(lines).into_any_element()
+            }
+            View::Columns => {
+                let rows = SKELETON_NAMES.iter().enumerate().map(|(ix, name)| {
+                    div().w_full().pb(px(theme::ROW_GAP)).child(
+                        div()
+                            .h(px(row_height))
+                            .px(px(theme::PANE_INSET - theme::CARD_PADDING))
+                            .opacity(fading(ix))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon_bar(icon_size))
+                            .child(bar((COLUMN_WIDTH - 64.) * name, text_size)),
+                    )
+                });
+                shown
+                    .flex()
+                    .child(
+                        div()
+                            .w(px(COLUMN_WIDTH))
+                            .h_full()
+                            .flex_shrink_0()
+                            .border_r_1()
+                            .border_color(content(0.06))
+                            .map(theme::inset_rows)
+                            .children(rows),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
