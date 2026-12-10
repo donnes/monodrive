@@ -9,7 +9,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![
+        let mut groups = vec![
             group(
                 "Files",
                 None,
@@ -122,7 +122,6 @@ impl SettingsView {
                     ),
                 ],
             ),
-            group(finder::GROUP, None, vec![self.show_in_finder(cx)]),
             self.localsend_group(p, cx),
             self.updates_group(p, cx),
             group(
@@ -132,6 +131,8 @@ impl SettingsView {
                     "Share anonymous usage",
                     Some(if cfg!(target_os = "macos") {
                         "Sends PostHog the app and macOS versions with a random ID each launch. Never your files."
+                    } else if cfg!(windows) {
+                        "Sends PostHog the app and Windows versions with a random ID each launch. Never your files."
                     } else {
                         "Sends PostHog the app and Linux versions with a random ID each launch. Never your files."
                     }),
@@ -148,7 +149,12 @@ impl SettingsView {
                     ),
                 )],
             ),
-        ]
+        ];
+        if finder::AVAILABLE {
+            let file_browser = group(finder::GROUP, None, vec![self.show_in_finder(cx)]);
+            groups.insert(1, file_browser);
+        }
+        groups
     }
 
     /// Receiving with LocalSend: whether, where to, and with what PIN. The

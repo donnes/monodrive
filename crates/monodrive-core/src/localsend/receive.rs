@@ -644,7 +644,7 @@ fn place(planned: &Planned, temp: &Path) -> Result<PathBuf, String> {
 /// What Gatekeeper reads to ask before an app or script from the network
 /// first runs.
 fn quarantine(path: &Path) {
-    use std::os::unix::ffi::OsStrExt;
+    use crate::os_ext::OsStrExt;
     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return;
     };

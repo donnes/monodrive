@@ -709,7 +709,7 @@ fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
-    let _held = disk::lock(&lock, libc::LOCK_EX).map_err(fail)?;
+    let _held = disk::lock(&lock, disk::LOCK_EX).map_err(fail)?;
     change()
 }
 

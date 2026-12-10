@@ -4,25 +4,36 @@
 
 use crate::cloud::Availability;
 use crate::entries::{Kind, each_item};
+use crate::os_ext::MetadataExt;
+use crate::os_ext::OsStrExt;
 use caseless::Caseless;
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use unicode_normalization::UnicodeNormalization;
 
 #[cfg_attr(target_os = "macos", path = "disk/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "disk/linux.rs")]
+#[cfg_attr(windows, path = "disk/windows.rs")]
 mod platform;
+#[cfg(unix)]
+pub(crate) use libc::{LOCK_EX, LOCK_NB};
+#[cfg(unix)]
+pub(crate) use platform::peer_uid;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::swap;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
-pub(crate) use platform::{barrier, clones, lock, peer_uid, set_xattr, unshared, xattr};
+pub(crate) use platform::{barrier, clones, lock, set_xattr, unshared, xattr};
+/// `flock`'s operations, which `lock` takes everywhere.
+#[cfg(windows)]
+pub(crate) const LOCK_EX: i32 = 2;
+#[cfg(windows)]
+pub(crate) const LOCK_NB: i32 = 4;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
 #[cfg(target_os = "linux")]
@@ -228,7 +239,7 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     };
     // A volume that won't respell a name in place sees `to` as taken, by
     // the item itself, so there's nothing to replace.
-    if error.raw_os_error() == Some(libc::EEXIST) && respelled(from, to) && id(to) == id(from) {
+    if error.kind() == io::ErrorKind::AlreadyExists && respelled(from, to) && id(to) == id(from) {
         return std::fs::rename(from, to);
     }
     Err(error)
@@ -292,8 +303,31 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// The volume `path` is on.
+#[cfg(unix)]
 pub fn volume(path: &Path) -> io::Result<u64> {
     std::fs::symlink_metadata(path).map(|meta| meta.dev())
+}
+
+/// The volume `path` is on: its drive letter, or a hash of its share.
+#[cfg(windows)]
+pub fn volume(path: &Path) -> io::Result<u64> {
+    use std::path::{Component, Prefix};
+    std::fs::symlink_metadata(path)?;
+    let absolute = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+        return Err(io::Error::other("a path with no drive"));
+    };
+    Ok(match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            u64::from(letter.to_ascii_uppercase())
+        }
+        _ => {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            prefix.as_os_str().hash(&mut hash);
+            hash.finish()
+        }
+    })
 }
 
 /// `name` as a volume compares names: whatever its Unicode normalization,
@@ -354,8 +388,13 @@ impl Drop for Lock {
         // Closing the file isn't enough: a process being spawned holds a
         // copy of every open file until it starts, and the lock stays
         // with that copy.
+        #[cfg(unix)]
         // SAFETY: the file is open for the call.
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN)
+        };
+        #[cfg(windows)]
+        let _ = self.0.unlock();
     }
 }
 
@@ -388,6 +427,7 @@ pub(crate) fn numbered_name(name: &str, n: u32) -> String {
 
 /// Waits for the child `pid` to exit without reaping it, so its pid can't
 /// be reused before `stop` or `wait` reaps it.
+#[cfg(unix)]
 pub(crate) fn exited(pid: libc::id_t) {
     loop {
         // SAFETY: `info` is a valid siginfo_t for waitid to fill.
@@ -400,8 +440,38 @@ pub(crate) fn exited(pid: libc::id_t) {
     }
 }
 
+/// Waits for the child `pid` to exit; the `Child` holding its handle keeps
+/// the pid from being reused meanwhile.
+#[cfg(windows)]
+pub(crate) fn exited(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: plain calls on a handle opened and closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !process.is_null() {
+            WaitForSingleObject(process, INFINITE);
+            CloseHandle(process);
+        }
+    }
+}
+
+/// Windows runs what its extension says it can.
+#[cfg(windows)]
 pub(crate) fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
+    let runs = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        ["exe", "com", "bat", "cmd"]
+            .iter()
+            .any(|runnable| ext.eq_ignore_ascii_case(runnable))
+    });
+    runs && std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+#[cfg(unix)]
+pub(crate) fn executable(path: &Path) -> bool {
+    use crate::os_ext::PermissionsExt;
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }

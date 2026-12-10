@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "cloud/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "cloud/linux.rs")]
+#[cfg_attr(windows, path = "cloud/windows.rs")]
 mod platform;
 pub use platform::{
     HERE, download, folders, free_space, fully_downloaded, progress, remove_download,
@@ -120,7 +121,7 @@ fn readable(path: &Path, availability: Availability) -> Result<(), String> {
 /// Reading `path` failed with `e`: as `not_downloaded` when `without_downloads`
 /// stopped it from downloading.
 pub fn read_error(path: &Path, e: &std::io::Error) -> String {
-    if e.raw_os_error() == Some(libc::EDEADLK) {
+    if cfg!(unix) && e.raw_os_error() == Some(libc::EDEADLK) {
         not_downloaded(path)
     } else {
         format!("{}: {e}", path.display())

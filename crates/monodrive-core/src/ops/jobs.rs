@@ -19,17 +19,19 @@ use crate::Origin;
 use crate::archives::{self, Archive, Make};
 use crate::cloud;
 use crate::disk::{self, FileId, Stamp};
+use crate::os_ext::{FileTypeExt, MetadataExt};
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
 use crate::worktrees;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::os::unix::fs::FileTypeExt;
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 /// At most this many jobs copy at once; the rest wait their turn.
 const RUNNING: usize = 2;

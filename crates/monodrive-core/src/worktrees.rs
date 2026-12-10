@@ -3,10 +3,10 @@
 //! keeps only the repositories the user registered, in places.json.
 
 use crate::disk::{executable, exited};
+use crate::os_ext::OsStrExt;
 use crate::places::{self, Registration};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -791,11 +791,11 @@ fn link(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
 /// What `link` reads, before following it, so it names a path that may be
 /// gone.
 fn linked(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(file)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let opened = options.open(file)?;
     let shown = file.display();
     if !opened.metadata()?.is_file() {
         let why = format!("{shown} isn't a regular file.");

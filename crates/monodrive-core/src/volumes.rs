@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "volumes/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "volumes/linux.rs")]
+#[cfg_attr(windows, path = "volumes/windows.rs")]
 mod platform;
 use platform::FIXED_DISKS_EJECT;
 pub use platform::{Watch, watch};

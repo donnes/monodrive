@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg_attr(target_os = "macos", path = "servers/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "servers/linux.rs")]
+#[cfg_attr(windows, path = "servers/windows.rs")]
 mod platform;
 pub use platform::mount;
 

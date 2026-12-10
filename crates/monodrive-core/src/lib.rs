@@ -15,6 +15,7 @@ pub mod naming;
 #[cfg(target_os = "linux")]
 pub mod omarchy;
 pub mod ops;
+pub(crate) mod os_ext;
 pub mod overview;
 pub mod paths;
 pub mod places;
@@ -68,19 +69,23 @@ macro_rules! this_computer {
 
 pub const DEV: bool = option_env!("MONODRIVE_VERSION").is_none();
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 const INSTALLED: &str = "Monodrive";
 #[cfg(target_os = "linux")]
 const INSTALLED: &str = "monodrive";
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 const NAME: &str = if DEV { "Monodrive (Dev)" } else { INSTALLED };
 #[cfg(target_os = "linux")]
 const NAME: &str = if DEV { "monodrive-dev" } else { INSTALLED };
 
 /// Where apps keep each user's data: `~/Library/Application Support` on
-/// macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux.
+/// macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux, and
+/// `%LOCALAPPDATA%` on Windows.
 pub fn data_home() -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    }
     let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
     if cfg!(target_os = "macos") {
         return Some(home.join("Library/Application Support"));
@@ -136,9 +141,10 @@ pub fn seed_dev_support() {
 /// does, to `~/Library/Logs/Monodrive/monodrive.log`, where Console finds it,
 /// or on Linux to `$XDG_STATE_HOME/monodrive/monodrive.log`.
 /// fsearch reports there each time it relists the disk, and why.
+#[cfg(unix)]
 pub fn log_to_file() {
+    use crate::os_ext::MetadataExt;
     use std::os::fd::{AsFd, AsRawFd};
-    use std::os::unix::fs::MetadataExt;
     const KEEP: u64 = 4 << 20;
     let discarded = std::fs::metadata("/dev/null").is_ok_and(|null| {
         std::io::stderr()
@@ -177,6 +183,10 @@ pub fn log_to_file() {
         unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) };
     }
 }
+
+/// A Windows app keeps the stderr it started with.
+#[cfg(windows)]
+pub fn log_to_file() {}
 
 /// `~` and `~/rest` resolved against `$HOME`; other paths unchanged.
 pub fn expand_home(path: &str) -> std::path::PathBuf {

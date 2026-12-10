@@ -20,9 +20,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 # Decodes and bakes background effects; GPUI's features decide the formats.
 image = { version = "0.25", default-features = false }
-# The user's ID for launchctl, and when the process started for the
-# `profile` feature's launch time.
-libc = "0.2"
 # The preview's Markdown and colored text. Syntect's pure-Rust regex engine
 # keeps a C library out of the build; bat's syntaxes, through two-face, load
 # only when a file needs them.
@@ -47,6 +44,11 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 [[bench]]
 name = "scrolling"
 harness = false
+
+[target.'cfg(unix)'.dependencies]
+# The user's ID for launchctl, and when the process started for the
+# `profile` feature's launch time.
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Draws icon themes' SVGs; GPUI already builds it.

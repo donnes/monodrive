@@ -326,7 +326,9 @@ impl Focusable for SettingsView {
 impl SettingsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::find_terminals(cx);
-        Self::ask_finder(None, cx);
+        if finder::AVAILABLE {
+            Self::ask_finder(None, cx);
+        }
         Self {
             terminals: vec![Terminal::DEFAULT],
             finder: None,

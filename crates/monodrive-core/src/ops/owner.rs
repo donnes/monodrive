@@ -6,19 +6,27 @@ use super::jobs::{self, Shared};
 use super::{Engine, JOURNAL, Job, Outcome, Paths, Request, Submission};
 use crate::Origin;
 use crate::disk::{Watch, lock};
+use crate::os_ext::CommandExt as _;
+#[cfg(unix)]
+use crate::os_ext::{MetadataExt, PermissionsExt};
 use crate::remote::{Connector, ssh};
 use crate::user_commands::{self, Run, Runs};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::io::AsRawSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 const SOCKET: &str = "owner.sock";
 /// Held by the running owner, so there's only ever one.
@@ -80,13 +88,14 @@ impl Owner {
     pub fn bind_with(paths: Paths, connector: Connector) -> Result<Self, String> {
         let dir = paths.state.clone();
         private_dir(&dir)?;
-        let lock = lock(&dir.join(LOCK), libc::LOCK_EX | libc::LOCK_NB).map_err(|e| {
-            if e.kind() == io::ErrorKind::WouldBlock {
-                format!("Another Monodrive owner is running for {}.", dir.display())
-            } else {
-                format!("{}: {e}", dir.join(LOCK).display())
-            }
-        })?;
+        let lock =
+            lock(&dir.join(LOCK), crate::disk::LOCK_EX | crate::disk::LOCK_NB).map_err(|e| {
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    format!("Another Monodrive owner is running for {}.", dir.display())
+                } else {
+                    format!("{}: {e}", dir.join(LOCK).display())
+                }
+            })?;
         let engine = Engine::open(paths.clone())?;
         let socket = dir.join(SOCKET);
         let fail = |e: io::Error| format!("{}: {e}", socket.display());
@@ -127,38 +136,27 @@ impl Owner {
                 (true, false, false) => FIRST_CLIENT_MS,
                 _ => -1,
             };
-            let mut fds: Vec<libc::pollfd> = [self.listener.as_raw_fd(), self.woken.as_raw_fd()]
+            let sockets: Vec<_> = [raw(&self.listener), raw(&self.woken)]
                 .into_iter()
-                .chain(clients.iter().map(|client| client.get_ref().as_raw_fd()))
-                .map(|fd| libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                })
+                .chain(clients.iter().map(|client| raw(client.get_ref())))
                 .collect();
-            // SAFETY: `fds` holds `fds.len()` initialized pollfds.
-            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
-            if ready < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(e);
-            }
-            if ready == 0 {
-                return Ok(());
-            }
-            if fds[1].revents != 0 {
+            let fds = match readable(&sockets, timeout) {
+                Ok(Some(fds)) => fds,
+                Ok(None) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if fds[1] {
                 let mut drained = [0; 64];
                 while io::Read::read(&mut self.woken, &mut drained).is_ok_and(|n| n > 0) {}
             }
             // From the end, so dropping a client keeps the others' places.
             for at in (0..clients.len()).rev() {
-                if fds[at + 2].revents != 0 && !self.answer(&mut clients[at]) {
+                if fds[at + 2] && !self.answer(&mut clients[at]) {
                     clients.swap_remove(at);
                 }
             }
-            if fds[0].revents != 0 {
+            if fds[0] {
                 loop {
                     match self.listener.accept() {
                         Ok((stream, _)) => {
@@ -245,8 +243,62 @@ impl Drop for Owner {
     }
 }
 
+#[cfg(unix)]
+fn raw(socket: &impl AsRawFd) -> i32 {
+    socket.as_raw_fd()
+}
+
+#[cfg(windows)]
+fn raw(socket: &impl AsRawSocket) -> usize {
+    socket.as_raw_socket() as usize
+}
+
+/// Which of `sockets` have something to read, waiting up to `timeout` ms
+/// (forever when negative); `None` when none did in time.
+#[cfg(unix)]
+fn readable(sockets: &[i32], timeout: i32) -> io::Result<Option<Vec<bool>>> {
+    let mut fds: Vec<libc::pollfd> = sockets
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    // SAFETY: `fds` holds `fds.len()` initialized pollfds.
+    match unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } {
+        n if n < 0 => Err(io::Error::last_os_error()),
+        0 => Ok(None),
+        _ => Ok(Some(fds.iter().map(|fd| fd.revents != 0).collect())),
+    }
+}
+
+/// Which of `sockets` have something to read, waiting up to `timeout` ms
+/// (forever when negative); `None` when none did in time.
+#[cfg(windows)]
+fn readable(sockets: &[usize], timeout: i32) -> io::Result<Option<Vec<bool>>> {
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+    let mut fds: Vec<WSAPOLLFD> = sockets
+        .iter()
+        .map(|&fd| WSAPOLLFD {
+            fd,
+            events: POLLRDNORM,
+            revents: 0,
+        })
+        .collect();
+    // SAFETY: `fds` holds `fds.len()` initialized WSAPOLLFDs.
+    match unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout) } {
+        n if n < 0 => Err(io::Error::last_os_error()),
+        0 => Ok(None),
+        _ => Ok(Some(fds.iter().map(|fd| fd.revents != 0).collect())),
+    }
+}
+
 /// A connection from this user, ready to read; `None` from anyone else.
+/// Windows' Unix sockets say nothing of the peer: only this user can reach
+/// the socket, in their own `%LOCALAPPDATA%`.
 fn accepted(stream: UnixStream) -> Option<BufReader<UnixStream>> {
+    #[cfg(unix)]
     if crate::disk::peer_uid(&stream) != Some(euid()) {
         return None;
     }
@@ -255,12 +307,20 @@ fn accepted(stream: UnixStream) -> Option<BufReader<UnixStream>> {
     Some(BufReader::new(stream))
 }
 
+#[cfg(unix)]
 fn euid() -> libc::uid_t {
     // SAFETY: geteuid has no preconditions.
     unsafe { libc::geteuid() }
 }
 
+/// Creates `dir` if needed. `%LOCALAPPDATA%` is already the user's alone.
+#[cfg(windows)]
+fn private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 /// Creates `dir` if needed and makes it this user's alone.
+#[cfg(unix)]
 fn private_dir(dir: &Path) -> Result<(), String> {
     let fail = |e: io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(fail)?;
@@ -461,7 +521,7 @@ fn connect(paths: &Paths, exe: Option<&Path>) -> io::Result<UnixStream> {
         ));
     };
     private_dir(&paths.state).map_err(io::Error::other)?;
-    let _starting = lock(&paths.state.join(STARTING), libc::LOCK_EX)?;
+    let _starting = lock(&paths.state.join(STARTING), crate::disk::LOCK_EX)?;
     // Another client may have started one while this one waited.
     if let Ok(stream) = UnixStream::connect(&socket) {
         return Ok(stream);
@@ -474,7 +534,7 @@ fn connect(paths: &Paths, exe: Option<&Path>) -> io::Result<UnixStream> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
+        .detached()
         .spawn()?;
     let mut said = String::new();
     if let Some(out) = owner.stdout.take() {

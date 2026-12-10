@@ -6,10 +6,10 @@
 
 use super::{Make, Plan, check_name, plan_into_new, plan_new};
 use crate::disk::{self, FileId, Stamp};
+use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How many files must share a name's start before they count as a series.

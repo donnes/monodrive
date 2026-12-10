@@ -257,7 +257,7 @@ fn push_natural_key(name: &str, key: &mut Vec<u8>) {
 /// `.DS_Store` and `.localized`, and the `.Trash-<uid>` folders Linux keeps a
 /// volume's Trash in, stay out even with `show_hidden`.
 pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<Vec<Entry>> {
-    use std::os::unix::ffi::OsStrExt;
+    use crate::os_ext::OsStrExt;
     let mut entries = Vec::new();
     each_item(dir, |item| {
         let Ok(item) = item else { return Ok(()) };
@@ -310,6 +310,7 @@ pub(crate) struct Item<'a> {
 
 #[cfg_attr(target_os = "macos", path = "entries/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "entries/linux.rs")]
+#[cfg_attr(windows, path = "entries/windows.rs")]
 mod platform;
 pub(crate) use platform::each_item;
 

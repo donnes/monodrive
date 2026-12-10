@@ -12,6 +12,7 @@ use std::path::Path;
 
 #[cfg_attr(target_os = "macos", path = "naming/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "naming/linux.rs")]
+#[cfg_attr(windows, path = "naming/windows.rs")]
 mod platform;
 
 /// How much of a file is read, which is enough for a title or a first sentence.

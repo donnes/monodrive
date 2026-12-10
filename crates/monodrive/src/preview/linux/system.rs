@@ -1,5 +1,5 @@
 //! A file the preview has no reader for draws in Quick Look's view on
-//! macOS. Linux has no such view, so none is ever made.
+//! macOS. Linux and Windows have no such view, so none is ever made.
 
 use gpui::{Bounds, Pixels, Window};
 use std::path::Path;

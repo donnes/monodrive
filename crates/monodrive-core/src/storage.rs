@@ -8,12 +8,14 @@
 
 use crate::disk::{self, FileId, Stamp};
 use crate::ops::{self, Request, Seen};
+use crate::os_ext::MetadataExt;
 use crate::sizes::{self, Met};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io::Read;
-use std::os::unix::fs::{FileExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -631,7 +633,7 @@ fn digest(
     } else {
         let sample = &mut buffer[..SAMPLE as usize];
         for at in [0, size / 2 - SAMPLE / 2, size - SAMPLE] {
-            if let Err(e) = f.read_exact_at(sample, at) {
+            if let Err(e) = read_exact_at(&f, sample, at) {
                 return Ok(Err(fail(e)));
             }
             hasher.update(sample);
@@ -784,3 +786,23 @@ impl Cleanup {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    file.read_exact_at(buf, at)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut at: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, at)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buf = &mut buf[n..];
+                at += n as u64;
+            }
+        }
+    }
+    Ok(())
+}

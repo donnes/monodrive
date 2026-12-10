@@ -14,6 +14,7 @@
 
 #[cfg_attr(target_os = "macos", path = "overview/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "overview/linux.rs")]
+#[cfg_attr(windows, path = "overview/windows.rs")]
 mod layout;
 
 use crate::Origin;
@@ -33,6 +34,7 @@ use layout::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -641,10 +643,19 @@ fn evidence(env: &Env, dir: &Path) -> Option<Evidence> {
 fn cargo_building(target: &Path) -> bool {
     let locked = |lock: PathBuf| {
         std::fs::File::open(lock).is_ok_and(|file| {
-            // SAFETY: the descriptor is open for this call, and closing the
-            // file releases what it took.
-            let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
-            taken != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+            #[cfg(unix)]
+            {
+                // SAFETY: the descriptor is open for this call, and closing the
+                // file releases what it took.
+                let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+                taken != 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+            }
+            #[cfg(windows)]
+            matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
         })
     };
     let folders = |dir: &Path| -> Vec<PathBuf> {

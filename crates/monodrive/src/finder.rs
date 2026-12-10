@@ -3,7 +3,7 @@
 //! files to show, which land in the window in front. `docs/finder.md` has why
 //! it works this way. On Linux: being the app that opens folders, answering
 //! other apps' Show in Folder over D-Bus, and taking what a second launch
-//! asks for, so one copy runs.
+//! asks for, so one copy runs. Windows has none of it.
 
 use crate::workspace;
 use gpui::{App, Global};
@@ -11,10 +11,15 @@ use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "finder/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "finder/linux.rs")]
+#[cfg_attr(windows, path = "finder/windows.rs")]
 mod platform;
 #[cfg(target_os = "macos")]
 pub use platform::reveal;
 pub use platform::{GROUP, OFFER, claim, set, status};
+
+/// Whether Monodrive can become the default file browser. Where it can't,
+/// nothing offers it, so `status` and `set` are never reached.
+pub const AVAILABLE: bool = !cfg!(windows);
 
 /// Who gets other apps' Show in Finder.
 #[derive(Clone, Debug, PartialEq, Eq)]

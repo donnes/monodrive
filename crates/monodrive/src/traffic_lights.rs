@@ -5,5 +5,6 @@
 
 #[cfg_attr(target_os = "macos", path = "traffic_lights/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "traffic_lights/linux.rs")]
+#[cfg_attr(windows, path = "traffic_lights/windows.rs")]
 mod platform;
 pub use platform::*;

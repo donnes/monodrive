@@ -62,6 +62,17 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["io-util", "net"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
+[target.'cfg(windows)'.dependencies]
+# Decodes pictures for thumbnails and previews.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+# Local time, which Windows' C library has no `localtime_r` or `mktime` for.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Drives, free space and renames that never replace.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+# Unix sockets, which Windows has but std doesn't offer there: the operation
+# owner's.
+uds_windows = "1.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Decodes pictures for thumbnails and previews, as ImageIO does on macOS.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }

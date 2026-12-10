@@ -6,10 +6,10 @@
 //! being downloaded, and a placeholder folder isn't listed.
 
 use crate::cloud::Availability;
+use crate::os_ext::MetadataExt;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -126,7 +126,7 @@ pub(crate) fn gated() -> Vec<PathBuf> {
 }
 
 fn paths(gated: Vec<Vec<u8>>) -> Vec<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
+    use crate::os_ext::OsStringExt;
     gated
         .into_iter()
         .map(|path| OsString::from_vec(path).into())
@@ -428,7 +428,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::os_ext::PermissionsExt;
 
     fn write(path: &Path, bytes: usize) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

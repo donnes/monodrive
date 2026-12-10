@@ -4,15 +4,20 @@
 
 #[cfg_attr(target_os = "macos", path = "updates/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "updates/linux.rs")]
+#[cfg_attr(windows, path = "updates/windows.rs")]
 mod platform;
 
 pub use platform::{install, installed_app, restart_into};
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::io::{Read, Write};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+    process::{Child, Stdio},
+};
 
 const RELEASES: &str = "https://api.github.com/repos/donnes/monodrive/releases?per_page=100";
 
@@ -211,6 +216,7 @@ pub fn saved_channel() -> Channel {
 
 /// Saves the download to `to`. curl writes it to a pipe, so the bytes can be
 /// counted as they arrive.
+#[cfg(unix)]
 fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let mut curl = Command::new("/usr/bin/curl")
         .args(["--fail", "--silent", "--show-error", "--location"])
@@ -245,6 +251,7 @@ fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Resu
 
 /// Writes what `child` prints to `to`, telling `arrived` the bytes so far
 /// after each read.
+#[cfg(unix)]
 fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<(), String> {
     let mut output = child.stdout.take().ok_or("curl printed nothing.")?;
     let mut file = File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -268,6 +275,7 @@ fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<()
     clippy::disallowed_methods,
     reason = "Only the updater's own downloads and the app it just replaced come here, none of them the user's files."
 )]
+#[cfg(unix)]
 fn clear(path: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

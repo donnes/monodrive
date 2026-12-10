@@ -26,7 +26,6 @@ use monodrive_core::localsend::Device;
 use monodrive_core::remote::RemotePath;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -281,7 +280,7 @@ pub(in crate::browser) fn device_of(drives: Option<&Arc<dyn Drives>>, path: &Pat
     match drives {
         Some(drives) if drives.needs_consent(path) => None,
         Some(drives) => drives.device(path),
-        None => std::fs::metadata(path).ok().map(|meta| meta.dev()),
+        None => crate::system::device(path),
     }
 }
 

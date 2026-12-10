@@ -18,6 +18,7 @@ pub struct App {
 
 #[cfg_attr(target_os = "macos", path = "apps/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "apps/linux.rs")]
+#[cfg_attr(windows, path = "apps/windows.rs")]
 mod platform;
 #[cfg(target_os = "linux")]
 pub use platform::icon_names;

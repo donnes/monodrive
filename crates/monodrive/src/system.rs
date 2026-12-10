@@ -16,9 +16,21 @@ use monodrive_core::search::Search;
 use monodrive_core::servers::{self, Cancel, Prompt};
 use monodrive_core::volumes::{self, Volume};
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+
+/// The device holding where `path` leads.
+#[cfg(unix)]
+pub fn device(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|meta| meta.dev())
+}
+
+/// The volume holding where `path` leads.
+#[cfg(windows)]
+pub fn device(path: &Path) -> Option<u64> {
+    monodrive_core::disk::volume(&std::fs::canonicalize(path).ok()?).ok()
+}
 
 /// What the system does for the window. Views reach it through `Places`, so
 /// their tests list a made-up set of volumes and never mount or eject
@@ -37,7 +49,7 @@ pub trait Drives: Send + Sync {
     /// Which volume holds where `path` leads, by the device its folder is on.
     /// Call it off the UI thread.
     fn device(&self, path: &Path) -> Option<u64> {
-        std::fs::metadata(path).ok().map(|meta| meta.dev())
+        device(path)
     }
     /// The cloud folders on this Mac.
     fn cloud(&self) -> Vec<CloudFolder>;

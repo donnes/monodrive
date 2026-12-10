@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 #[cfg_attr(target_os = "macos", path = "quick_look/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "quick_look/linux.rs")]
+#[cfg_attr(windows, path = "quick_look/windows.rs")]
 mod platform;
 pub use platform::Panel;
 

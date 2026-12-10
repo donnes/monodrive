@@ -133,8 +133,8 @@ pub fn allowed() -> bool {
     })
 }
 
-/// Linux's notification daemons show what any app sends.
-#[cfg(target_os = "linux")]
+/// Linux's notification daemons and Windows' toasts ask no permission first.
+#[cfg(not(target_os = "macos"))]
 pub fn allowed() -> bool {
     true
 }

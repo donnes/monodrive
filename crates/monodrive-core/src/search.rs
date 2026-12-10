@@ -625,6 +625,34 @@ impl Day {
 
     /// Local midnight `after` days past this day's, in seconds from the
     /// epoch, so a day across a daylight saving change keeps its length.
+    #[cfg(windows)]
+    fn start(&self, now: i64, after: i32) -> i64 {
+        use chrono::{Datelike, Local, NaiveDate, TimeZone};
+        let today = chrono::DateTime::from_timestamp(now, 0).map_or_else(
+            || Local::now().date_naive(),
+            |t| t.with_timezone(&Local).date_naive(),
+        );
+        let day = match *self {
+            Day::Today => Some(today),
+            Day::Yesterday => today.pred_opt(),
+            Day::Date { year, month, day } => {
+                NaiveDate::from_ymd_opt(year, u32::from(month), u32::from(day))
+            }
+        }
+        .and_then(|day| day.checked_add_signed(chrono::TimeDelta::days(i64::from(after))))
+        .unwrap_or(today);
+        let midnight = day.and_hms_opt(0, 0, 0).unwrap_or_default();
+        Local
+            .from_local_datetime(&midnight)
+            .earliest()
+            .map_or(i64::from(day.num_days_from_ce()) * 86_400, |t| {
+                t.timestamp()
+            })
+    }
+
+    /// Local midnight `after` days past this day's, in seconds from the
+    /// epoch, so a day across a daylight saving change keeps its length.
+    #[cfg(unix)]
     fn start(&self, now: i64, after: i32) -> i64 {
         // SAFETY: an all-zero tm is valid; localtime_r and mktime write only
         // into it.

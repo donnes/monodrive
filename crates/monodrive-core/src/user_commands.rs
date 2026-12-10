@@ -6,18 +6,23 @@
 
 use crate::Origin;
 use crate::disk::{executable, exited};
+use crate::os_ext::CommandExt as _;
+use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::ops::RangeInclusive;
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 /// An argument that stands for every selected path, each its own argument.
 pub const PATHS: &str = "{paths}";
@@ -583,7 +588,8 @@ impl Live {
     /// it. Stopping it, on cancel, at the timeout, or when it has exited
     /// but something it started still holds its output, sends SIGTERM to
     /// the group, then SIGKILL after `GRACE`. Whatever is left in the group
-    /// once it has exited gets SIGKILL too.
+    /// once it has exited gets SIGKILL too. On Windows only the program
+    /// itself is stopped, not what it started.
     fn invoke(
         self: &Arc<Self>,
         invocation: &Invocation,
@@ -617,7 +623,7 @@ impl Live {
             .stdin(Stdio::null())
             .stdout(writer)
             .stderr(errors)
-            .process_group(0);
+            .detached();
         let spawned = command.spawn();
         // It holds the pipe's write end, which must close for the output
         // to end.
@@ -627,9 +633,12 @@ impl Live {
             Err(e) => return fail(e),
         };
         let pid = child.id();
+        #[cfg(unix)]
         let Ok(group) = libc::pid_t::try_from(pid) else {
             return Ended::Failed(format!("Couldn't run {shown}: its pid is out of range."));
         };
+        #[cfg(windows)]
+        let group = std::os::windows::io::AsRawHandle::as_raw_handle(&child) as usize;
 
         let (live, closed) = (Arc::clone(self), tx.clone());
         std::thread::spawn(move || {
@@ -655,7 +664,7 @@ impl Live {
         let mut grace: Option<Instant> = None;
         let term = |grace: &mut Option<Instant>| {
             if grace.is_none() {
-                signal(group, libc::SIGTERM);
+                stop(group, false);
                 *grace = Instant::now().checked_add(GRACE);
             }
         };
@@ -683,7 +692,7 @@ impl Live {
         }
         // The leader isn't reaped yet, so its group's id can't belong to
         // anyone else.
-        signal(group, libc::SIGKILL);
+        stop(group, true);
         while !done {
             if let Ok(Event::Exited) = rx.recv() {
                 done = true;
@@ -705,7 +714,7 @@ impl Live {
             (Some(why), _) => why,
             (None, Ok(status)) => match status.code() {
                 Some(code) => Ended::Exited(code),
-                None => Ended::Signaled(status.signal().unwrap_or(0)),
+                None => Ended::Signaled(signal_of(status)),
             },
             (None, Err(e)) => Ended::Failed(format!("{shown}: {e}")),
         }
@@ -747,11 +756,37 @@ impl Live {
     }
 }
 
-/// Signals the process group Monodrive made for an invocation.
-fn signal(group: libc::pid_t, sig: libc::c_int) {
+/// Stops the process group Monodrive made for an invocation: SIGTERM, or
+/// SIGKILL when `force`.
+#[cfg(unix)]
+fn stop(group: libc::pid_t, force: bool) {
     // SAFETY: killpg has no memory preconditions; `group` is the group of
     // a child this process hasn't reaped.
-    unsafe { libc::killpg(group, sig) };
+    unsafe { libc::killpg(group, if force { libc::SIGKILL } else { libc::SIGTERM }) };
+}
+
+/// Ends the invocation's process, whose handle `process` is, at once:
+/// Windows has no signal to ask it first.
+#[cfg(windows)]
+fn stop(process: usize, _force: bool) {
+    // SAFETY: the `Child` holding the handle is alive until after this.
+    unsafe {
+        windows_sys::Win32::System::Threading::TerminateProcess(
+            process as windows_sys::Win32::Foundation::HANDLE,
+            1,
+        )
+    };
+}
+
+#[cfg(unix)]
+fn signal_of(status: std::process::ExitStatus) -> i32 {
+    status.signal().unwrap_or(0)
+}
+
+/// Every Windows exit has a code.
+#[cfg(windows)]
+fn signal_of(_status: std::process::ExitStatus) -> i32 {
+    0
 }
 
 /// The owner's runs, newest first: those going and the latest ended.

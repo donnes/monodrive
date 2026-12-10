@@ -1,5 +1,6 @@
 //! Edit mode draws its marks with Core Graphics and exports video through
-//! AVFoundation, so Linux has no tools: the preview never enters it.
+//! AVFoundation, so Linux and Windows have no tools: the preview never
+//! enters it.
 
 use super::{PreviewView, Zoom};
 use gpui::{AnyElement, Bounds, Context, EventEmitter, IntoElement, Pixels, RenderImage, Window};

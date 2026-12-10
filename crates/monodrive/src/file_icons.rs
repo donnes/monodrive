@@ -1,7 +1,7 @@
 //! The icons the system's file manager shows, each rasterized at the pixels
 //! it covers, off the UI thread: Finder's from `NSWorkspace` on macOS, and
 //! the desktop's icon theme on Linux. The Omarchy preset draws flat icons
-//! instead, as Omarchy's own apps do.
+//! instead, as Omarchy's own apps do, and so does Windows.
 //!
 //! Files share one icon per extension. Folders and links are drawn one by
 //! one, since special folders, apps, packages and custom icons depend on the
@@ -17,12 +17,17 @@ use monodrive_core::entries::{Entry, Kind};
 
 #[cfg_attr(target_os = "macos", path = "file_icons/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "file_icons/linux.rs")]
+#[cfg_attr(windows, path = "file_icons/windows.rs")]
 mod platform;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::draw;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Whether the system's icons are drawn. Explorer's aren't yet, so every
+/// look on Windows draws the flat ones.
+const SYSTEM_ICONS: bool = !cfg!(windows);
 
 /// What an icon is drawn from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -209,7 +214,7 @@ pub fn image(
 
 /// The icon Finder shows for an entry.
 pub fn icon(entry: &Entry, side: f32, window: &mut Window, cx: &mut App) -> AnyElement {
-    if theme::omarchy() && !is_app(entry) {
+    if !SYSTEM_ICONS || (theme::omarchy() && !is_app(entry)) {
         return flat(entry.kind, &entry.path, side);
     }
     raster(entry_art(entry), generic_art(entry), side, window, cx)
@@ -252,7 +257,7 @@ pub fn kind_icon(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    if theme::omarchy() {
+    if !SYSTEM_ICONS || theme::omarchy() {
         return flat(kind, path, side);
     }
     let art = match kind {

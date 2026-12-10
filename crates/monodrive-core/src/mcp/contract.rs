@@ -819,6 +819,23 @@ pub fn shown(path: &Path) -> String {
 
 /// ISO 8601 in UTC, to the second. A date too far out for a calendar year
 /// prints as seconds from the epoch.
+#[cfg(windows)]
+pub fn utc(time: SystemTime) -> String {
+    let seconds = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => 0i64
+            .checked_sub_unsigned(before.duration().as_secs())
+            .unwrap_or(i64::MIN),
+    };
+    match chrono::DateTime::from_timestamp(seconds, 0) {
+        Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        None => format!("{seconds} seconds from 1970-01-01T00:00:00Z"),
+    }
+}
+
+/// ISO 8601 in UTC, to the second. A date too far out for a calendar year
+/// prints as seconds from the epoch.
+#[cfg(unix)]
 pub fn utc(time: SystemTime) -> String {
     let seconds: libc::time_t = match time.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),

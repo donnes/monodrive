@@ -2,20 +2,31 @@
 //! other apps paste what Monodrive copies, and the other way round. GPUI's
 //! clipboard reads paths but can't write them. On macOS that's one file URL
 //! an item on the pasteboard; on Linux a `text/uri-list` on the Wayland
-//! clipboard, through wl-clipboard.
+//! clipboard, through wl-clipboard. Windows keeps them in this process.
 
 use gpui::{Image, ImageFormat};
 
 #[cfg_attr(target_os = "macos", path = "pasteboard/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "pasteboard/linux.rs")]
+#[cfg_attr(windows, path = "pasteboard/windows.rs")]
 mod platform;
 pub use platform::*;
+
+#[cfg(not(target_os = "macos"))]
+fn png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
 
 /// A copied picture as a phone's gallery takes it, with its extension:
 /// TIFF and BMP, which macOS's apps copy, become PNG.
 pub fn shareable(image: Image) -> (&'static str, Vec<u8>) {
     match image.format {
-        ImageFormat::Tiff | ImageFormat::Bmp => match platform::png(&image.bytes) {
+        ImageFormat::Tiff | ImageFormat::Bmp => match png(&image.bytes) {
             Some(png) => ("png", png),
             None => (image.format.extension(), image.bytes),
         },

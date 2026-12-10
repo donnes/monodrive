@@ -1,5 +1,5 @@
-//! Video and audio play through AVPlayer on macOS. Linux has no player to
-//! host yet, so none is ever made.
+//! Video and audio play through AVPlayer on macOS. Linux and Windows have no
+//! player to host yet, so none is ever made.
 
 use gpui::{Bounds, Pixels, Window};
 use monodrive_core::edits::Clip;

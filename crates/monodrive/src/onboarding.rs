@@ -502,7 +502,9 @@ impl Onboarding {
         self.step = step;
         if step == Step::Checklist {
             self.read_agents(cx);
-            self.ask_finder(None, cx);
+            if finder::AVAILABLE {
+                self.ask_finder(None, cx);
+            }
         }
         cx.notify();
     }
@@ -934,6 +936,8 @@ impl Onboarding {
                 .text_color(content(0.65))
                 .child(if cfg!(target_os = "macos") {
                             "Sends PostHog the app and macOS versions with a random ID each launch. Never your files."
+                        } else if cfg!(windows) {
+                            "Sends PostHog the app and Windows versions with a random ID each launch. Never your files."
                         } else {
                             "Sends PostHog the app and Linux versions with a random ID each launch. Never your files."
                         }),
@@ -981,8 +985,9 @@ impl Onboarding {
                     .when(cfg!(target_os = "macos"), |d| {
                         d.child(self.access_row(cx)).child(hairline())
                     })
-                    .child(self.finder_row(cx))
-                    .child(hairline())
+                    .when(finder::AVAILABLE, |d| {
+                        d.child(self.finder_row(cx)).child(hairline())
+                    })
                     .child(self.usage_row(cx))
                     .children(agents.into_iter().flat_map(|agent| {
                         [hairline().into_any_element(), agent.into_any_element()]

@@ -6,6 +6,7 @@ use gpui::{App, Bounds, Pixels, Size, Window, point, px};
 
 #[cfg_attr(target_os = "macos", path = "frame/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "frame/linux.rs")]
+#[cfg_attr(windows, path = "frame/windows.rs")]
 mod platform;
 pub use platform::in_front;
 

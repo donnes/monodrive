@@ -4,5 +4,6 @@
 
 #[cfg_attr(target_os = "macos", path = "native_view/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "native_view/linux.rs")]
+#[cfg_attr(windows, path = "native_view/windows.rs")]
 mod platform;
 pub use platform::*;

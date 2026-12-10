@@ -3,16 +3,16 @@
 //! runs off the UI thread under a generation, so moving on drops a stale result.
 
 mod clock;
-#[cfg_attr(target_os = "linux", path = "preview/linux/html.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "preview/linux/html.rs")]
 mod html;
 mod markdown;
-#[cfg_attr(target_os = "linux", path = "preview/linux/media.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "preview/linux/media.rs")]
 mod media;
 mod selection;
 mod syntax;
-#[cfg_attr(target_os = "linux", path = "preview/linux/system.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "preview/linux/system.rs")]
 mod system;
-#[cfg_attr(target_os = "linux", path = "preview/linux/tools.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "preview/linux/tools.rs")]
 mod tools;
 mod zoom;
 

@@ -181,8 +181,8 @@ fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The key never leaves this account.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use crate::os_ext::{DirBuilderExt, OpenOptionsExt};
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -220,6 +220,15 @@ pub fn computer_name() -> String {
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Linux".into())
+}
+
+/// The computer's name, as Windows' network knows it.
+#[cfg(windows)]
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Windows".into())
 }
 
 /// A device that answered, as LocalSend describes it.

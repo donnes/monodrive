@@ -122,15 +122,6 @@ fn encode(path: &std::path::Path) -> String {
     out
 }
 
-pub(super) fn png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let mut png = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
-    Some(png)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

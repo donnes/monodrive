@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const SYSTEM_FONT: &str = ".SystemUIFont";
-const SYSTEM_MONO_FONT: &str = "Menlo";
+const SYSTEM_MONO_FONT: &str = if cfg!(windows) { "Consolas" } else { "Menlo" };
 
 /// The font text is set in: the system's, or the desktop's on the Omarchy
 /// preset.
