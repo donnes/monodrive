@@ -63,7 +63,7 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
     };
     let round = rounds(window);
     window.set_client_corner_radii(if round {
-        Corners::all(px(theme::RADIUS_CARD * window.content_zoom()))
+        Corners::all(px(theme::radius_window() * window.content_zoom()))
     } else {
         Corners::default()
     });
@@ -73,13 +73,13 @@ pub fn frame(root: Div, window: &mut Window) -> AnyElement {
         .into_iter()
         .flatten();
     root.relative()
-        .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
+        .when(round, |d| d.rounded(px(theme::radius_card())))
         .children(grips)
         .child(
             div()
                 .absolute()
                 .inset_0()
-                .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
+                .when(round, |d| d.rounded(px(theme::radius_card())))
                 .border_1()
                 .border_color(content(0.12)),
         )

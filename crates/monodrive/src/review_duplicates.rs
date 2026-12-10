@@ -88,7 +88,7 @@ fn path_row(path: &Path, trashed: bool) -> impl IntoElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family(theme::MONO_FONT)
+                .font_family(theme::mono_font())
                 .text_size(px(theme::TEXT_SMALL))
                 .text_color(ink)
                 .child(crate::format::short_reason(&path.display().to_string(), [])),
@@ -132,7 +132,7 @@ impl Render for ReviewDuplicatesView {
                     .overflow_y_scroll()
                     .px_1()
                     .py_1()
-                    .rounded(px(theme::RADIUS_CARD))
+                    .rounded(px(theme::radius_card()))
                     .bg(content(0.03))
                     .border_1()
                     .border_color(content(0.06))

@@ -53,6 +53,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 [target.'cfg(target_os = "linux")'.dependencies]
 # Decodes pictures for thumbnails and previews, as ImageIO does on macOS.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+# Reads the colors of Omarchy's desktop theme.
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Moves files to the Trash the way Finder does, lists and ejects volumes, and

@@ -17,11 +17,13 @@ Someone moving through files fast, mostly from the keyboard, who chose this over
 | Text buttons, text fields, segmented controls, dropdown triggers | Fully rounded | `rounded_full` |
 | Icon buttons and icon tiles | Circles | `rounded_full` |
 | Toggles, badges, dots, chips, progress bars | Fully rounded | `rounded_full`, or `rounded_l_full` and `rounded_r_full` on the ends of a bar of touching parts, such as the Overview's disk bar |
-| List, menu and sidebar rows; every highlight behind content, including the grid's icon and name | 8 pt | `RADIUS_ROW` |
-| Cards, sheets, popovers, toasts, the content pane, Settings plates, code boxes | 14 pt | `RADIUS_CARD` |
-| Thumbnails and color swatches, which are pictures and not controls | 4 pt | `RADIUS_THUMB` |
-| Checkboxes' boxes, which sit inside a text button | 4 pt | `RADIUS_THUMB` |
+| List, menu and sidebar rows; every highlight behind content, including the grid's icon and name | 8 pt | `radius_row()` |
+| Cards, sheets, popovers, toasts, the content pane, Settings plates, code boxes | 14 pt | `radius_card()` |
+| Thumbnails and color swatches, which are pictures and not controls | 4 pt | `radius_thumb()` |
+| Checkboxes' boxes, which sit inside a text button | 4 pt | `radius_thumb()` |
 | The marquee, which matches Finder's | Square | none |
+
+On Linux, the Omarchy preset styles the window as Omarchy's own apps are, and only styles it: nothing moves and nothing behaves differently. The window rounds as Hyprland rounds windows, and everything in it, cards, menus, rows and pills (`theme::pill`) alike, up to 4 pt, so a desktop with square corners gets square ones; true circles stay round. Text is in the desktop's font. The window is one opaque surface. A selection fills with the theme's selection color instead of the accent, outlined where the keys are; the sidebar marks its place with the accent along the row's edge. Section labels are capitals in the theme's blue, and file icons are flat, with the type on a badge in the palette's color for it.
 
 Shapes inside shapes are concentric: an inner radius is the outer one less the gap between them. Rows in a card sit `CARD_INSET`, 6 pt, inside its edge on every side, so their 8 pt corners run parallel to its 14 pt ones. That holds for every rounded surface with rows: menus, popovers, the palette and quick sheets, Settings' page list, and the pane's list and columns. Inside a 1 pt border that's `CARD_PADDING`, and `inset_rows` counts the last `row_slot`'s gap toward the bottom. Text in a card that isn't in a row, such as its header, footer or a section title, starts where its rows' text does, 14 pt in, with `CARD_TEXT_PADDING`. In a menu or list where some rows have an icon or a check, every row keeps that column, so every title starts on one line.
 
@@ -273,7 +275,7 @@ A button that shows only an icon names itself while the pointer rests on it, as 
 
 All in `theme.rs`, except motion, which `motion.rs` holds and Motion describes. Each returns an element the caller extends.
 
-- `RADIUS_ROW`, `RADIUS_CARD`, `RADIUS_THUMB`; `TEXT_CAPTION`, `TEXT_SMALL`, `TEXT_BODY`, `TEXT_TITLE`; `TITLE_BAR_HEIGHT`, `PATH_BAR_HEIGHT`, `PANE_INSET`, `CARD_INSET`, `CARD_PADDING`, `CARD_TEXT_PADDING`, `ROW_HEIGHT`, `TALL_ROW_HEIGHT`, `SIDEBAR_ROW_HEIGHT`, `ROW_GAP`, `BUTTON_HEIGHT`, `FIELD_HEIGHT`.
+- `radius_row()`, `radius_card()`, `radius_thumb()`; `TEXT_CAPTION`, `TEXT_SMALL`, `TEXT_BODY`, `TEXT_TITLE`; `TITLE_BAR_HEIGHT`, `PATH_BAR_HEIGHT`, `PANE_INSET`, `CARD_INSET`, `CARD_PADDING`, `CARD_TEXT_PADDING`, `ROW_HEIGHT`, `TALL_ROW_HEIGHT`, `SIDEBAR_ROW_HEIGHT`, `ROW_GAP`, `BUTTON_HEIGHT`, `FIELD_HEIGHT`.
 - `content`, `accent`, `on_accent`, `danger`, `danger_fill`, `on_danger`, `success`, `scrim`, `well`, `knob`, `raised`, `card_fill`: colors. `knob_shadow`, `raised_shadow`: shadows; `knob_depth(knob, dimmed)` puts the knob's on it. `focus_ring(control, focus)` rings a Tab stop.
 - `text_button(id, label, look)`: the usual button. `button(id, look)` is its frame, for a label with an icon or one that changes. `ButtonLook` is `Secondary`, `Primary`, `Destructive`, `Caution`, `Ghost` or `Disabled`.
 - `icon_button(id, label, path, enabled)` in chrome, `row_icon_button(id, label, path, ink)` inside a row, `circle_button(id, label, side)` for a circle with other contents, such as the jobs ring.

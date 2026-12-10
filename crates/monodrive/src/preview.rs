@@ -1570,7 +1570,7 @@ fn text_rows(
     .py_3();
     div()
         .size_full()
-        .font_family(theme::MONO_FONT)
+        .font_family(theme::mono_font())
         .text_size(px(theme::TEXT_SMALL))
         .child(rows)
         .into_any_element()
@@ -1762,9 +1762,9 @@ fn block(
             let code = div()
                 .mb_2()
                 .p_2()
-                .rounded(px(theme::RADIUS_ROW))
+                .rounded(px(theme::radius_row()))
                 .bg(content(0.06))
-                .font_family(theme::MONO_FONT)
+                .font_family(theme::mono_font())
                 .text_size(px(theme::TEXT_SMALL))
                 .child(text);
             (code.into_any_element(), Some(layout))

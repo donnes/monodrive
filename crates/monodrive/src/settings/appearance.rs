@@ -62,9 +62,14 @@ impl SettingsView {
             let palette = palettes::palette(id, light);
             Rc::new(move || swatch(palette.surface, palette.accent).into_any_element())
         };
-        let presets = PALETTES
-            .iter()
-            .map(|&(id, label, _, _)| MenuItem {
+        #[cfg(target_os = "linux")]
+        let desktop = palettes::omarchy().map(|_| (palettes::OMARCHY, "Omarchy"));
+        #[cfg(not(target_os = "linux"))]
+        let desktop = None;
+        let presets = desktop
+            .into_iter()
+            .chain(PALETTES.iter().map(|&(id, label, _, _)| (id, label)))
+            .map(|(id, label)| MenuItem {
                 label: label.into(),
                 icon: Some(swatch_for(id)),
                 selected: id == p.palette,
@@ -277,7 +282,7 @@ impl SettingsView {
                     opacity: empty as f32 / 100.,
                     empty: true,
                     preview: true,
-                    radius: theme::RADIUS_CARD - 1.,
+                    radius: theme::radius_card() - 1.,
                 }),
                 cx,
             )
@@ -292,7 +297,7 @@ impl SettingsView {
                     .relative()
                     .h(px(132.))
                     .w_full()
-                    .rounded(px(theme::RADIUS_CARD))
+                    .rounded(px(theme::radius_card()))
                     .border_1()
                     .border_color(content(0.12))
                     .child(self.preview.clone())

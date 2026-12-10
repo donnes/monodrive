@@ -1,5 +1,12 @@
 //! Monocode's color presets (workspaceThemes.ts): surface tints, ink and accent,
-//! and its editor's syntax colors (editor-palettes.json).
+//! and its editor's syntax colors (editor-palettes.json). On Linux, also the
+//! theme Omarchy applied to the desktop.
+
+use gpui::SharedString;
+#[cfg(target_os = "linux")]
+use monodrive_core::omarchy::{Color, Colors};
+#[cfg(target_os = "linux")]
+use std::cell::RefCell;
 
 /// What a piece of code is, for its color. The order is `Palette::syntax`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +24,7 @@ pub(crate) enum Syntax {
     Heading,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Palette {
     pub surface: u32,
     pub content: u32,
@@ -269,6 +276,121 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
     ),
 ];
 pub(crate) fn palette(id: &str, light: bool) -> Palette {
+    // A light Omarchy theme has no dark half, nor a dark one a light half.
+    #[cfg(target_os = "linux")]
+    if let (OMARCHY, Some(desktop)) = (id, omarchy())
+        && desktop.light == light
+    {
+        return desktop.palette;
+    }
     let row = PALETTES.iter().find(|r| r.0 == id).unwrap_or(&PALETTES[0]);
     if light { row.3 } else { row.2 }
+}
+
+/// The surface a preset tints the window with.
+pub(crate) fn tint(id: &str) -> u32 {
+    #[cfg(target_os = "linux")]
+    if let (OMARCHY, Some(desktop)) = (id, omarchy()) {
+        return desktop.palette.surface;
+    }
+    palette(id, false).surface
+}
+
+/// How a preset styles the window past its colors. Only the Omarchy preset
+/// has one: it styles the window as Omarchy's own apps are.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Look {
+    /// How round Hyprland draws windows, where it says.
+    pub corners: Option<f32>,
+    /// What a selection fills with, in place of the accent.
+    pub selection: u32,
+    /// The desktop's font, for all text.
+    pub font: Option<SharedString>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn look(id: &str) -> Option<Look> {
+    let desktop = omarchy().filter(|_| id == OMARCHY)?;
+    Some(Look {
+        corners: desktop.corners.map(|corners| corners as f32),
+        selection: desktop.selection,
+        font: desktop.font,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn look(_: &str) -> Option<Look> {
+    None
+}
+
+/// The preset that wears Omarchy's desktop theme.
+#[cfg(target_os = "linux")]
+pub(crate) const OMARCHY: &str = "omarchy";
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, PartialEq)]
+pub(crate) struct Desktop {
+    light: bool,
+    palette: Palette,
+    selection: u32,
+    corners: Option<u32>,
+    font: Option<SharedString>,
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+}
+
+/// The Omarchy theme the presets wear, once `wear_omarchy` was given one.
+#[cfg(target_os = "linux")]
+pub(crate) fn omarchy() -> Option<Desktop> {
+    DESKTOP.with_borrow(Clone::clone)
+}
+
+/// Reads the theme Omarchy applied, from disk, Hyprland and fontconfig. None
+/// off Omarchy.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_omarchy() -> Option<Desktop> {
+    monodrive_core::omarchy::colors().map(|colors| Desktop {
+        light: colors.light(),
+        palette: omarchy_palette(&colors),
+        selection: colors.selection().0,
+        corners: monodrive_core::omarchy::corners(),
+        font: monodrive_core::omarchy::font().map(SharedString::from),
+    })
+}
+
+/// Makes `desktop` the Omarchy preset's look. Returns whether it changed.
+#[cfg(target_os = "linux")]
+pub(crate) fn wear_omarchy(desktop: Desktop) -> bool {
+    DESKTOP.replace(Some(desktop.clone())) != Some(desktop)
+}
+
+#[cfg(target_os = "linux")]
+fn omarchy_palette(colors: &Colors) -> Palette {
+    let text = colors.foreground;
+    let or = |color: Option<Color>, fallback: Option<Color>| color.or(fallback).unwrap_or(text).0;
+    let mut syntax = [text.0; 11];
+    for (kind, color) in [
+        (Syntax::Keyword, or(colors.magenta, None)),
+        (Syntax::Callable, or(colors.blue, None)),
+        (Syntax::String, or(colors.green, None)),
+        (Syntax::Type, or(colors.cyan, None)),
+        (Syntax::Tag, or(colors.red, None)),
+        (Syntax::Number, or(colors.orange, colors.yellow)),
+        (Syntax::Comment, or(colors.muted, None)),
+        (Syntax::Property, or(colors.bright_blue, colors.blue)),
+        (Syntax::Meta, or(colors.yellow, None)),
+        (Syntax::Invalid, or(colors.bright_red, colors.red)),
+        (Syntax::Heading, or(colors.bright_magenta, colors.magenta)),
+    ] {
+        syntax[kind as usize] = color;
+    }
+    Palette {
+        surface: colors.background.0,
+        content: text.0,
+        accent: colors.accent.0,
+        syntax,
+    }
 }

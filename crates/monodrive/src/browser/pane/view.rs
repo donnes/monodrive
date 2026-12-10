@@ -23,7 +23,7 @@ use crate::goto::{GotoEvent, GotoView};
 use crate::preferences::{Preferences, View, WorkspaceStyle};
 use crate::session::Shows;
 use crate::text_field::{self};
-use crate::theme::{self, ButtonLook, accent, content, icon, on_accent, text_button};
+use crate::theme::{self, ButtonLook, content, icon, text_button};
 use crate::thumbnails::{self, Thumb};
 use crate::{file_icons, home};
 use gpui::prelude::*;
@@ -643,7 +643,7 @@ impl Pane {
                                     .role(gpui::Role::Link)
                                     .aria_label(name.clone())
                                     .px(px(theme::CRUMB_INSET))
-                                    .rounded_full()
+                                    .map(crate::theme::pill)
                                     .line_height(px(18.))
                                     .truncate()
                                     .map(|d| {
@@ -673,7 +673,8 @@ impl Pane {
                                     })
                                     .child(name)
                                     .when(outlined, |d| {
-                                        d.relative().child(theme::drop_outline().rounded_full())
+                                        d.relative()
+                                            .child(theme::drop_outline().map(crate::theme::pill))
                                     }),
                             )
                     }),
@@ -836,7 +837,7 @@ impl Pane {
                                 .size(px(side))
                                 .aspect_square()
                                 .object_fit(gpui::ObjectFit::Contain)
-                                .rounded(px(theme::RADIUS_THUMB))
+                                .rounded(px(theme::radius_thumb()))
                                 .into_any_element(),
                             None if archive => {
                                 file_icons::kind_icon(entry.kind, &entry.path, side, window, cx)
@@ -850,7 +851,7 @@ impl Pane {
                             ix,
                             GRID_BADGE,
                             match (selected, active) {
-                                (true, true) => on_accent(),
+                                (true, true) => theme::on_selection(),
                                 (true, false) => content(1.),
                                 (false, _) => content(0.55),
                             },
@@ -873,9 +874,13 @@ impl Pane {
                             .child(
                                 div()
                                     .id(("grab-art", ix))
+                                    .relative()
                                     .p_1()
-                                    .rounded(px(theme::RADIUS_ROW))
+                                    .rounded(px(theme::radius_row()))
                                     .when(selected, |d| d.bg(content(0.14)))
+                                    .when(selected && active, |d| {
+                                        d.children(theme::selection_outline(true, true))
+                                    })
                                     .when(grabs, |d| Self::grab(d, ix, cx))
                                     .child(art),
                             )
@@ -886,17 +891,21 @@ impl Pane {
                                     .when(grabs, |d| Self::grab(d, ix, cx))
                                     .max_w(px(cell - 8.))
                                     .px(px(6.))
-                                    .rounded(px(theme::RADIUS_ROW))
+                                    .rounded(px(theme::radius_row()))
                                     .text_size(px(label))
                                     .text_center()
                                     .map(|d| {
                                         if selected {
-                                            d.bg(if active { accent() } else { content(0.14) })
-                                                .text_color(if active {
-                                                    on_accent()
-                                                } else {
-                                                    content(1.)
-                                                })
+                                            d.bg(if active {
+                                                theme::selection()
+                                            } else {
+                                                content(0.14)
+                                            })
+                                            .text_color(if active {
+                                                theme::on_selection()
+                                            } else {
+                                                content(1.)
+                                            })
                                         } else {
                                             d
                                         }
@@ -918,7 +927,7 @@ impl Pane {
                             .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
                                 d.relative().child(
                                     self.drag.pulsed(
-                                        theme::drop_outline().rounded(px(theme::RADIUS_ROW)),
+                                        theme::drop_outline().rounded(px(theme::radius_row())),
                                     ),
                                 )
                             })
@@ -1644,7 +1653,7 @@ impl Render for Pane {
             empty,
             preview: false,
             // The card's corners inside its border.
-            radius: if boxy { 0. } else { theme::RADIUS_CARD - 1. },
+            radius: if boxy { 0. } else { theme::radius_card() - 1. },
         });
         self.backdrop
             .update(cx, |backdrop, cx| backdrop.set(look, cx));
@@ -1738,7 +1747,7 @@ impl Render for Pane {
             .when(outlined, |d| {
                 d.child(theme::drop_outline().when(!boxy, |d| {
                     // The card's corners inside its border.
-                    d.rounded(px(theme::RADIUS_CARD - 1.))
+                    d.rounded(px(theme::radius_card() - 1.))
                 }))
             })
             // No press reaches the rows, titles or crumbs under a running Apply.

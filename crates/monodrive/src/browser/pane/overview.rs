@@ -613,7 +613,7 @@ impl Pane {
                 div()
                     .h(px(theme::SIDEBAR_ROW_HEIGHT))
                     .px(px(ROW_INSET))
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -838,7 +838,7 @@ impl Pane {
             .children(parts.iter().enumerate().map(|(ix, (part, bytes))| {
                 let part = *part;
                 segment(*bytes, part_color(part))
-                    .when(ix == 0, |d| d.rounded_l_full())
+                    .when(ix == 0, |d| d.map(crate::theme::pill_l))
                     .when(picked.is_some_and(|picked| picked != part), |d| {
                         d.opacity(FADED)
                     })
@@ -849,8 +849,8 @@ impl Pane {
             }))
             .child(
                 segment(disk.free, content(0.14))
-                    .rounded_r_full()
-                    .when(parts.is_empty(), |d| d.rounded_l_full()),
+                    .map(crate::theme::pill_r)
+                    .when(parts.is_empty(), |d| d.map(crate::theme::pill_l)),
             )
     }
 
@@ -1603,7 +1603,7 @@ fn free_row(
         .flex_shrink_0()
         .px(px(ROW_INSET))
         .py(px((ROW_HEIGHT - 2. * TITLE_LINE) / 2.))
-        .rounded(px(theme::RADIUS_ROW))
+        .rounded(px(theme::radius_row()))
         .flex()
         .items_center()
         .gap_2()
@@ -1663,7 +1663,7 @@ fn stuff_row(
                         .h_full()
                         .w(relative(share))
                         .when(share > 0., |d| d.min_w(px(3.)))
-                        .rounded_full()
+                        .map(crate::theme::pill)
                         .bg(bar.ink)
                         .flex()
                         .justify_end()
@@ -1673,8 +1673,8 @@ fn stuff_row(
                                     .h_full()
                                     .w(relative(freeable / share))
                                     .bg(theme::tint_green())
-                                    .rounded_r_full()
-                                    .when(freeable >= share, |d| d.rounded_l_full()),
+                                    .map(crate::theme::pill_r)
+                                    .when(freeable >= share, |d| d.map(crate::theme::pill_l)),
                             )
                         }),
                 ),
@@ -1716,7 +1716,7 @@ fn entry_row(look: (&'static str, Hsla), title: String, detail: String) -> gpui:
         .h(px(ROW_HEIGHT))
         .flex_shrink_0()
         .px(px(ROW_INSET))
-        .rounded(px(theme::RADIUS_ROW))
+        .rounded(px(theme::radius_row()))
         .flex()
         .items_center()
         .gap_2()

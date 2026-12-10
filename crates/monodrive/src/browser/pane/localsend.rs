@@ -564,7 +564,7 @@ impl Pane {
             .flex_col()
             .items_center()
             .gap_1()
-            .rounded(px(theme::RADIUS_CARD))
+            .rounded(px(theme::radius_card()))
             .cursor_pointer()
             .hover(|s| s.bg(content(0.08)))
             .when(open, |d| d.bg(content(0.08)))

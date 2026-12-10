@@ -273,6 +273,8 @@ pub fn run(folder: Option<PathBuf>) {
     app.run(move |cx: &mut App| {
         #[cfg(feature = "profile")]
         profile::start(cx);
+        #[cfg(target_os = "linux")]
+        follow_omarchy(cx);
         preferences::init(cx);
         #[cfg(target_os = "macos")]
         {
@@ -467,6 +469,40 @@ fn when_listed(
         let _ = finished.recv().await;
         drop(watches);
         cx.update(then);
+    })
+    .detach();
+}
+
+/// Wears the theme Omarchy applied in its preset, and the next one each time
+/// another is applied.
+#[cfg(target_os = "linux")]
+fn follow_omarchy(cx: &mut App) {
+    if let Some(desktop) = palettes::read_omarchy() {
+        palettes::wear_omarchy(desktop);
+    }
+    let (applied, heard) = async_channel::bounded(1);
+    let Some(watch) = monodrive_core::omarchy::watch(move || {
+        let _ = applied.try_send(());
+    }) else {
+        return;
+    };
+    let reads = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let _watch = watch;
+        while heard.recv().await.is_ok() {
+            let Some(desktop) = reads.spawn(async { palettes::read_omarchy() }).await else {
+                continue;
+            };
+            cx.update(|cx| {
+                if !palettes::wear_omarchy(desktop) {
+                    return;
+                }
+                if cx.global::<Preferences>().palette == palettes::OMARCHY {
+                    preferences::update(cx, |p| p.apply_palette(palettes::OMARCHY));
+                }
+                cx.refresh_windows();
+            });
+        }
     })
     .detach();
 }

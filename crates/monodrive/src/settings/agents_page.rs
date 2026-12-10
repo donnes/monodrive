@@ -166,7 +166,7 @@ impl SettingsView {
             .py(px(6.))
             .pl_3()
             .pr(px(6.))
-            .rounded(px(theme::RADIUS_CARD))
+            .rounded(px(theme::radius_card()))
             .bg(theme::well())
             .border_1()
             .border_color(content(0.06))
@@ -178,7 +178,7 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .pt(px(4.))
-                    .font_family(theme::MONO_FONT)
+                    .font_family(theme::mono_font())
                     .text_size(px(theme::TEXT_CAPTION))
                     .line_height(px(16.))
                     .child(text),
@@ -213,7 +213,7 @@ impl SettingsView {
                         div()
                             .size(px(32.))
                             .flex_shrink_0()
-                            .rounded_full()
+                            .map(crate::theme::pill)
                             .bg(content(0.08))
                             .flex()
                             .items_center()
@@ -264,7 +264,7 @@ impl SettingsView {
                     cx.stop_propagation();
                 }
             }))
-            .rounded(px(theme::RADIUS_ROW))
+            .rounded(px(theme::radius_row()))
             .flex()
             .flex_wrap()
             .gap(px(6.))
@@ -277,7 +277,7 @@ impl SettingsView {
                     .aria_selected(selected)
                     .h(px(theme::BUTTON_HEIGHT))
                     .px_3()
-                    .rounded_full()
+                    .map(crate::theme::pill)
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -323,7 +323,7 @@ impl SettingsView {
             .aria_label("Do it yourself")
             .aria_expanded(by_hand)
             .self_start()
-            .rounded_full()
+            .map(crate::theme::pill)
             .flex()
             .items_center()
             .gap_1()
@@ -417,7 +417,7 @@ impl SettingsView {
                     .gap(px(2.))
                     .child(
                         div()
-                            .font_family(theme::MONO_FONT)
+                            .font_family(theme::mono_font())
                             .text_size(px(theme::TEXT_SMALL))
                             .child(tool.name),
                     )

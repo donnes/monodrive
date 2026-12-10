@@ -198,7 +198,7 @@ fn message(text: &str) -> impl IntoElement {
         .overflow_y_scroll()
         .px_3()
         .py_2()
-        .rounded(px(theme::RADIUS_CARD))
+        .rounded(px(theme::radius_card()))
         .bg(theme::well())
         .text_size(px(theme::TEXT_BODY))
         .child(shown)

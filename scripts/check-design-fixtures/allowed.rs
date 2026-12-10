@@ -3,9 +3,9 @@ use gpui::{div, prelude::*, px};
 
 fn on_the_scale() {
     div()
-        .rounded(px(theme::RADIUS_CARD - 1.))
+        .rounded(px(theme::radius_card() - 1.))
         .rounded(
-            px(RADIUS_ROW),
+            px(radius_row()),
         )
         .rounded_full()
         .text_size(

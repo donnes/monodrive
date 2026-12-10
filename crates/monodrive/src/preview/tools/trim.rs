@@ -252,7 +252,7 @@ impl PreviewView {
         let view = cx.entity().downgrade();
         // design: a scrim over the video's frames, which are the file's colors, not the app's.
         let dim = hsla([0., 0., 0., 0.55]);
-        let radius = px(theme::RADIUS_ROW);
+        let radius = px(theme::radius_row());
         let handle = |side: &'static str| {
             div()
                 .id(side)
@@ -260,9 +260,9 @@ impl PreviewView {
                 .h_full()
                 .w(px(TRIM_HANDLE))
                 .bg(theme::accent())
-                // design: the frame's outer corners, at RADIUS_ROW.
+                // design: the frame's outer corners, at radius_row().
                 .when(side == "trim-start", |d| d.rounded_l(radius))
-                // design: the frame's outer corners, at RADIUS_ROW.
+                // design: the frame's outer corners, at radius_row().
                 .when(side == "trim-end", |d| d.rounded_r(radius))
                 .flex()
                 .items_center()
@@ -300,7 +300,7 @@ impl PreviewView {
                     .left_0()
                     .size_full()
                     .flex()
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .bg(content(0.06))
                     .children(frames.into_iter().enumerate().map(|(at, frame)| {
                         gpui::img(frame)
@@ -308,9 +308,9 @@ impl PreviewView {
                             .min_w_0()
                             .h_full()
                             .object_fit(gpui::ObjectFit::Cover)
-                            // design: the strip's outer corners, at RADIUS_ROW.
+                            // design: the strip's outer corners, at radius_row().
                             .when(at == 0, |d| d.rounded_l(radius))
-                            // design: the strip's outer corners, at RADIUS_ROW.
+                            // design: the strip's outer corners, at radius_row().
                             .when(at == last, |d| d.rounded_r(radius))
                     })),
             )
@@ -323,7 +323,7 @@ impl PreviewView {
                     // On under the frame's rounded corners.
                     .right(gpui::relative(1. - fraction(start)))
                     .mr(-radius)
-                    // design: the strip's outer corners, at RADIUS_ROW.
+                    // design: the strip's outer corners, at radius_row().
                     .rounded_l(radius)
                     .bg(dim),
             )
@@ -335,7 +335,7 @@ impl PreviewView {
                     .h_full()
                     .left(gpui::relative(fraction(end)))
                     .ml(-radius)
-                    // design: the strip's outer corners, at RADIUS_ROW.
+                    // design: the strip's outer corners, at radius_row().
                     .rounded_r(radius)
                     .bg(dim),
             )
@@ -413,7 +413,7 @@ impl PreviewView {
                         .aria_label(play.0)
                         .flex_shrink_0()
                         .size(px(FILMSTRIP_HEIGHT))
-                        .rounded(px(theme::RADIUS_ROW))
+                        .rounded(px(theme::radius_row()))
                         .flex()
                         .items_center()
                         .justify_center()

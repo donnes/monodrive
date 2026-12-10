@@ -136,7 +136,7 @@ pub fn control(
                 .h(px(theme::BUTTON_HEIGHT))
                 .flex()
                 .items_center()
-                .rounded_full()
+                .map(crate::theme::pill)
                 .bg(content(0.08))
                 .child(
                     div()

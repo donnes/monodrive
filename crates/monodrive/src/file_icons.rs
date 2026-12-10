@@ -1,12 +1,18 @@
 //! The icons the system's file manager shows, each rasterized at the pixels
 //! it covers, off the UI thread: Finder's from `NSWorkspace` on macOS, and
-//! the desktop's icon theme on Linux.
+//! the desktop's icon theme on Linux. The Omarchy preset draws flat icons
+//! instead, as Omarchy's own apps do.
 //!
 //! Files share one icon per extension. Folders and links are drawn one by
 //! one, since special folders, apps, packages and custom icons depend on the
 //! path.
 
-use gpui::{AnyElement, App, Asset, Global, RenderImage, Window, div, img, prelude::*, px};
+use crate::palettes::Syntax;
+use crate::theme;
+use gpui::{
+    AnyElement, App, Asset, FontWeight, Global, Hsla, RenderImage, SharedString, Window, div, img,
+    prelude::*, px,
+};
 use monodrive_core::entries::{Entry, Kind};
 
 #[cfg_attr(target_os = "macos", path = "file_icons/macos.rs")]
@@ -203,7 +209,19 @@ pub fn image(
 
 /// The icon Finder shows for an entry.
 pub fn icon(entry: &Entry, side: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    if theme::omarchy() && !is_app(entry) {
+        return flat(entry.kind, &entry.path, side);
+    }
     raster(entry_art(entry), generic_art(entry), side, window, cx)
+}
+
+/// An app keeps its own icon in every look: it's how people tell apps apart.
+fn is_app(entry: &Entry) -> bool {
+    crate::workspace::is_package(&entry.path)
+        || entry
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "desktop")
 }
 
 /// What a folder or package looks like before its own icon is drawn: most
@@ -234,11 +252,112 @@ pub fn kind_icon(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    if theme::omarchy() {
+        return flat(kind, path, side);
+    }
     let art = match kind {
         Kind::Dir => Art::Folder,
         Kind::File | Kind::Link | Kind::Other => by_extension(path),
     };
     raster(art, None, side, window, cx)
+}
+
+/// A flat icon `side` across, as Omarchy's apps draw files: a folder's
+/// shape, or a page with its type on a badge in the palette's color for it.
+fn flat(kind: Kind, path: &Path, side: f32) -> AnyElement {
+    let frame = div()
+        .size(px(side))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center();
+    if kind == Kind::Dir {
+        return frame
+            .child(
+                div()
+                    .w(px(side * 0.4))
+                    .h(px(side * 0.1))
+                    .self_start()
+                    .ml(px(side * 0.06))
+                    // design: the thumbnail radius, on the folder's tab.
+                    .rounded_t(px(theme::radius_thumb()))
+                    .bg(theme::content(0.2)),
+            )
+            .child(
+                div()
+                    .w(px(side * 0.88))
+                    .h(px(side * 0.62))
+                    .rounded(px(theme::radius_thumb()))
+                    .bg(theme::content(0.2)),
+            )
+            .into_any_element();
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    // Under 24 pt a badge's letters can't be read, so it's only its color.
+    let worded = side >= 24.;
+    let badge = badge_color(&extension).map(|color| {
+        div()
+            .absolute()
+            .left(px(-side * 0.08))
+            .bottom(px(side * 0.12))
+            .h(px(side * if worded { 0.2 } else { 0.24 }))
+            .min_w(px(side * 0.4))
+            .px(px(side * 0.04))
+            .rounded(px(theme::radius_thumb()))
+            .bg(color)
+            .flex()
+            .items_center()
+            .justify_center()
+            // design: a badge's letters scale with its icon.
+            .text_size(px(side * 0.13))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme::pane_fill())
+            .when(worded, |d| {
+                d.child(SharedString::from(
+                    extension.chars().take(4).collect::<String>().to_uppercase(),
+                ))
+            })
+    });
+    frame
+        .child(
+            div()
+                .relative()
+                .w(px(side * 0.72))
+                .h(px(side * 0.9))
+                .rounded(px(theme::radius_thumb()))
+                .bg(theme::content(0.08))
+                .border_1()
+                .border_color(theme::content(0.12))
+                .children(badge),
+        )
+        .into_any_element()
+}
+
+/// The palette's color for a kind of file, or None for a plain page.
+fn badge_color(extension: &str) -> Option<Hsla> {
+    let kind = match extension {
+        "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "7z" | "rar" => Syntax::Meta,
+        "pdf" => Syntax::Tag,
+        "xlsx" | "xls" | "csv" | "ods" | "numbers" => Syntax::String,
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "avif" | "svg" | "bmp" | "tiff"
+        | "ico" => Syntax::Type,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "mp3" | "wav" | "flac" | "ogg" | "m4a" => {
+            Syntax::Keyword
+        }
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "cpp" | "swift" | "kt"
+        | "java" | "rb" | "sh" | "lua" | "zig" | "html" | "css" | "json" | "toml" | "yaml"
+        | "yml" | "xml" => Syntax::Number,
+        "md" | "txt" | "doc" | "docx" | "odt" | "rtf" | "pages" | "key" | "pptx" => {
+            Syntax::Callable
+        }
+        _ => return None,
+    };
+    Some(theme::syntax(kind))
 }
 
 fn by_extension(path: &Path) -> Art {

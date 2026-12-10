@@ -54,11 +54,27 @@ impl Browser {
             .flex_shrink_0()
             // 8 pt with the border, so icons sit under the section labels.
             .px(px(7.))
-            .rounded(px(theme::RADIUS_ROW))
+            .rounded(px(theme::radius_row()))
             .text_size(px(theme::TEXT_TITLE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(content(if selected { 1. } else { 0.65 }))
-            .when(selected, |d| d.bg(content(0.14)))
+            .when(selected, |d| {
+                if theme::omarchy() {
+                    // Omarchy's apps mark where you are with the accent
+                    // along the row's leading edge.
+                    d.relative().bg(content(0.06)).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(6.))
+                            .bottom(px(6.))
+                            .w(px(2.))
+                            .bg(accent()),
+                    )
+                } else {
+                    d.bg(content(0.14))
+                }
+            })
             .when(clickable && !selected, |d| {
                 d.group_hover(theme::ROW_GROUP, |s| {
                     s.bg(content(0.08)).text_color(content(1.))
@@ -96,7 +112,7 @@ impl Browser {
                 self.drag.pulsed(
                     theme::drop_outline()
                         .bottom(px(theme::ROW_GAP))
-                        .rounded(px(theme::RADIUS_ROW)),
+                        .rounded(px(theme::radius_row())),
                 ),
             )
         })
@@ -767,7 +783,7 @@ impl Browser {
             .gap_1()
             .cursor_pointer()
             .hover(|s| s.text_color(content(1.)))
-            .child(label)
+            .child(theme::section_text(label))
             .child(
                 icon(
                     if folded {

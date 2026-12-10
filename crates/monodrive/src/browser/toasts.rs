@@ -52,7 +52,7 @@ impl Browser {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(theme::RADIUS_CARD - 1.))
+                        .rounded(px(theme::radius_card() - 1.))
                         .bg(danger().opacity(0.12)),
                 )
             })

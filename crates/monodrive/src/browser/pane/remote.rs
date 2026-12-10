@@ -1043,7 +1043,7 @@ impl Pane {
                         .w_full()
                         .h(px(row_height))
                         .px_3()
-                        .rounded(px(theme::RADIUS_ROW))
+                        .rounded(px(theme::radius_row()))
                         .flex()
                         .items_center()
                         .gap_3()
@@ -1124,7 +1124,7 @@ impl Pane {
                         .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
                             d.relative().child(
                                 self.drag
-                                    .pulsed(theme::drop_outline().rounded(px(theme::RADIUS_ROW))),
+                                    .pulsed(theme::drop_outline().rounded(px(theme::radius_row()))),
                             )
                         })
                         .on_mouse_down(
@@ -1235,7 +1235,7 @@ impl Pane {
                                     .items_center()
                                     .gap_1()
                                     .px(px(theme::CRUMB_INSET))
-                                    .rounded_full()
+                                    .map(crate::theme::pill)
                                     .line_height(px(18.))
                                     .when(ix == 0, |d| {
                                         d.child(icon("server", 12.).text_color(content(0.55)))
@@ -1392,7 +1392,7 @@ impl Pane {
                 .mt(px(2.))
                 .max_w(px(360.))
                 .px_2()
-                .rounded_full()
+                .map(crate::theme::pill)
                 .bg(fill)
                 .border_1()
                 .border_color(content(0.12))

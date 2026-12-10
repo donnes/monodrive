@@ -174,7 +174,7 @@ pub struct Preferences {
     /// follow, in the order Locations lists them by default.
     pub location_order: Vec<Location>,
     pub theme: Theme,
-    /// A preset from `palettes::PALETTES`.
+    /// A preset from `palettes::PALETTES`, or `palettes::OMARCHY`.
     pub palette: String,
     /// `None` uses the palette's accent.
     pub accent: Option<u32>,
@@ -468,6 +468,16 @@ impl Preferences {
             usage_id: self.usage_id.take(),
             ..Self::default()
         };
+        self.wear_desktop_theme();
+    }
+
+    /// On Omarchy, its theme, light or dark as the desktop is.
+    fn wear_desktop_theme(&mut self) {
+        #[cfg(target_os = "linux")]
+        if crate::palettes::omarchy().is_some() {
+            self.theme = Theme::System;
+            self.apply_palette(crate::palettes::OMARCHY);
+        }
     }
 
     /// The background's opacity in a folder, or 0 where it doesn't show.
@@ -499,7 +509,7 @@ impl Preferences {
     /// Picks a preset and moves the color sliders to its surface tint.
     pub fn apply_palette(&mut self, id: &str) {
         // design: reads the preset's own color, not one the UI paints.
-        let surface: gpui::Hsla = gpui::rgb(crate::palettes::palette(id, false).surface).into();
+        let surface: gpui::Hsla = gpui::rgb(crate::palettes::tint(id)).into();
         self.hue = (surface.h * 360.).round() as u32;
         self.saturation = (surface.s * 100.).round() as u32;
         self.dark_lightness = ((surface.l * 100.).round() as u32).min(30);
@@ -511,14 +521,18 @@ fn path() -> Option<PathBuf> {
     Some(monodrive_core::support_dir()?.join("settings.json"))
 }
 
-/// Reads saved preferences. A missing or unreadable file means defaults, and
-/// fields an older file lacks take theirs. An effect this platform doesn't
-/// draw becomes None.
+/// Reads saved preferences. A missing or unreadable file means defaults,
+/// wearing Omarchy's theme on Omarchy, and fields an older file lacks take
+/// theirs. An effect this platform doesn't draw becomes None.
 pub fn load() -> Preferences {
     let mut prefs: Preferences = path()
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            let mut prefs = Preferences::default();
+            prefs.wear_desktop_theme();
+            prefs
+        });
     if !Effect::OFFERED.contains(&prefs.background_effect) {
         prefs.background_effect = Effect::None;
     }

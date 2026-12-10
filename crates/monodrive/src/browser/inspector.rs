@@ -727,7 +727,7 @@ impl Browser {
                     } else {
                         d.ml(px(CARD_GAP))
                             .border_1()
-                            .rounded(px(theme::RADIUS_CARD))
+                            .rounded(px(theme::radius_card()))
                             .bg(theme::pane_fill())
                     }
                 })
@@ -812,7 +812,7 @@ impl Browser {
             Some(image) => gpui::img(image)
                 .size(px(ICON_SIDE))
                 .object_fit(gpui::ObjectFit::Contain)
-                .rounded(px(theme::RADIUS_THUMB))
+                .rounded(px(theme::radius_thumb()))
                 .into_any_element(),
             None => file_icons::icon(entry, ICON_SIDE, window, cx),
         };
@@ -896,7 +896,7 @@ impl Browser {
             .debug_selector(|| "inspector-name".into())
             .max_w_full()
             .px(px(6.))
-            .rounded(px(theme::RADIUS_ROW))
+            .rounded(px(theme::radius_row()))
             .text_center()
             .child(name);
         if !selected {
@@ -954,7 +954,7 @@ impl Browser {
                     .min_w_0()
                     .px(px(theme::CRUMB_INSET))
                     .mr(px(-theme::CRUMB_INSET))
-                    .rounded_full()
+                    .map(crate::theme::pill)
                     .text_right()
                     .whitespace_nowrap()
                     .overflow_hidden()

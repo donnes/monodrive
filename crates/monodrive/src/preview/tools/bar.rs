@@ -65,7 +65,7 @@ impl PreviewView {
             .child(
                 theme::field(theme::accent())
                     .debug_selector(|| "note-field".into())
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .p_2()
                     .child(field.clone()),
             )

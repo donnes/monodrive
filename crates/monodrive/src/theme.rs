@@ -10,19 +10,76 @@ use gpui::{
     Svg, Window, WindowBackgroundAppearance, WindowControlArea, canvas, div, point, prelude::*, px,
     rgb, svg,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-pub const UI_FONT: &str = ".SystemUIFont";
-pub const MONO_FONT: &str = "Menlo";
+const SYSTEM_FONT: &str = ".SystemUIFont";
+const SYSTEM_MONO_FONT: &str = "Menlo";
+
+/// The font text is set in: the system's, or the desktop's on the Omarchy
+/// preset.
+pub fn ui_font() -> SharedString {
+    FONT.with_borrow(Clone::clone)
+        .unwrap_or_else(|| SYSTEM_FONT.into())
+}
+
+/// The font code and paths are set in.
+pub fn mono_font() -> SharedString {
+    FONT.with_borrow(Clone::clone)
+        .unwrap_or_else(|| SYSTEM_MONO_FONT.into())
+}
 
 // The scales DESIGN.md describes; scripts/check-design holds views to them.
-pub const RADIUS_THUMB: f32 = 4.;
-pub const RADIUS_ROW: f32 = 8.;
-pub const RADIUS_CARD: f32 = 14.;
+// On the Omarchy preset only the window rounds as Hyprland rounds windows;
+// everything in it rounds up to 4 pt, as in Omarchy's own apps.
+const CARD_ROUNDNESS: f32 = 14.;
+const SMALL_ROUNDNESS: f32 = 4.;
+pub fn radius_thumb() -> f32 {
+    omarchy_corners().map_or(4., |corners| corners.min(2.))
+}
+pub fn radius_row() -> f32 {
+    omarchy_corners().map_or(8., |corners| corners.min(SMALL_ROUNDNESS))
+}
+pub fn radius_card() -> f32 {
+    omarchy_corners().map_or(CARD_ROUNDNESS, |corners| corners.min(SMALL_ROUNDNESS))
+}
+
+/// The window's own corners, where the app draws its frame.
+pub fn radius_window() -> f32 {
+    omarchy_corners().unwrap_or(CARD_ROUNDNESS)
+}
+
+/// Rounds a control as a pill: a button, a field, a chip or a bar. On the
+/// Omarchy preset it takes the corners of everything small instead.
+pub fn pill<E: Styled>(shape: E) -> E {
+    match omarchy_corners() {
+        Some(corners) => shape.rounded(px(corners.min(SMALL_ROUNDNESS))),
+        None => shape.rounded_full(),
+    }
+}
+
+/// A [`pill`]'s left end, for the first of touching parts.
+pub fn pill_l<E: Styled>(shape: E) -> E {
+    match omarchy_corners() {
+        Some(corners) => shape.rounded_l(px(corners.min(SMALL_ROUNDNESS))),
+        None => shape.rounded_l_full(),
+    }
+}
+
+/// A [`pill`]'s right end, for the last of touching parts.
+pub fn pill_r<E: Styled>(shape: E) -> E {
+    match omarchy_corners() {
+        Some(corners) => shape.rounded_r(px(corners.min(SMALL_ROUNDNESS))),
+        None => shape.rounded_r_full(),
+    }
+}
+
+fn omarchy_corners() -> Option<f32> {
+    tokens().omarchy.map(|omarchy| omarchy.corners)
+}
 /// How far a card's rows sit inside its edge, on every side, so their
-/// corners run parallel to its own.
-pub const CARD_INSET: f32 = RADIUS_CARD - RADIUS_ROW;
+/// corners run parallel to its own in Monodrive's own look.
+pub const CARD_INSET: f32 = 6.;
 /// The padding that puts rows `CARD_INSET` from a card's outer edge, inside
 /// its 1 pt border.
 pub const CARD_PADDING: f32 = CARD_INSET - 1.;
@@ -62,10 +119,19 @@ struct Tokens {
     shell: Hsla,
     pane: Hsla,
     syntax: [u32; 11],
+    omarchy: Option<Omarchy>,
+}
+
+/// What the Omarchy preset styles past its colors, as Omarchy's own apps do.
+#[derive(Clone, Copy, PartialEq)]
+struct Omarchy {
+    selection: Hsla,
+    corners: f32,
 }
 
 thread_local! {
     static TOKENS: Cell<Option<Tokens>> = const { Cell::new(None) };
+    static FONT: RefCell<Option<SharedString>> = const { RefCell::new(None) };
 }
 
 fn tokens() -> Tokens {
@@ -81,9 +147,13 @@ fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
         Theme::System => system_light,
     };
     let palette = palettes::palette(&p.palette, light);
+    let omarchy = palettes::look(&p.palette).map(|look| Omarchy {
+        selection: rgb(look.selection).into(),
+        corners: look.corners.unwrap_or(CARD_ROUNDNESS),
+    });
     // Light themes paint opaque, as Monocode's do, and so does a window no
-    // one blurs the background of.
-    let glass = !light && blurs;
+    // one blurs the background of, and one that wears Omarchy's look.
+    let glass = !light && blurs && omarchy.is_none();
     let shell = gpui::hsla(
         p.hue.min(360) as f32 / 360.,
         p.saturation.min(100) as f32 / 100.,
@@ -99,9 +169,16 @@ fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
         },
     );
     // A glass content pane shows the window's tint as it is; a solid one is
-    // a deeper dark, or white in light themes.
+    // a deeper dark, or white in light themes. Omarchy's apps are one
+    // surface throughout.
     let mut pane = shell;
-    pane.l = if light { 1. } else { shell.l * 0.45 };
+    pane.l = if omarchy.is_some() {
+        shell.l
+    } else if light {
+        1.
+    } else {
+        shell.l * 0.45
+    };
     pane.a = if glass && p.main_pane_glass { 0. } else { 1. };
     Tokens {
         light,
@@ -110,6 +187,7 @@ fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
         shell,
         pane,
         syntax: palette.syntax,
+        omarchy,
     }
 }
 
@@ -118,7 +196,13 @@ fn derive(p: &Preferences, system_light: bool, blurs: bool) -> Tokens {
 pub fn configure(p: &Preferences, system_light: bool, blurs: bool) -> bool {
     let tokens = derive(p, system_light, blurs);
     TOKENS.set(Some(tokens));
-    !tokens.light && blurs
+    FONT.set(palettes::look(&p.palette).and_then(|look| look.font));
+    !tokens.light && blurs && tokens.omarchy.is_none()
+}
+
+/// Whether the window wears Omarchy's look, as its own apps do.
+pub fn omarchy() -> bool {
+    tokens().omarchy.is_some()
 }
 
 pub fn backdrop(glass: bool) -> WindowBackgroundAppearance {
@@ -199,6 +283,43 @@ pub fn tint_indigo() -> Hsla {
 
 pub fn tint_yellow() -> Hsla {
     rgb(if is_light() { 0xa16207 } else { 0xfacc15 }).into()
+}
+
+/// What the selection with the keys fills with: the accent, or on the
+/// Omarchy preset the theme's selection color.
+pub fn selection() -> Hsla {
+    tokens()
+        .omarchy
+        .map_or_else(accent, |omarchy| omarchy.selection)
+}
+
+/// Text on [`selection`].
+pub fn on_selection() -> Hsla {
+    if omarchy() { content(1.) } else { on_accent() }
+}
+
+/// What outlines the selection with the keys on the Omarchy preset, over a
+/// row whose shape needs `relative()`: its sides, and its top and bottom
+/// where a block of selected rows starts and ends. It sits inside the row's
+/// edge, so nothing moves. Elsewhere the fill says it alone.
+pub fn selection_outline(top: bool, bottom: bool) -> Option<Div> {
+    let radius = px(radius_row());
+    omarchy().then(|| {
+        div()
+            .absolute()
+            .inset_0()
+            .border_l_1()
+            .border_r_1()
+            .border_color(content(1.))
+            .when(top, |d| {
+                // design: the row radius, on the block's top corners.
+                d.border_t_1().rounded_t(radius)
+            })
+            .when(bottom, |d| {
+                // design: the row radius, on the block's bottom corners.
+                d.border_b_1().rounded_b(radius)
+            })
+    })
 }
 
 /// Black or white, whichever reads on the accent.
@@ -371,7 +492,7 @@ pub fn floating(elevation: Elevation) -> Div {
     };
     div()
         .relative()
-        .rounded(px(RADIUS_CARD))
+        .rounded(px(radius_card()))
         .border_1()
         .border_color(content(0.12))
         .shadow(vec![shadow])
@@ -382,7 +503,7 @@ pub fn floating(elevation: Elevation) -> Div {
 /// A frosted fill, or an opaque one in light themes and where nothing blurs.
 fn floating_surface() -> impl IntoElement {
     // Inside the surface's border.
-    let radius = RADIUS_CARD - 1.;
+    let radius = radius_card() - 1.;
     let Tokens {
         light, shell, pane, ..
     } = tokens();
@@ -390,7 +511,7 @@ fn floating_surface() -> impl IntoElement {
         |_, _, _| {},
         move |bounds, _, window, _| {
             // The card's outer edge, past its border.
-            crate::native_view::occlude(bounds.dilate(px(1.)), px(RADIUS_CARD), window);
+            crate::native_view::occlude(bounds.dilate(px(1.)), px(radius_card()), window);
             let quad = if light {
                 gpui::fill(bounds, Hsla { a: 1., ..pane })
             } else if !cfg!(target_os = "macos") {
@@ -423,7 +544,7 @@ pub fn key_cap(key: impl Into<SharedString>) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .map(pill)
         .bg(content(0.08))
         .text_size(px(TEXT_CAPTION))
         .font_weight(FontWeight::NORMAL)
@@ -432,21 +553,37 @@ pub fn key_cap(key: impl Into<SharedString>) -> Div {
 }
 
 pub fn section_label(label: impl Into<SharedString>) -> Div {
-    section_line().child(label.into())
+    section_line().child(section_text(label))
+}
+
+/// A section label's words: in capitals on the Omarchy preset, as its own
+/// apps label sections.
+pub fn section_text(label: impl Into<SharedString>) -> SharedString {
+    let label = label.into();
+    if omarchy() {
+        label.to_uppercase().into()
+    } else {
+        label
+    }
 }
 
 /// A section label's line and type, for a heading that holds more than its
 /// text.
 pub fn section_line() -> Div {
+    let omarchy = omarchy();
     div()
         .h(px(28.))
         .px_2()
         .mt_2()
         .flex()
         .items_center()
-        .text_size(px(TEXT_SMALL))
+        .text_size(px(if omarchy { TEXT_CAPTION } else { TEXT_SMALL }))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(content(0.65))
+        .text_color(if omarchy {
+            syntax(Syntax::Callable).opacity(0.8)
+        } else {
+            content(0.65)
+        })
 }
 
 pub fn icon(path: &'static str, side: f32) -> Svg {
@@ -482,7 +619,7 @@ pub fn button(id: impl Into<ElementId>, look: ButtonLook) -> Stateful<Div> {
         .h(px(BUTTON_HEIGHT))
         .px(px(if look == ButtonLook::Ghost { 8. } else { 12. }))
         .flex_shrink_0()
-        .rounded_full()
+        .map(pill)
         .flex()
         .items_center()
         .justify_center()
@@ -542,7 +679,7 @@ pub fn circle_button(id: impl Into<ElementId>, label: &'static str, side: f32) -
         .items_center()
         .justify_center()
         .size(px(side))
-        .rounded_full()
+        .map(pill)
 }
 
 /// A progress ring `side` across: a circle's track with `fraction` of it
@@ -624,7 +761,7 @@ pub fn checkbox(on: bool) -> Div {
     div()
         .flex_shrink_0()
         .size(px(14.))
-        .rounded(px(RADIUS_THUMB))
+        .rounded(px(radius_thumb()))
         .flex()
         .items_center()
         .justify_center()
@@ -664,7 +801,7 @@ pub fn switch(on: bool, enabled: bool) -> Div {
 /// the keys, `danger` when what's typed can't be used, else `content(0.12)`.
 pub fn field(border: Hsla) -> Div {
     div()
-        .rounded_full()
+        .map(pill)
         .border_1()
         .border_color(border)
         .flex()
@@ -717,14 +854,14 @@ pub fn insertion_line() -> Div {
         .right_0()
         .bottom_0()
         .h(px(ROW_GAP))
-        .rounded_full()
+        .map(pill)
         .bg(accent())
 }
 
 /// A row in a menu, a picker or a popover, inside a [`row_slot`]. `active` is
 /// the row the keys or the pointer are on: the accent with its ink.
 pub fn row(active: bool) -> Div {
-    row_frame(active, accent(), on_accent(), content(1.))
+    row_frame(active, selection(), on_selection(), content(1.))
 }
 
 /// A [`row`] for a command that trashes or erases files: the danger color at
@@ -737,7 +874,7 @@ fn row_frame(active: bool, fill: Hsla, on_fill: Hsla, ink: Hsla) -> Div {
     div()
         .h(px(ROW_HEIGHT))
         .px_2()
-        .rounded(px(RADIUS_ROW))
+        .rounded(px(radius_row()))
         .flex()
         .items_center()
         .gap_2()
@@ -755,7 +892,11 @@ fn row_frame(active: bool, fill: Hsla, on_fill: Hsla, ink: Hsla) -> Div {
 /// Secondary ink in a [`row`]. On the accent it stays opaque: anything less
 /// falls under 4.5:1 on some presets.
 pub fn row_muted(active: bool) -> Hsla {
-    if active { on_accent() } else { content(0.65) }
+    if active && !omarchy() {
+        on_accent()
+    } else {
+        content(0.65)
+    }
 }
 
 /// Secondary ink in a [`destructive_row`], which stays one color.
@@ -776,7 +917,7 @@ pub fn pane_bar(height: f32) -> Div {
 
 /// A progress bar's 4 pt track. `h_full` fills belong inside it.
 pub fn progress_track() -> Div {
-    div().h(px(4.)).rounded_full().bg(content(0.14))
+    div().h(px(4.)).map(pill).bg(content(0.14))
 }
 
 /// What's filled of a [`progress_track`], from 0 to 1, in the accent.
@@ -784,7 +925,7 @@ pub fn progress_fill(fraction: f32) -> Div {
     div()
         .h_full()
         .w(gpui::relative(fraction))
-        .rounded_full()
+        .map(pill)
         .bg(accent())
 }
 

@@ -166,7 +166,7 @@ impl Browser {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(theme::MONO_FONT)
+                                .font_family(theme::mono_font())
                                 .text_size(px(theme::TEXT_SMALL))
                                 .child(item.text),
                         )
@@ -324,7 +324,7 @@ impl Browser {
             .flex_shrink_0()
             .h(px(CHIP_HEIGHT))
             .px_2()
-            .rounded_full()
+            .map(crate::theme::pill)
             .flex()
             .items_center()
             .whitespace_nowrap()

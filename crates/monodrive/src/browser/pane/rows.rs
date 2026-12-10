@@ -9,7 +9,7 @@ use crate::file_icons;
 use crate::format::format_bytes;
 use crate::preferences::{Preferences, View};
 use crate::theme::icon;
-use crate::theme::{self, accent, content, danger, on_accent};
+use crate::theme::{self, accent, content, danger};
 use crate::thumbnails::{self, Thumb};
 use chrono::{DateTime, Local};
 use gpui::prelude::*;
@@ -68,7 +68,7 @@ pub(in crate::browser) fn grid_name(
     };
     let mut wrapper = window
         .text_system()
-        .line_wrapper(gpui::font(theme::UI_FONT), size);
+        .line_wrapper(gpui::font(theme::ui_font()), size);
     // Where the name's first line ends, if it needs a second.
     let mut wraps_at = |width| {
         wrapper
@@ -164,7 +164,7 @@ pub(in crate::browser) fn text_width(
         len: text.len(),
         font: gpui::Font {
             weight,
-            ..gpui::font(theme::UI_FONT)
+            ..gpui::font(theme::ui_font())
         },
         color: content(1.),
         background_color: None,
@@ -497,7 +497,11 @@ impl Pane {
                     .flatten();
                 // Finder's list: alternate rows striped, the selection in the
                 // accent with its ink.
-                let selected_ink = if active { on_accent() } else { content(1.) };
+                let selected_ink = if active {
+                    theme::on_selection()
+                } else {
+                    content(1.)
+                };
                 let muted = if selected {
                     selected_ink
                 } else {
@@ -515,26 +519,29 @@ impl Pane {
                     .as_ref()
                     .filter(|_| selected)
                     .and_then(|batch| batch.row(&entry.path, &entry.name, self.folder()));
+                // A file and its lines read as one block, and so do
+                // selected files next to each other, as in Finder.
+                // Column view's rows stand apart, as the sidebar's do.
+                let starts_block = in_columns || !self.selected_beside(ix, -1);
+                let ends_block = in_columns || !has_lines && !self.selected_beside(ix, 1);
                 let fill = div()
                     .id(("fill", row))
+                    .relative()
                     .w_full()
                     .h(px(row_height))
                     // The text stays on the bars' inset.
                     .px(px(theme::PANE_INSET - theme::CARD_PADDING))
-                    // A file and its lines read as one block, and so do
-                    // selected files next to each other, as in Finder.
-                    // Column view's rows stand apart, as the sidebar's do.
-                    .when(in_columns || !self.selected_beside(ix, -1), |d| {
+                    .when(starts_block, |d| {
                         // design: the row radius, on the block's top corners.
-                        d.rounded_t(px(theme::RADIUS_ROW))
+                        d.rounded_t(px(theme::radius_row()))
                     })
-                    .when(
-                        in_columns || !has_lines && !self.selected_beside(ix, 1),
-                        |d| {
-                            // design: the row radius, on the block's bottom corners.
-                            d.rounded_b(px(theme::RADIUS_ROW))
-                        },
-                    )
+                    .when(ends_block, |d| {
+                        // design: the row radius, on the block's bottom corners.
+                        d.rounded_b(px(theme::radius_row()))
+                    })
+                    .when(selected && active, |d| {
+                        d.children(theme::selection_outline(starts_block, ends_block))
+                    })
                     .flex()
                     .items_center()
                     .gap_3()
@@ -686,7 +693,7 @@ impl Pane {
                     .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
                         d.relative().child(
                             self.drag
-                                .pulsed(theme::drop_outline().rounded(px(theme::RADIUS_ROW))),
+                                .pulsed(theme::drop_outline().rounded(px(theme::radius_row()))),
                         )
                     });
                 // The row's handlers take its gap too, so a press or a drop

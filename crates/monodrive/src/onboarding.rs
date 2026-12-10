@@ -734,7 +734,7 @@ impl Onboarding {
                                         .px_2()
                                         .flex()
                                         .items_center()
-                                        .rounded_full()
+                                        .map(crate::theme::pill)
                                         .bg(content(0.08))
                                         .text_size(px(theme::TEXT_SMALL))
                                         .child(keys),
@@ -976,7 +976,7 @@ impl Onboarding {
                     .id("checklist")
                     .min_h_0()
                     .overflow_y_scroll()
-                    .rounded(px(theme::RADIUS_CARD))
+                    .rounded(px(theme::radius_card()))
                     .bg(content(0.03))
                     .when(cfg!(target_os = "macos"), |d| {
                         d.child(self.access_row(cx)).child(hairline())
@@ -1078,7 +1078,7 @@ fn tile(path: &'static str) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(theme::RADIUS_THUMB))
+        .rounded(px(theme::radius_thumb()))
         .bg(content(0.08))
         .child(icon(path, 16.).text_color(content(1.)))
         .into_any_element()
@@ -1167,7 +1167,7 @@ impl Render for Onboarding {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(theme::UI_FONT)
+            .font_family(theme::ui_font())
             .text_color(content(1.))
             .bg(theme::shell_fill())
             .child(
@@ -1178,7 +1178,7 @@ impl Render for Onboarding {
                     .flex()
                     .flex_col()
                     .bg(theme::pane_fill())
-                    .when(round, |d| d.rounded(px(theme::RADIUS_CARD)))
+                    .when(round, |d| d.rounded(px(theme::radius_card())))
                     .child(
                         div()
                             .h(px(theme::TITLE_BAR_HEIGHT))

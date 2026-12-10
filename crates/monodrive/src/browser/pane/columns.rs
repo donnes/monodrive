@@ -333,7 +333,7 @@ impl Pane {
                     Some(image) => gpui::img(image)
                         .size(px(PREVIEW_SIDE))
                         .object_fit(gpui::ObjectFit::Contain)
-                        .rounded(px(theme::RADIUS_THUMB))
+                        .rounded(px(theme::radius_thumb()))
                         .into_any_element(),
                     None => file_icons::icon(entry, PREVIEW_SIDE, window, cx),
                 };
@@ -508,7 +508,7 @@ impl Pane {
                     .w_full()
                     .h(px(row_height))
                     .px(px(theme::PANE_INSET - theme::CARD_PADDING))
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .flex()
                     .items_center()
                     .gap_2()

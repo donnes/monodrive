@@ -585,7 +585,7 @@ impl SettingsView {
                     .aria_selected(active)
                     .h(px(theme::ROW_HEIGHT))
                     .px_2()
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -905,7 +905,7 @@ impl SettingsView {
                                 .top(px((KNOB - 4.) / 2.))
                                 .h(px(4.))
                                 .w(relative(fraction))
-                                .rounded_full()
+                                .map(crate::theme::pill)
                                 .bg(accent()),
                         )
                         .child(
@@ -1115,7 +1115,7 @@ fn group(
         )
         .child(
             div()
-                .rounded(px(theme::RADIUS_CARD))
+                .rounded(px(theme::radius_card()))
                 .bg(content(0.03))
                 .border_1()
                 .border_color(content(0.06))
@@ -1227,7 +1227,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
         .flex()
         .p(px(2.))
         .gap(px(2.))
-        .rounded_full()
+        .map(crate::theme::pill)
         .bg(content(0.08))
         .children(options.iter().enumerate().map(|(ix, &(option, text))| {
             let selected = option == value;
@@ -1238,7 +1238,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 .aria_selected(selected)
                 .h(px(theme::BUTTON_HEIGHT - 4.))
                 .px_3()
-                .rounded_full()
+                .map(crate::theme::pill)
                 .flex()
                 .items_center()
                 .text_size(px(theme::TEXT_SMALL))
@@ -1285,7 +1285,7 @@ fn accent_picker(p: &Preferences, light: bool) -> Stateful<Div> {
                 cx.stop_propagation();
             }
         })
-        .rounded_full()
+        .map(crate::theme::pill)
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1361,7 +1361,7 @@ fn sidebar_art_picker(p: &Preferences) -> Stateful<Div> {
             .w(px(WIDTH))
             .h(px(HEIGHT))
             .overflow_hidden()
-            .rounded(px(theme::RADIUS_ROW))
+            .rounded(px(theme::radius_row()))
             .bg(theme::shell_fill())
             .border_1()
             .border_color(if shown == Some(icon) {
@@ -1379,13 +1379,13 @@ fn sidebar_art_picker(p: &Preferences) -> Stateful<Div> {
                     .flex()
                     .flex_col()
                     .gap(px(5.))
-                    .child(div().h(px(7.)).rounded_full().bg(content(0.12)))
+                    .child(div().h(px(7.)).map(crate::theme::pill).bg(content(0.12)))
                     .children([34., 26., 30.].map(|width| {
                         div()
                             .ml(px(3.))
                             .w(px(width))
                             .h(px(3.))
-                            .rounded_full()
+                            .map(crate::theme::pill)
                             .bg(content(0.3))
                     })),
             )
@@ -1424,7 +1424,7 @@ fn look_picker(
         .mx(px(-margin))
         .pt(px(12. - margin))
         .pb(px(10.))
-        .rounded(px(theme::RADIUS_CARD))
+        .rounded(px(theme::radius_card()))
         .flex()
         .flex_wrap()
         .justify_between()
@@ -1478,7 +1478,7 @@ fn swatch(surface: u32, accent: u32) -> impl IntoElement {
     div()
         .size(px(14.))
         .flex_shrink_0()
-        .rounded(px(theme::RADIUS_THUMB))
+        .rounded(px(theme::radius_thumb()))
         .border_1()
         .border_color(content(0.2))
         // design: a swatch shows the preset's own colors.

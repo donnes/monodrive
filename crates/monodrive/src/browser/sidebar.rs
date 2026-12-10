@@ -186,7 +186,7 @@ fn dragged_row(label: String) -> gpui::Div {
     div()
         .h(px(theme::ROW_HEIGHT))
         .px_3()
-        .rounded(px(theme::RADIUS_ROW))
+        .rounded(px(theme::radius_row()))
         .flex()
         .items_center()
         .text_size(px(theme::TEXT_BODY))

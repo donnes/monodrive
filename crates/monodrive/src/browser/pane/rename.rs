@@ -1365,7 +1365,7 @@ impl Pane {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .hover(|d| d.bg(content(0.06)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(review) = this.organizing.as_mut().filter(|r| !r.sending) {
@@ -1581,7 +1581,7 @@ impl Pane {
                                     .debug_selector(|| "rename-error".into())
                                     .max_w(px(360.))
                                     .px_2()
-                                    .rounded_full()
+                                    .map(crate::theme::pill)
                                     .bg(fill)
                                     .border_1()
                                     .border_color(content(0.12))

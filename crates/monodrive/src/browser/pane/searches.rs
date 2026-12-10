@@ -19,7 +19,7 @@ use crate::menu::{self, Dismiss, Down, Run, Up};
 use crate::palette::key_hint;
 use crate::system::Places;
 use crate::text_field::{self, TextField};
-use crate::theme::{self, accent, content, danger, icon, on_accent, row_icon_button};
+use crate::theme::{self, accent, content, danger, icon, row_icon_button};
 use gpui::prelude::*;
 use gpui::{
     Action, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -552,10 +552,8 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let line = self.matches.line(ix, line)?;
-        let ink = if !selected {
-            content(1.)
-        } else if active {
-            on_accent()
+        let ink = if selected && active {
+            theme::on_selection()
         } else {
             content(1.)
         };
@@ -572,8 +570,10 @@ impl Pane {
         });
         let text = StyledText::new(line.text.clone()).with_highlights(highlights);
         let number_column = (LINE_NUMBERS - icon_size).max(0.) + icon_size;
+        let ends_block = self.matches.ends_entry(row) && !self.selected_beside(ix, 1);
         let row = div()
             .id(row)
+            .relative()
             .w_full()
             .h(px(height))
             .px(px(theme::PANE_INSET - theme::CARD_PADDING))
@@ -581,20 +581,20 @@ impl Pane {
             .items_center()
             .gap_2()
             .map(|d| self.row_fill(d, ix, selected, active))
-            .when(
-                self.matches.ends_entry(row) && !self.selected_beside(ix, 1),
-                |d| {
-                    // design: the row radius, on the block's bottom corners.
-                    d.rounded_b(px(theme::RADIUS_ROW))
-                },
-            )
+            .when(ends_block, |d| {
+                // design: the row radius, on the block's bottom corners.
+                d.rounded_b(px(theme::radius_row()))
+            })
+            .when(selected && active, |d| {
+                d.children(theme::selection_outline(false, ends_block))
+            })
             .child(
                 div()
                     .w(px(number_column))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .font_family(theme::MONO_FONT)
+                    .font_family(theme::mono_font())
                     .text_size(px(theme::TEXT_CAPTION))
                     .text_color(muted)
                     .child(line.number.clone()),
@@ -604,7 +604,7 @@ impl Pane {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(theme::MONO_FONT)
+                    .font_family(theme::mono_font())
                     .text_size(px(theme::TEXT_SMALL))
                     .text_color(muted)
                     .child(text),
@@ -639,8 +639,16 @@ impl Pane {
         active: bool,
     ) -> Stateful<Div> {
         if selected {
-            row.bg(if active { accent() } else { content(0.14) })
-                .text_color(if active { on_accent() } else { content(1.) })
+            row.bg(if active {
+                theme::selection()
+            } else {
+                content(0.14)
+            })
+            .text_color(if active {
+                theme::on_selection()
+            } else {
+                content(1.)
+            })
         } else if ix % 2 == 1 {
             row.bg(content(0.03))
         } else {

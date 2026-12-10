@@ -12,6 +12,8 @@ pub mod info;
 pub mod localsend;
 pub mod mcp;
 pub mod naming;
+#[cfg(target_os = "linux")]
+pub mod omarchy;
 pub mod ops;
 pub mod overview;
 pub mod paths;

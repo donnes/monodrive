@@ -78,7 +78,11 @@ pub(crate) struct Submenu {
     always: bool,
 }
 
-const WIDTH: f32 = 240.;
+/// Wide enough for every title in the system's font, and in the desktop's
+/// monospace on the Omarchy preset, which runs wider.
+fn width() -> f32 {
+    if theme::omarchy() { 280. } else { 240. }
+}
 /// A card's top and bottom insets together, its last row's gap counted.
 const EDGES: f32 = 2. * theme::CARD_INSET - theme::ROW_GAP;
 /// A separator's line and the space around it.
@@ -428,7 +432,7 @@ impl ContextMenu {
 
     fn size(&self) -> Size<Pixels> {
         Size::new(
-            px(WIDTH),
+            px(width()),
             px(rows_height(self.rows.iter().map(|row| row.separated))),
         )
     }
@@ -454,8 +458,8 @@ impl ContextMenu {
         let viewport = window.viewport_size();
         let at = place_submenu(
             point(corner.x, corner.y + px(top)),
-            WIDTH,
-            Size::new(px(WIDTH), px(height)),
+            width(),
+            Size::new(px(width()), px(height)),
             viewport,
         );
         let active = submenu.active;
@@ -509,7 +513,7 @@ impl ContextMenu {
             })
             .collect();
         Some(
-            card(WIDTH, viewport.height - px(2. * MARGIN), items, true)
+            card(width(), viewport.height - px(2. * MARGIN), items, true)
                 .id("context-submenu")
                 .debug_selector(|| "context-submenu".into())
                 .role(Role::Menu)
@@ -651,7 +655,7 @@ impl Render for ContextMenu {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_outside))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::press_outside))
             .child(
-                card(WIDTH, viewport.height - px(2. * MARGIN), rows, true)
+                card(width(), viewport.height - px(2. * MARGIN), rows, true)
                     .id("context-menu")
                     .key_context("ContextMenu")
                     .track_focus(&self.focus)

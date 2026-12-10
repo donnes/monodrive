@@ -1674,7 +1674,7 @@ impl Render for Browser {
             .relative()
             .size_full()
             .flex()
-            .font_family(theme::UI_FONT)
+            .font_family(theme::ui_font())
             .text_color(content(1.))
             .bg(theme::shell_fill())
             .when(self.sidebar_fraction > 0., |d| {
@@ -1700,7 +1700,7 @@ impl Render for Browser {
                     .when(boxy, |d| {
                         d.bg(theme::pane_fill())
                             .when(traffic_lights::rounds(window), |d| {
-                                d.rounded(px(theme::RADIUS_CARD))
+                                d.rounded(px(theme::radius_card()))
                             })
                             .when(self.sidebar_fraction > 0., |d| d.border_l_1())
                             .border_color(content(0.06))

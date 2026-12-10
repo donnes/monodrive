@@ -32,10 +32,10 @@ impl Render for DraggedTab {
         div()
             .h(px(theme::BUTTON_HEIGHT))
             .px_3()
-            .rounded_full()
+            .map(crate::theme::pill)
             .flex()
             .items_center()
-            .font_family(theme::UI_FONT)
+            .font_family(theme::ui_font())
             .text_size(px(theme::TEXT_BODY))
             .text_color(content(1.))
             .bg(content(0.14))
@@ -167,7 +167,7 @@ impl Browser {
             .relative()
             .h(px(theme::BUTTON_HEIGHT))
             .px_3()
-            .rounded_full()
+            .map(crate::theme::pill)
             .flex()
             .items_center()
             .text_size(px(theme::TEXT_BODY))
@@ -227,7 +227,10 @@ impl Browser {
                 offers(d, move |_| drag.offer(target.clone()))
             })
             .when(self.drag.outlines(&Spot::Tab(ix)), |d| {
-                d.child(self.drag.pulsed(theme::drop_outline().rounded_full()))
+                d.child(
+                    self.drag
+                        .pulsed(theme::drop_outline().map(crate::theme::pill)),
+                )
             })
             .child(div().min_w_0().truncate().child(title))
             .when(hovered && !alone, |d| {

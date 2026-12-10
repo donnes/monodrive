@@ -207,7 +207,7 @@ impl Browser {
                 })
                 .when(!boxy || tab.second.is_some(), |d| d.border_1())
                 .when(!boxy, |d| {
-                    d.rounded(px(theme::RADIUS_CARD)).bg(theme::pane_fill())
+                    d.rounded(px(theme::radius_card())).bg(theme::pane_fill())
                 })
                 .child(pane.clone())
         };

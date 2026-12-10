@@ -609,7 +609,7 @@ impl Pane {
                 card_slice()
                     .border_t_1()
                     // design: a card drawn in slices, one per line of the list.
-                    .rounded_t(px(theme::RADIUS_CARD))
+                    .rounded_t(px(theme::radius_card()))
                     .pt(px(theme::CARD_INSET - 1.))
                     .pb(px(theme::ROW_GAP))
                     .child(
@@ -763,7 +763,7 @@ impl Pane {
                 div()
                     .h(px(ROW_HEIGHT))
                     .px_2()
-                    .rounded(px(theme::RADIUS_ROW))
+                    .rounded(px(theme::radius_row()))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -862,7 +862,7 @@ fn card_segment(last: bool) -> gpui::Div {
         d.border_b_1()
             .pb(px(theme::CARD_INSET - 1. - theme::ROW_GAP))
             // design: a card drawn in slices, one per line of the list.
-            .rounded_b(px(theme::RADIUS_CARD))
+            .rounded_b(px(theme::radius_card()))
     })
 }
 
@@ -915,7 +915,7 @@ fn chip(label: String, bad: bool, accented: bool) -> impl IntoElement {
         .h(px(CHIP_HEIGHT))
         .px_2()
         .flex_shrink_0()
-        .rounded_full()
+        .map(crate::theme::pill)
         .flex()
         .items_center()
         .bg(if accented {

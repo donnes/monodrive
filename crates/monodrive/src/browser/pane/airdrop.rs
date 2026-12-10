@@ -99,7 +99,7 @@ impl Pane {
             .id("airdrop-drop")
             .flex_1()
             .m(px(theme::PANE_INSET))
-            .rounded(px(theme::RADIUS_CARD))
+            .rounded(px(theme::radius_card()))
             .border_1()
             .border_color(if outlined {
                 theme::accent()
