@@ -44,7 +44,8 @@ pub fn radius_card() -> f32 {
     omarchy_corners().map_or(CARD_ROUNDNESS, |corners| corners.min(SMALL_ROUNDNESS))
 }
 
-/// The window's own corners, where the app draws its frame.
+/// The window's own corners, where the app draws its frame, as on Linux.
+#[cfg(target_os = "linux")]
 pub fn radius_window() -> f32 {
     omarchy_corners().unwrap_or(CARD_ROUNDNESS)
 }
