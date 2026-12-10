@@ -266,6 +266,8 @@ pub struct Pane {
     pub(super) waiting: bool,
     /// Brings the rows down once a listing runs past `LOADING_DELAY`.
     wait: Task<()>,
+    /// The folder whose listing is on screen; none for a search's results.
+    listed: Option<PathBuf>,
     /// What on disk the listing follows.
     pub(super) watch: Watch,
     /// List, grid or columns, and the grid's icon size, as the preferences
@@ -471,6 +473,7 @@ impl Pane {
             listing: false,
             waiting: false,
             wait: Task::ready(()),
+            listed: None,
             watch: Watch::default(),
             view,
             columns: Columns::default(),
@@ -1483,6 +1486,7 @@ impl Pane {
             self.listing = false;
             self.waiting = false;
             self.wait = Task::ready(());
+            self.listed = None;
             self.root.clear();
             self.grouped = None;
             self.groups = Groups::default();
@@ -1569,7 +1573,6 @@ impl Pane {
             && self.children.contains_key(&folder);
         if in_column && let Some(listed) = self.children.get(&folder) {
             self.root = listed.clone();
-            self.waiting = false;
             self.grouped = None;
             self.error = None;
             self.unavailable = None;
@@ -1584,14 +1587,17 @@ impl Pane {
         // This listing covers the expanded folders too.
         self.expanding.clear();
         self.listing = true;
-        self.wait = if quiet || in_column || !query.is_empty() {
-            Task::ready(())
-        } else {
+        // Another folder's rows are on screen until this listing lands.
+        let elsewhere = query.is_empty() && !in_column && self.listed.as_ref() != Some(&folder);
+        self.waiting &= elsewhere;
+        self.wait = if elsewhere {
             let delay = cx.background_executor().timer(LOADING_DELAY);
             cx.spawn(async move |this, cx| {
                 delay.await;
                 let _ = this.update(cx, |this, cx| this.wait_for_listing(cx));
             })
+        } else {
+            Task::ready(())
         };
         let mut open: Vec<PathBuf> = self.expanded.iter().cloned().collect();
         if self.layout() == View::Columns {
@@ -1768,8 +1774,10 @@ impl Pane {
                             stop.folder = there;
                             stop.unverified = false;
                         }
+                        this.listed = this.query.is_empty().then(|| this.folder().to_path_buf());
                     }
                     Err(failed) => {
+                        this.listed = None;
                         this.archived = None;
                         this.root.clear();
                         this.grouped = None;
@@ -1818,13 +1826,13 @@ impl Pane {
     /// so they're neither shown nor acted on as this folder's.
     fn wait_for_listing(&mut self, cx: &mut Context<Self>) {
         self.waiting = true;
+        self.listed = None;
         self.root.clear();
         self.children.clear();
         self.grouped = None;
         self.matches = Matches::default();
         self.selection.clear();
-        self.error = None;
-        self.unavailable = None;
+        self.archived = None;
         self.renaming = None;
         self.relayout(false);
         cx.notify();

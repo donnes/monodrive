@@ -1166,6 +1166,7 @@ impl Pane {
             && !self.showing_overview()
             && self.preview.is_none();
         let list = match &self.error {
+            _ if self.waiting => self.skeleton(cx),
             _ if self.unavailable.is_some() => self.unavailable_view(cx).into_any_element(),
             Some(error) => div()
                 .flex_1()
@@ -1177,7 +1178,6 @@ impl Pane {
                 .text_color(content(0.65))
                 .child(error.clone())
                 .into_any_element(),
-            None if self.waiting => self.skeleton(cx),
             None if self.layout() == View::Grid => {
                 let icon = self.grid_icon;
                 let inset = self.grid_inset.clone();
