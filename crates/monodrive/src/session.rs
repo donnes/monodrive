@@ -3,7 +3,7 @@
 //! leave the file as it is. A file from another version or one that doesn't read
 //! means starting fresh, and saving replaces it.
 
-use crate::preferences::{Frame, View};
+use crate::preferences::{Frame, GroupBy, View};
 use gpui::{App, Global, Task};
 use monodrive_core::disk;
 use monodrive_core::entries::Sort;
@@ -43,6 +43,8 @@ pub struct PaneState {
     pub at: usize,
     pub view: View,
     pub sort: Sort,
+    #[serde(default)]
+    pub group: Option<GroupBy>,
 }
 
 /// A place in a pane's history. The folder is kept as a favorite is, by volume
@@ -290,6 +292,7 @@ mod tests {
             at,
             view: View::List,
             sort: Sort::default(),
+            group: None,
         }
     }
 

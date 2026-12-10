@@ -14,6 +14,7 @@ fn saved_pane(places: Vec<Favorite>) -> PaneState {
             .collect(),
         view: View::List,
         sort: Sort::default(),
+        group: None,
     }
 }
 

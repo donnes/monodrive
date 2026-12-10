@@ -82,6 +82,28 @@ impl SettingsView {
                         ),
                     ),
                     row(
+                        "Group by",
+                        None,
+                        self.focusable(
+                            "group-by",
+                            true,
+                            segmented(
+                                "group-by",
+                                "Group by",
+                                p.group,
+                                &[
+                                    (None, "None"),
+                                    (Some(GroupBy::Name), "Name"),
+                                    (Some(GroupBy::Modified), "Date"),
+                                    (Some(GroupBy::Size), "Size"),
+                                    (Some(GroupBy::Kind), "Kind"),
+                                ],
+                                |p, group| p.group = group,
+                            ),
+                            cx,
+                        ),
+                    ),
+                    row(
                         "Terminal",
                         Some("What Open in Terminal uses."),
                         self.choice(

@@ -134,6 +134,12 @@ A row with a submenu ends in a 12 pt chevron, in place of a shortcut. Hovering o
 
 The last column lists the selected folder 100 ms after the selection rests, says `Empty folder` at 0.65 when there's nothing, and offers Open for a folder behind a privacy prompt instead of reading it. For a file it's the inspector's header at 128 pt, with Size and Modified; for several items, their count, kinds and size. Search results, Recents, the Trash and batch rename show as the list.
 
+### Groups
+
+Group by Name, Date Modified, Size or Kind puts a folder's files under headings, as Finder's Group By does; choosing the checked one again ungroups. Groups run in Finder's order, newest, largest and A first with folders before files, and the sort orders each group. Dates go Today, Yesterday, Previous 7 Days, Previous 30 Days, then this year's months, then years. A heading's title is semibold, with its count at 0.65 after it.
+
+In the list a heading is a row's height on a 0.06 band with the row radius. The grid has the same band, 28 pt tall with 8 pt above it, over its group's cells. The band leads with a 12 pt chevron at 0.55; a press collapses the group to its heading and shows it again, until the folder or the grouping changes. Headings take no selection or keys: ↑ and ↓ in the grid go to the same column in the row across a heading, or as near it as that row goes. Column view, search results, Recents and a server's folders aren't grouped. The grid draws its lines between two spacers, since `uniform_list` takes rows of one height.
+
 ### Two panes
 
 Split View (⌥⌘S) puts two panes side by side, equal to begin with, each with its own column titles, files and path bar. In Rounded each is its own card with an 8 pt gap, and that gap is the divider; in Boxy they touch. Each pane has a 1 pt border: `accent()` on the one commands act on, 0.06 on the other, so turning it on moves nothing else. The divider drags, stops 240 pt from either side, and a double-click makes them equal again. A narrow list drops columns rather than the name, which keeps 160 pt: Kind goes first, then Date Modified, then Size.

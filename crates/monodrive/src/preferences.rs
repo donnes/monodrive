@@ -73,6 +73,16 @@ pub enum View {
     Columns,
 }
 
+/// What a folder's files are grouped under, as Finder's Group By.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupBy {
+    Name,
+    Modified,
+    Size,
+    Kind,
+}
+
 /// Grid icon sizes, in points.
 pub const GRID_ICON_SIZES: std::ops::RangeInclusive<u32> = 48..=160;
 
@@ -214,6 +224,8 @@ pub struct Preferences {
     pub shortcuts: Shortcuts,
     /// How folders are listed.
     pub sort: monodrive_core::entries::Sort,
+    /// How folders are grouped, if they are.
+    pub group: Option<GroupBy>,
     pub window_size: WindowSize,
     /// The last window frame, kept while `window_size` is `LastUsed`.
     pub window_frame: Option<Frame>,
@@ -324,6 +336,7 @@ impl Default for Preferences {
             terminal: Terminal::DEFAULT,
             shortcuts: Default::default(),
             sort: Default::default(),
+            group: None,
             window_size: WindowSize::Reasonable,
             window_frame: None,
             row_size: RowSize::Medium,
@@ -378,6 +391,7 @@ impl Preferences {
         let defaults = Self::default();
         self.show_hidden = defaults.show_hidden;
         self.sort = defaults.sort;
+        self.group = defaults.group;
         self.terminal = defaults.terminal;
         self.update_channel = defaults.update_channel;
         self.localsend = defaults.localsend;
@@ -436,6 +450,7 @@ impl Preferences {
             terminal: self.terminal,
             shortcuts: std::mem::take(&mut self.shortcuts),
             sort: self.sort,
+            group: self.group,
             window_size: self.window_size,
             window_frame: self.window_frame,
             row_size: self.row_size,

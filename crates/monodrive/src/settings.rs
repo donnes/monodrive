@@ -21,8 +21,8 @@ use crate::motion;
 use crate::native::native;
 use crate::palettes::{self, PALETTES};
 use crate::preferences::{
-    self, GRID_ICON_SIZES, Preferences, RowSize, Theme, UI_SCALE_PERCENTS, View, WORKTREE_LIMITS,
-    WindowSize, WorkspaceStyle,
+    self, GRID_ICON_SIZES, GroupBy, Preferences, RowSize, Theme, UI_SCALE_PERCENTS, View,
+    WORKTREE_LIMITS, WindowSize, WorkspaceStyle,
 };
 use crate::theme::{
     self, ButtonLook, Elevation, accent, content, focus_ring, icon, icon_button, knob, on_accent,

@@ -9,3 +9,4 @@ shallow-module monodrive::browser::sidebar
 shallow-module monodrive::preview::tools
 wide-directory crates/monodrive-core/src/
 wide-directory crates/monodrive/src/
+wide-directory crates/monodrive/src/browser/pane/

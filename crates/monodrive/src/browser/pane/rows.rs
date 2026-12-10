@@ -3,6 +3,7 @@
 //! and a size read.
 
 use super::drag::Spot;
+use super::groups::{GRID_HEAD, GridLine, Heading, ListRow};
 use super::*;
 use crate::downloads::State;
 use crate::file_icons;
@@ -13,7 +14,7 @@ use crate::theme::{self, accent, content, danger};
 use crate::thumbnails::{self, Thumb};
 use chrono::{DateTime, Local};
 use gpui::prelude::*;
-use gpui::{AnyElement, Hsla};
+use gpui::{AnyElement, Div, ElementId, Hsla, Stateful};
 use gpui::{
     App, ClickEvent, Context, FontWeight, Keystroke, RenderImage, TextOverflow, Window, div, px,
 };
@@ -118,6 +119,21 @@ pub(in crate::browser) fn grid_name(
         None => vec![with_badge(line(name).text_ellipsis_middle())],
     }
 }
+/// What every cell of the grid draws with.
+#[derive(Clone, Copy)]
+pub(in crate::browser) struct CellLook {
+    side: f32,
+    label: f32,
+    height: f32,
+    archive: bool,
+    active: bool,
+    drops: bool,
+    pixels: u32,
+}
+
+/// The band's height under a grid heading.
+const TALL_BAND: f32 = 28.;
+
 /// How wide the cloud badge is beside a grid label, and beside a list row's
 /// name.
 pub(in crate::browser) const GRID_BADGE: f32 = 12.;
@@ -480,15 +496,24 @@ impl Pane {
         let id = cx.entity_id();
         range
             .filter_map(|row| {
-                let (ix, line) = self.matches.at(row);
+                let row_ix = match self.groups.at(row) {
+                    ListRow::Head(heading) => {
+                        let sizes = (row_height, text_size);
+                        return Some(self.list_head(row, heading, sizes, cx));
+                    }
+                    ListRow::Row(row) => row,
+                };
+                let (ix, line) = self.matches.at(row_ix);
                 let entry = self.entries.get(ix)?;
                 let selected = self.selection.contains(&entry.path);
                 if let Some(line) = line {
                     return self
-                        .line_row(row, ix, line, selected, active, row_height, icon_size, cx)
+                        .line_row(
+                            row_ix, ix, line, selected, active, row_height, icon_size, cx,
+                        )
                         .map(IntoElement::into_any_element);
                 }
-                let has_lines = self.matches.last_row_of(ix) != row;
+                let has_lines = self.matches.last_row_of(ix) != row_ix;
                 let missing = self.missing.contains(&entry.path);
                 let depth = self.depths.get(ix).copied().unwrap_or(0);
                 let open = self.is_open_folder(ix);
@@ -719,6 +744,351 @@ impl Pane {
             .collect()
     }
 
+    /// A group's heading: a band with a chevron, its title and how many it
+    /// holds. A press collapses the group or shows it again.
+    fn head_band(&self, id: ElementId, heading: Heading, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Heading { label, count, open } = heading;
+        div()
+            .id(id)
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(theme::radius_row()))
+            .bg(content(0.06))
+            .cursor_pointer()
+            .child(
+                icon("chevron-down-hi", 12.)
+                    .text_color(content(0.55))
+                    .when(!open, |i| {
+                        i.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.75)))
+                    }),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label.clone()),
+            )
+            .child(div().text_color(content(0.65)).child(count.to_string()))
+            // The press is the heading's, so it doesn't start a rectangle.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| this.collapse_group(&label, cx)))
+    }
+
+    /// A group's heading in the list, a row's height.
+    fn list_head(
+        &self,
+        row: usize,
+        heading: Heading,
+        (height, text): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.head_band(row.into(), heading, cx)
+            .w_full()
+            .h(px(height))
+            .px(px(theme::PANE_INSET - theme::CARD_PADDING))
+            .text_size(px(text))
+            .into_any_element()
+    }
+
+    /// A group's heading in the grid, with room above it.
+    fn grid_head(&self, heading: Heading, cx: &mut Context<Self>) -> AnyElement {
+        let id = ElementId::NamedChild(Arc::new("group".into()), heading.label.clone());
+        div()
+            .h(px(GRID_HEAD))
+            .pt(px(GRID_HEAD - TALL_BAND))
+            .px_1()
+            .child(
+                self.head_band(id, heading, cx)
+                    .h_full()
+                    // Inside the grid's padding and this one.
+                    .px(px(theme::PANE_INSET - 8.))
+                    .text_size(px(theme::TEXT_BODY)),
+            )
+            .into_any_element()
+    }
+
+    /// The grid's rows of cells: an icon or picture over the name.
+    pub(in crate::browser) fn grid_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let look = self.cell_look(window, cx);
+        let (across, len) = (self.across, self.entries.len());
+        let shown = (range.start * across).min(len)..(range.end * across).min(len);
+        let rows = range
+            .map(|row| {
+                let cells = row * across..((row + 1) * across).min(len);
+                self.grid_line(cells, &look, window, cx).into_any_element()
+            })
+            .collect();
+        // After the cells on screen, so their pictures decode first.
+        if !look.archive {
+            self.prefetch_pictures(shown, look.pixels, window, cx);
+        }
+        rows
+    }
+    /// The grid under its groups' headings. `uniform_list` takes rows of one
+    /// height, so this draws the lines on screen between two spacers.
+    pub(in crate::browser) fn grouped_grid(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        // The grid's padding above its first line.
+        let pad = GRID_PADDING / 4.;
+        let (shape, len) = (self.grid_shape(), self.entries.len());
+        let height = self.groups.grid_height(len, shape);
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let viewport = match scroll.bounds().size.height.as_f32() {
+            // Before it's laid out, the window bounds it.
+            0. => window.viewport_size().height.as_f32(),
+            measured => measured,
+        };
+        let most = (height + 2. * pad - viewport).max(0.);
+        let mut at = -scroll.offset().y.as_f32();
+        if let Some((ix, strategy)) = self.grid_reveal.take() {
+            let (cells, _, top) = self.groups.grid_spot(ix, len, shape);
+            let (top, bottom) = (top + pad, cells + pad + shape.cell);
+            at = match strategy {
+                ScrollStrategy::Top => top - pad,
+                ScrollStrategy::Center => (top + bottom - viewport) / 2.,
+                ScrollStrategy::Bottom => bottom + pad - viewport,
+                ScrollStrategy::Nearest if top < at => top - pad,
+                ScrollStrategy::Nearest if bottom > at + viewport => bottom + pad - viewport,
+                ScrollStrategy::Nearest => at,
+            };
+        }
+        // GPUI clamps a wheel's scroll only once this has drawn from it.
+        let at = at.clamp(0., most);
+        scroll.set_offset(gpui::point(px(0.), px(-at)));
+        let lines = self
+            .groups
+            .grid_lines(len, shape, at - pad, at - pad + viewport);
+        let look = self.cell_look(window, cx);
+        let above = lines.first().map_or(0., |(top, _)| *top);
+        let mut below = above;
+        let mut shown: Option<std::ops::Range<usize>> = None;
+        let mut drawn = Vec::with_capacity(lines.len());
+        for (top, line) in lines {
+            drawn.push(match line {
+                GridLine::Head(heading) => {
+                    below = top + shape.head;
+                    self.grid_head(heading, cx)
+                }
+                GridLine::Cells(cells) => {
+                    below = top + shape.cell;
+                    shown = Some(shown.map_or(cells.clone(), |shown| shown.start..cells.end));
+                    self.grid_line(cells, &look, window, cx).into_any_element()
+                }
+            });
+        }
+        if let Some(shown) = shown.filter(|_| !look.archive) {
+            self.prefetch_pictures(shown, look.pixels, window, cx);
+        }
+        div()
+            .id("grid")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .p_1()
+            .child(div().h(px(above)))
+            .children(drawn)
+            .child(div().h(px(height - below)))
+            .into_any_element()
+    }
+    /// What every cell of the grid draws with, worked out once a frame.
+    pub(in crate::browser) fn cell_look(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> CellLook {
+        let prefs = cx.global::<Preferences>();
+        let side = prefs.grid_icon as f32;
+        CellLook {
+            side,
+            label: prefs.grid_label.metrics().2,
+            height: grid_cell(prefs.grid_icon).1,
+            // An archive's entries have no file on the disk to picture or drag.
+            archive: self.showing_archive(),
+            active: self.list_active(window, cx),
+            drops: self.drag.active() && !self.in_trash(cx) && !self.showing_archive(),
+            // Sharp on Retina screens.
+            pixels: (side * window.scale_factor()).ceil() as u32,
+        }
+    }
+    /// A row of the grid's cells: an icon or picture over the name.
+    fn grid_line(
+        &mut self,
+        cells: std::ops::Range<usize>,
+        look: &CellLook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let cells: Vec<_> = cells.map(|ix| self.cell_at(ix, look, window, cx)).collect();
+        div().flex().px_1().children(cells)
+    }
+    fn cell_at(
+        &mut self,
+        ix: usize,
+        look: &CellLook,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let CellLook {
+            side,
+            label,
+            height,
+            archive,
+            active,
+            drops,
+            pixels,
+        } = *look;
+        let cell = self.cell_width;
+        let id = cx.entity_id();
+        let entry = &self.entries[ix];
+        let selected = self.selection.contains(&entry.path);
+        let missing = self.missing.contains(&entry.path);
+        let picture = if archive {
+            None
+        } else {
+            thumbnail(
+                (&mut self.thumbs, &mut self.drawn),
+                entry,
+                pixels,
+                window,
+                cx,
+            )
+        };
+        let art = match picture {
+            // A square box: without one, `img` takes the
+            // picture's own shape, and a tall one spills
+            // onto its name.
+            Some(image) => gpui::img(image)
+                .size(px(side))
+                .aspect_square()
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(theme::radius_thumb()))
+                .into_any_element(),
+            None if archive => file_icons::kind_icon(entry.kind, &entry.path, side, window, cx),
+            None => file_icons::icon(entry, side, window, cx),
+        };
+        let rename = self.rename_field(&entry.path, cell - 8., cx);
+        let grabs = !missing && rename.is_none() && !archive;
+        let badge = self.cloud_badge(
+            entry,
+            ix,
+            GRID_BADGE,
+            match (selected, active) {
+                (true, true) => theme::on_selection(),
+                (true, false) => content(1.),
+                (false, _) => content(0.55),
+            },
+            cx,
+        );
+        div()
+            .id(ix)
+            .role(gpui::Role::ListItem)
+            .aria_label(entry.name.clone())
+            .aria_selected(selected)
+            .w(px(cell))
+            .h(px(height))
+            .when(missing, |d| d.opacity(0.5))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .pt(px(8.))
+            .child(
+                div()
+                    .id(("grab-art", ix))
+                    .relative()
+                    .p_1()
+                    .rounded(px(theme::radius_row()))
+                    .when(selected, |d| d.bg(content(0.14)))
+                    .when(selected && active, |d| {
+                        d.children(theme::selection_outline(true, true))
+                    })
+                    .when(grabs, |d| Self::grab(d, ix, cx))
+                    .child(art),
+            )
+            .child(match rename {
+                Some(field) => field.text_size(px(label)).into_any_element(),
+                None => div()
+                    .id(("grab-name", ix))
+                    .when(grabs, |d| Self::grab(d, ix, cx))
+                    .max_w(px(cell - 8.))
+                    .px(px(6.))
+                    .rounded(px(theme::radius_row()))
+                    .text_size(px(label))
+                    .text_center()
+                    .map(|d| {
+                        if selected {
+                            d.bg(if active {
+                                theme::selection()
+                            } else {
+                                content(0.14)
+                            })
+                            .text_color(if active {
+                                theme::on_selection()
+                            } else {
+                                content(1.)
+                            })
+                        } else {
+                            d
+                        }
+                    })
+                    .children(grid_name(
+                        &entry.name,
+                        px(cell - 18.),
+                        px(label),
+                        badge,
+                        window,
+                    ))
+                    .into_any_element(),
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.click_entry(ix, event, window, cx)
+            }))
+            .map(|d| Self::context_target(d, ix, cx))
+            .when(drops, |d| Self::takes_drops(d, ix, cx))
+            .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
+                d.relative().child(
+                    self.drag
+                        .pulsed(theme::drop_outline().rounded(px(theme::radius_row()))),
+                )
+            })
+    }
+    /// Starts the pictures of the grid's cells a screen above and below the
+    /// entries `shown`, so scrolling finds them decoded rather than as icons.
+    pub(in crate::browser) fn prefetch_pictures(
+        &mut self,
+        shown: std::ops::Range<usize>,
+        pixels: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let len = self.entries.len();
+        let near = shown.start.saturating_sub(shown.len())..(shown.end + shown.len()).min(len);
+        for ix in (near.start..shown.start).chain(shown.end..near.end) {
+            let entry = &self.entries[ix];
+            thumbnail(
+                (&mut self.thumbs, &mut self.drawn),
+                entry,
+                pixels,
+                window,
+                cx,
+            );
+        }
+    }
     /// The rectangle, drawn over the listing where it is now.
     pub(in crate::browser) fn marquee_overlay(&self) -> Option<impl IntoElement + use<>> {
         let marquee = self.marquee.as_ref().filter(|m| m.dragging)?;

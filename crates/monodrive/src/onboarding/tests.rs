@@ -349,6 +349,7 @@ fn state(stop: &str) -> WindowState {
                 at: 0,
                 view: View::List,
                 sort: Sort::default(),
+                group: None,
             }],
             second_focused: false,
             ratio: 0.5,

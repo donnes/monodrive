@@ -16,6 +16,7 @@ pub(super) mod archive;
 pub(super) mod columns;
 pub(super) mod drag;
 pub(super) mod duplicates;
+pub(super) mod groups;
 pub(super) mod localsend;
 pub(super) mod overview;
 pub(super) mod remote;
@@ -28,12 +29,13 @@ use super::{
     EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious, ExtendRight, Extract,
     FindDuplicates, FocusSearch, Forward, GoAirDrop, GoApplications, GoComputer, GoDesktop,
     GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash,
-    GoWorktrees, MoveHere, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal,
-    OpenSelected, OrganizeFolder, PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload,
-    Rename, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
-    ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize,
-    SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, with_owner,
+    GoWorktrees, GroupByKind, GroupByModified, GroupByName, GroupBySize, MoveHere, MoveToTrash,
+    NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal, OpenSelected, OrganizeFolder,
+    PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload, Rename, ReverseSort,
+    ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder, SelectFirst, SelectLast,
+    SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu, ShowInEnclosingFolder,
+    ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize, SuggestNames, Undo,
+    ViewAsColumns, ViewAsGrid, ViewAsList, with_owner,
 };
 use crate::background::Backdrop;
 use crate::commands::Scope;
@@ -42,7 +44,7 @@ use crate::feedback::{self, Sound};
 use crate::format::short_reason;
 use crate::jobs;
 use crate::onboarding::IndexGate;
-use crate::preferences::{self, Preferences, View};
+use crate::preferences::{self, GroupBy, Preferences, View};
 use crate::quick_look::Preview;
 use crate::selection::Selection;
 use crate::session::{PaneState, RemoteAt, Shows, StopState};
@@ -56,10 +58,11 @@ use drag::Drag;
 use duplicates::DuplicatesPage;
 use gpui::{
     App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    Pixels, Point, RenderImage, ScrollHandle, ScrollStrategy, Task, UniformListScrollHandle,
-    Window, prelude::*, px,
+    Pixels, Point, RenderImage, ScrollHandle, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window, prelude::*, px,
 };
 use gpui::{MouseButton, MouseDownEvent, point};
+use groups::{GRID_HEAD, GridShape, Grouped, Groups};
 use localsend::LocalSendPage;
 use monodrive_core::Origin;
 use monodrive_core::cloud::{self as icloud};
@@ -198,6 +201,7 @@ pub(super) struct Opening {
     pub(super) at: usize,
     pub(super) view: View,
     pub(super) sort: Sort,
+    pub(super) group: Option<GroupBy>,
 }
 
 impl Opening {
@@ -207,15 +211,17 @@ impl Opening {
             at: state.at,
             view: state.view,
             sort: state.sort,
+            group: state.group,
         }
     }
 
-    pub(super) fn at(stop: Stop, view: View, sort: Sort) -> Self {
+    pub(super) fn at(stop: Stop, view: View, sort: Sort, group: Option<GroupBy>) -> Self {
         Self {
             history: vec![stop],
             at: 0,
             view,
             sort,
+            group,
         }
     }
 }
@@ -337,6 +343,19 @@ pub struct Pane {
     /// asked for one of them. Cleared on leaving the folder.
     pub(super) peek_hidden: bool,
     pub(super) sort: Sort,
+    /// What the folder's files are grouped under, if anything.
+    pub(super) group: Option<GroupBy>,
+    /// The folder's own entries in their groups, as the listing that has
+    /// them worked out.
+    grouped: Option<Grouped>,
+    /// The headings among the rows on screen.
+    pub(super) groups: Groups,
+    /// The groups collapsed to their headings, until the folder or the
+    /// grouping changes.
+    collapsed: HashSet<SharedString>,
+    /// Where a grouped grid scrolls to once it's laid out, as
+    /// `UniformListScrollHandle::scroll_to_item` does for the rest.
+    grid_reveal: Cell<Option<(usize, ScrollStrategy)>>,
     /// A rectangle being dragged over the listing to select.
     marquee: Option<Marquee>,
     /// A rectangle was just dragged. GPUI still reports a click when it
@@ -424,6 +443,7 @@ impl Pane {
             at,
             view,
             sort,
+            group,
         } = opening;
         Self {
             shown: false,
@@ -482,6 +502,11 @@ impl Pane {
             loading: Task::ready(()),
             show_hidden,
             sort,
+            group,
+            grouped: None,
+            groups: Groups::default(),
+            collapsed: HashSet::new(),
+            grid_reveal: Cell::default(),
             peek_hidden: false,
             marquee: None,
             swept: false,
@@ -606,6 +631,7 @@ impl Pane {
             at: self.at,
             view: self.view,
             sort: self.sort,
+            group: self.group,
         })
     }
 
@@ -835,6 +861,9 @@ impl Pane {
     /// Scrolls entry `ix` into view: in the grid, its row of the grid.
     pub(super) fn reveal(&self, ix: usize, strategy: ScrollStrategy) {
         let item = match self.layout() {
+            View::Grid if !self.groups.is_empty() => {
+                return self.grid_reveal.set(Some((ix, strategy)));
+            }
             View::Grid => ix / self.grid_columns(),
             // Going down brings a file's lines in with it; its own row stays
             // the one to show when it's above the view.
@@ -848,9 +877,48 @@ impl Pane {
                     self.matches.last_row_of(ix)
                 }
             }
-            View::List | View::Columns => ix,
+            View::List | View::Columns => self.list_row_of(ix),
         };
         self.scroll.scroll_to_item(item, strategy);
+    }
+
+    /// Entry `ix`'s own row in the list, after any matching lines and
+    /// headings above it.
+    pub(super) fn list_row_of(&self, ix: usize) -> usize {
+        self.groups.row_of(self.matches.row_of(ix))
+    }
+
+    /// How many rows the list has, with matching lines and headings.
+    pub(super) fn list_rows(&self) -> usize {
+        self.groups
+            .row_count(self.matches.row_count(self.entries.len()))
+    }
+
+    pub(super) fn scroll_to_top(&self) {
+        self.grid_reveal.set(None);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(Point::default());
+    }
+
+    /// A press on a heading collapses its group, or shows it again.
+    pub(super) fn collapse_group(&mut self, label: &SharedString, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(label) {
+            self.collapsed.insert(label.clone());
+        }
+        self.relayout(false);
+        cx.notify();
+    }
+    /// How the grid lays out its groups.
+    pub(super) fn grid_shape(&self) -> GridShape {
+        GridShape {
+            across: self.across.max(1),
+            cell: grid_cell(self.grid_icon).1,
+            head: GRID_HEAD,
+        }
     }
 
     /// A click on row `ix`: ⌘ toggles it, ⇧ selects the range from the
@@ -1359,15 +1427,15 @@ pub(super) fn touches<'a>(
 }
 /// The rows a folder shows: each entry, with the contents of each expanded
 /// folder right under it, one level deeper.
-pub(super) fn flatten(
-    root: &[Entry],
-    children: &HashMap<PathBuf, Vec<Entry>>,
+pub(super) fn flatten<'a>(
+    root: impl ExactSizeIterator<Item = &'a Entry>,
+    children: &'a HashMap<PathBuf, Vec<Entry>>,
     expanded: &HashSet<PathBuf>,
 ) -> Vec<(Entry, usize)> {
-    pub(super) fn walk(
-        entries: &[Entry],
+    fn walk<'a>(
+        entries: impl IntoIterator<Item = &'a Entry>,
         depth: usize,
-        children: &HashMap<PathBuf, Vec<Entry>>,
+        children: &'a HashMap<PathBuf, Vec<Entry>>,
         expanded: &HashSet<PathBuf>,
         rows: &mut Vec<(Entry, usize)>,
     ) {
@@ -1408,6 +1476,9 @@ impl Pane {
             self.loading = Task::ready(());
             self.listing = false;
             self.root.clear();
+            self.grouped = None;
+            self.groups = Groups::default();
+            self.grid_reveal.set(None);
             self.children.clear();
             self.entries.clear();
             self.depths.clear();
@@ -1470,6 +1541,10 @@ impl Pane {
         let show_hidden = cx.global::<Preferences>().show_hidden;
         self.show_hidden = show_hidden;
         let sort = self.sort;
+        // Recents keeps the order things were opened in.
+        let grouping = self
+            .group
+            .filter(|_| query.is_empty() && !self.showing_recents());
         let tidy = self.tidy_folders(cx);
         let peek = self.peek_hidden;
         let archive = self.stop().archive.clone().filter(|_| self.wants_archive());
@@ -1486,6 +1561,7 @@ impl Pane {
             && let Some(listed) = self.children.get(&folder)
         {
             self.root = listed.clone();
+            self.grouped = None;
             self.error = None;
             self.unavailable = None;
             self.relayout(false);
@@ -1493,7 +1569,7 @@ impl Pane {
             self.pick_selection(left);
             match self.cursor_ix() {
                 Some(ix) => self.reveal(ix, ScrollStrategy::Center),
-                None => self.scroll.scroll_to_item(0, ScrollStrategy::Top),
+                None => self.scroll_to_top(),
             }
         }
         // This listing covers the expanded folders too.
@@ -1639,13 +1715,23 @@ impl Pane {
                 None,
             ))
         });
+        let work = cx.background_executor().spawn(async move {
+            let listed = work.await?;
+            let today = chrono::Local::now().date_naive();
+            let grouped = grouping.map(|by| groups::group(&listed.0, by, today));
+            Ok::<_, Failed>((listed, grouped))
+        });
         self.loading = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.listing = false;
                 match result {
-                    Ok((root, children, watch, missing, verified, matches, archived)) => {
+                    Ok((
+                        (root, children, watch, missing, verified, matches, archived),
+                        grouped,
+                    )) => {
                         this.archived = archived;
+                        this.grouped = grouped;
                         if this.showing_folder() {
                             let listed = root.iter().chain(children.values().flatten());
                             this.ask_downloads(listed, cx);
@@ -1666,6 +1752,7 @@ impl Pane {
                     Err(failed) => {
                         this.archived = None;
                         this.root.clear();
+                        this.grouped = None;
                         this.matches = Matches::default();
                         this.children.clear();
                         this.missing.clear();
@@ -1697,7 +1784,7 @@ impl Pane {
                 match this.cursor_ix() {
                     _ if quiet => {}
                     Some(ix) => this.reveal(ix, ScrollStrategy::Center),
-                    None => this.scroll.scroll_to_item(0, ScrollStrategy::Top),
+                    None => this.scroll_to_top(),
                 }
                 this.refresh_trash(cx);
                 if !quiet {
@@ -1887,14 +1974,20 @@ impl Pane {
         let below = match self.layout() {
             View::List | View::Columns => {
                 let height = self.row_pitch(cx);
-                let row = self.matches.row_of(ix);
+                let row = self.list_row_of(ix);
                 point(px(60.), px(4. + height * (row as f32 + 1.)))
             }
             View::Grid => {
-                let (across, height) = (self.across.max(1), grid_cell(self.grid_icon).1);
-                let column = (ix % across) as f32 + 0.5;
-                let row = (ix / across) as f32 + 1.;
-                point(px(8. + self.cell_width * column), px(4. + height * row))
+                let shape = self.grid_shape();
+                let (top, column) = if self.groups.is_empty() {
+                    let row = (ix / shape.across) as f32;
+                    (row * shape.cell, ix % shape.across)
+                } else {
+                    let (top, column, _) = self.groups.grid_spot(ix, self.entries.len(), shape);
+                    (top, column)
+                };
+                let left = (column as f32 + 0.5) * self.cell_width;
+                point(px(8. + left), px(4. + top + shape.cell))
             }
         };
         let at = bounds.origin + self.scroll.0.borrow().base_handle.offset() + below;

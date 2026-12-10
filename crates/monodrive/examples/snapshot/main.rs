@@ -3,7 +3,8 @@
 //! at a UI change.
 //!
 //! `cargo run -p monodrive --example snapshot -- [folder]` writes
-//! `target/snapshots/list.png`, `grid.png`, `rename.png`, `menu.png`,
+//! `target/snapshots/list.png`, `grid.png`, `list-groups.png` and
+//! `grid-groups.png` grouped by kind, `rename.png`, `menu.png`,
 //! `menu-grid.png`, `menu-folder.png`, `menu-trash.png`, `jobs.png`, `ring-waiting.png`,
 //! `rename-error.png`, `rename-error-grid.png`, `toast.png` and
 //! `empty-trash.png`.
@@ -110,7 +111,7 @@ use monodrive::finder;
 use monodrive::native::{self, Native, SizeDone};
 use monodrive::onboarding::{Onboarding, Setup, Step};
 use monodrive::preferences::{
-    Collapsed, Drive, NamedDrive, Preferences, Theme, View, WorkspaceStyle,
+    Collapsed, Drive, GroupBy, NamedDrive, Preferences, Theme, View, WorkspaceStyle,
 };
 use monodrive::session::{PaneState, Shows, StopState, TabState, WindowState};
 use monodrive::sharing::{AirDrop, Discoverable};
@@ -172,10 +173,16 @@ fn shoot(out: &Path, folder: &Path, made_up: &Path, theme: Theme) -> gpui::Resul
     });
     onboarding(&mut cx, out, &base)?;
     shoot_search(&mut cx, out, folder, &base)?;
-    for (name, view) in [("list", View::List), ("grid", View::Grid)] {
+    for (name, view, group) in [
+        ("list", View::List, None),
+        ("grid", View::Grid, None),
+        ("list-groups", View::List, Some(GroupBy::Kind)),
+        ("grid-groups", View::Grid, Some(GroupBy::Kind)),
+    ] {
         cx.update(|cx| {
             cx.set_global(Preferences {
                 view,
+                group,
                 ..base.clone()
             })
         });
@@ -1072,6 +1079,7 @@ fn shoot_tabs(cx: &mut Cx, out: &Path, folder: &Path, base: &Preferences) -> gpu
                 at: 0,
                 view: View::List,
                 sort: Default::default(),
+                group: None,
             }],
             second_focused: false,
             ratio: 0.5,

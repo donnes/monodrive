@@ -3,7 +3,7 @@
 //! and the rectangle dragged over the list.
 
 use super::drag::{Spot, Target, offers};
-use super::rows::GRID_BADGE;
+use super::groups::{Heading, span};
 use super::{
     Back, ClearRecents, Compress, CopyPath, DeselectAll, Download, Duplicate, EditPreview,
     EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious, ExtendRight, Extract,
@@ -20,38 +20,23 @@ use crate::background::Look;
 use crate::commands::Eject;
 use crate::format::format_bytes;
 use crate::goto::{GotoEvent, GotoView};
-use crate::preferences::{Preferences, View, WorkspaceStyle};
+use crate::home;
+use crate::preferences::{GroupBy, Preferences, View, WorkspaceStyle};
 use crate::session::Shows;
 use crate::text_field::{self};
 use crate::theme::{self, ButtonLook, content, icon, text_button};
 use crate::thumbnails::{self, Thumb};
-use crate::{file_icons, home};
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase,
-    Div, Entity, FocusHandle, Focusable, FontWeight, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription, Window,
-    canvas, div, px, uniform_list,
+    AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription, Window, canvas, div,
+    px, uniform_list,
 };
 use monodrive_core::cloud::CloudFolder;
 use monodrive_core::entries::{Sort, SortBy};
 use monodrive_core::ops::Request;
 use std::path::{Path, PathBuf};
-
-/// The cells `step` apart from 0, of `count`, that `from..=to` overlaps.
-pub(in crate::browser) fn span(
-    from: f32,
-    to: f32,
-    step: f32,
-    count: usize,
-) -> std::ops::Range<usize> {
-    if to < 0. || count == 0 || step <= 0. {
-        return 0..0;
-    }
-    let first = ((from.max(0.) / step) as usize).min(count);
-    let last = ((to / step) as usize).min(count - 1);
-    first..(last + 1).max(first)
-}
 
 impl Pane {
     /// → opens the selected folder in place, or steps into it if it's open.
@@ -144,10 +129,17 @@ impl Pane {
         let step = match (self.layout(), down) {
             (View::List | View::Columns, true) => Move::Next,
             (View::List | View::Columns, false) => Move::Previous,
-            (View::Grid, _) => {
-                let across = self.grid_columns() as isize;
-                Move::By(if down { across } else { -across })
-            }
+            (View::Grid, _) => match self.cursor_ix().filter(|_| !self.groups.is_empty()) {
+                Some(ix) => {
+                    let len = self.entries.len();
+                    let to = self.groups.grid_step(ix, down, len, self.grid_columns());
+                    Move::By(to as isize - ix as isize)
+                }
+                None => {
+                    let across = self.grid_columns() as isize;
+                    Move::By(if down { across } else { -across })
+                }
+            },
         };
         self.select(step, extend, cx);
     }
@@ -262,6 +254,22 @@ impl Pane {
             }
         }
     }
+    /// A Group by command: this pane's groups, and where the next tab
+    /// starts. Choosing the groups in use again ungroups, as a checked menu
+    /// item turned off.
+    pub(in crate::browser) fn group_by(&mut self, by: GroupBy, cx: &mut Context<Self>) {
+        if self.batch_sending() {
+            return;
+        }
+        let group = (self.group != Some(by)).then_some(by);
+        self.group = group;
+        self.collapsed.clear();
+        preferences::update(cx, |p| p.group = group);
+        cx.emit(PaneEvent::Moved);
+        if self.query.is_empty() && !self.showing_remote() {
+            self.reload(cx);
+        }
+    }
     /// How many grid cells fit across, as last laid out.
     pub(in crate::browser) fn grid_columns(&self) -> usize {
         self.across
@@ -301,11 +309,13 @@ impl Pane {
             }
         }
         let prefs = cx.global::<Preferences>();
-        let (view, sort, show_hidden) = (prefs.view, prefs.sort, prefs.show_hidden);
+        let (view, sort, group, show_hidden) =
+            (prefs.view, prefs.sort, prefs.group, prefs.show_hidden);
         self.grid_icon = prefs.grid_icon;
-        let sorted = adopt && sort != self.sort;
+        let sorted = adopt && (sort != self.sort || group != self.group);
         if adopt {
             self.sort = sort;
+            self.group = group;
             self.set_view(view);
             cx.emit(PaneEvent::Moved);
         }
@@ -340,6 +350,7 @@ impl Pane {
         self.refresh = None;
         self.held.clear();
         self.expanded.clear();
+        self.collapsed.clear();
         self.expanding.clear();
         if self.layout() == View::Columns {
             // The folder being left may become a column; the next listing
@@ -353,12 +364,54 @@ impl Pane {
     /// `rebuild`; `follow` scrolls to the selection if rows moved it.
     pub(in crate::browser) fn relayout(&mut self, follow: bool) {
         let before = self.cursor_ix();
-        let rows = if self.showing_folder() && self.view == View::List {
-            flatten(&self.root, &self.children, &self.expanded)
+        let tree = self.showing_folder() && self.view == View::List;
+        // Column view has no groups, as in Finder.
+        let grouped = self.grouped.as_ref().filter(|grouped| {
+            self.layout() != View::Columns && grouped.order.len() == self.root.len()
+        });
+        let mut shown: Vec<&Entry> = Vec::with_capacity(self.root.len());
+        let mut heads = Vec::new();
+        match grouped {
+            Some(grouped) => {
+                let ends = grouped.heads.iter().skip(1).map(|(at, _)| *at);
+                for ((start, label), end) in grouped.heads.iter().zip(ends.chain([self.root.len()]))
+                {
+                    let open = !self.collapsed.contains(label);
+                    let heading = Heading {
+                        label: label.clone(),
+                        count: end - start,
+                        open,
+                    };
+                    heads.push((shown.len(), heading));
+                    if open {
+                        shown.extend(grouped.order[*start..end].iter().map(|&ix| &self.root[ix]));
+                    }
+                }
+            }
+            None => shown.extend(&self.root),
+        }
+        let rows = if tree {
+            flatten(shown.into_iter(), &self.children, &self.expanded)
         } else {
-            self.root.iter().cloned().map(|entry| (entry, 0)).collect()
+            shown.into_iter().map(|entry| (entry.clone(), 0)).collect()
         };
         (self.entries, self.depths) = rows.into_iter().unzip();
+        self.groups = match grouped {
+            Some(_) => {
+                // The headings sit before the folder's own entries, not
+                // between an open folder's.
+                let own: Vec<usize> = self
+                    .depths
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, depth)| **depth == 0)
+                    .map(|(row, _)| row)
+                    .chain([self.depths.len()])
+                    .collect();
+                Groups::new(heads.into_iter().map(|(at, heading)| (own[at], heading)))
+            }
+            None => Groups::default(),
+        };
         self.selection.retain(&self.entries);
         // Rows opening above the selection push it down; keep it in view.
         if let Some(ix) = self.cursor_ix().filter(|ix| follow && Some(*ix) != before) {
@@ -384,8 +437,14 @@ impl Pane {
         match self.layout() {
             View::List | View::Columns => {
                 let height = self.row_pitch(cx);
-                let rows = span(top, bottom, height, self.matches.row_count(len));
-                self.matches.entries_in(rows)
+                let rows = span(top, bottom, height, self.list_rows());
+                self.matches.entries_in(self.groups.rows_in(rows))
+            }
+            View::Grid if !self.groups.is_empty() => {
+                let (left, right) = (rect.left().as_f32() - 8., rect.right().as_f32() - 8.);
+                let shape = self.grid_shape();
+                let columns = span(left, right, self.cell_width, shape.across);
+                self.groups.grid_hits(len, shape, (top, bottom), columns)
             }
             View::Grid => {
                 let across = self.across;
@@ -791,182 +850,6 @@ impl Pane {
                 ),
         )
     }
-    /// The grid's rows of cells: an icon or picture over the name.
-    pub(in crate::browser) fn grid_rows(
-        &mut self,
-        range: std::ops::Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let prefs = cx.global::<Preferences>();
-        let side = prefs.grid_icon as f32;
-        // An archive's entries have no file on the disk to picture or drag.
-        let archive = self.showing_archive();
-        let label = prefs.grid_label.metrics().2;
-        let (cell, height) = (self.cell_width, grid_cell(prefs.grid_icon).1);
-        let across = self.across;
-        let active = self.list_active(window, cx);
-        let drops = self.drag.active() && !self.in_trash(cx) && !archive;
-        let id = cx.entity_id();
-        // Sharp on Retina screens.
-        let pixels = (side * window.scale_factor()).ceil() as u32;
-        let shown = range.clone();
-        let rows = range
-            .map(|row| {
-                let cells =
-                    (row * across..((row + 1) * across).min(self.entries.len())).map(|ix| {
-                        let entry = &self.entries[ix];
-                        let selected = self.selection.contains(&entry.path);
-                        let missing = self.missing.contains(&entry.path);
-                        let picture = if archive {
-                            None
-                        } else {
-                            thumbnail(
-                                (&mut self.thumbs, &mut self.drawn),
-                                entry,
-                                pixels,
-                                window,
-                                cx,
-                            )
-                        };
-                        let art = match picture {
-                            // A square box: without one, `img` takes the
-                            // picture's own shape, and a tall one spills
-                            // onto its name.
-                            Some(image) => gpui::img(image)
-                                .size(px(side))
-                                .aspect_square()
-                                .object_fit(gpui::ObjectFit::Contain)
-                                .rounded(px(theme::radius_thumb()))
-                                .into_any_element(),
-                            None if archive => {
-                                file_icons::kind_icon(entry.kind, &entry.path, side, window, cx)
-                            }
-                            None => file_icons::icon(entry, side, window, cx),
-                        };
-                        let rename = self.rename_field(&entry.path, cell - 8., cx);
-                        let grabs = !missing && rename.is_none() && !archive;
-                        let badge = self.cloud_badge(
-                            entry,
-                            ix,
-                            GRID_BADGE,
-                            match (selected, active) {
-                                (true, true) => theme::on_selection(),
-                                (true, false) => content(1.),
-                                (false, _) => content(0.55),
-                            },
-                            cx,
-                        );
-                        div()
-                            .id(ix)
-                            .role(gpui::Role::ListItem)
-                            .aria_label(entry.name.clone())
-                            .aria_selected(selected)
-                            .w(px(cell))
-                            .h(px(height))
-                            .when(missing, |d| d.opacity(0.5))
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(6.))
-                            .pt(px(8.))
-                            .child(
-                                div()
-                                    .id(("grab-art", ix))
-                                    .relative()
-                                    .p_1()
-                                    .rounded(px(theme::radius_row()))
-                                    .when(selected, |d| d.bg(content(0.14)))
-                                    .when(selected && active, |d| {
-                                        d.children(theme::selection_outline(true, true))
-                                    })
-                                    .when(grabs, |d| Self::grab(d, ix, cx))
-                                    .child(art),
-                            )
-                            .child(match rename {
-                                Some(field) => field.text_size(px(label)).into_any_element(),
-                                None => div()
-                                    .id(("grab-name", ix))
-                                    .when(grabs, |d| Self::grab(d, ix, cx))
-                                    .max_w(px(cell - 8.))
-                                    .px(px(6.))
-                                    .rounded(px(theme::radius_row()))
-                                    .text_size(px(label))
-                                    .text_center()
-                                    .map(|d| {
-                                        if selected {
-                                            d.bg(if active {
-                                                theme::selection()
-                                            } else {
-                                                content(0.14)
-                                            })
-                                            .text_color(if active {
-                                                theme::on_selection()
-                                            } else {
-                                                content(1.)
-                                            })
-                                        } else {
-                                            d
-                                        }
-                                    })
-                                    .children(grid_name(
-                                        &entry.name,
-                                        px(cell - 18.),
-                                        px(label),
-                                        badge,
-                                        window,
-                                    ))
-                                    .into_any_element(),
-                            })
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                this.click_entry(ix, event, window, cx)
-                            }))
-                            .map(|d| Self::context_target(d, ix, cx))
-                            .when(drops, |d| Self::takes_drops(d, ix, cx))
-                            .when(self.drag.outlines(&Spot::Row(id, ix)), |d| {
-                                d.relative().child(
-                                    self.drag.pulsed(
-                                        theme::drop_outline().rounded(px(theme::radius_row())),
-                                    ),
-                                )
-                            })
-                    });
-                div().flex().px_1().children(cells).into_any_element()
-            })
-            .collect();
-        // After the cells on screen, so their pictures decode first.
-        if !archive {
-            self.prefetch_pictures(shown, pixels, window, cx);
-        }
-        rows
-    }
-    /// Starts the pictures of the grid's rows a screen above and below
-    /// `shown`, so scrolling finds them decoded rather than as icons.
-    pub(in crate::browser) fn prefetch_pictures(
-        &mut self,
-        shown: std::ops::Range<usize>,
-        pixels: u32,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let (across, len) = (self.across.max(1), self.entries.len());
-        let near = shown.start.saturating_sub(shown.len())..shown.end + shown.len();
-        let cells = |rows: std::ops::Range<usize>| {
-            (rows.start * across).min(len)..(rows.end * across).min(len)
-        };
-        let (above, below) = (cells(near.start..shown.start), cells(shown.end..near.end));
-        for ix in above.chain(below) {
-            let entry = &self.entries[ix];
-            thumbnail(
-                (&mut self.thumbs, &mut self.drawn),
-                entry,
-                pixels,
-                window,
-                cx,
-            );
-        }
-    }
     /// The commands that act on this pane wherever the keys are in the window,
     /// so the window puts them on its root for the pane they're meant for.
     pub(in crate::browser) fn commands(
@@ -1139,6 +1022,12 @@ impl Pane {
             };
             this.choose_sort(sort, cx);
         }))
+        .on_action(cx.listener(|this, _: &GroupByName, _, cx| this.group_by(GroupBy::Name, cx)))
+        .on_action(
+            cx.listener(|this, _: &GroupByModified, _, cx| this.group_by(GroupBy::Modified, cx)),
+        )
+        .on_action(cx.listener(|this, _: &GroupBySize, _, cx| this.group_by(GroupBy::Size, cx)))
+        .on_action(cx.listener(|this, _: &GroupByKind, _, cx| this.group_by(GroupBy::Kind, cx)))
         // While a name is edited, its field has the keys, and nothing else
         // changes files.
         .when(!sheet && !renaming, |d| {
@@ -1312,25 +1201,24 @@ impl Pane {
                         .absolute()
                         .size_full(),
                     )
-                    .child(
+                    .child(if self.groups.is_empty() {
                         uniform_list("grid", rows, cx.processor(Self::grid_rows))
                             .track_scroll(&self.scroll)
                             .flex_1()
-                            .p_1(),
-                    )
+                            .p_1()
+                            .into_any_element()
+                    } else {
+                        self.grouped_grid(window, cx)
+                    })
                     .into_any_element()
             }
             None if in_columns => self.columns_view(window, cx),
-            None => uniform_list(
-                "entries",
-                self.matches.row_count(self.entries.len()),
-                cx.processor(Self::rows),
-            )
-            .track_scroll(&self.scroll)
-            .flex_1()
-            // Rows' corners run parallel to the pane's.
-            .p(px(theme::CARD_PADDING))
-            .into_any_element(),
+            None => uniform_list("entries", self.list_rows(), cx.processor(Self::rows))
+                .track_scroll(&self.scroll)
+                .flex_1()
+                // Rows' corners run parallel to the pane's.
+                .p(px(theme::CARD_PADDING))
+                .into_any_element(),
         };
         // Thumbnails the last frame didn't draw (scrolled away, another folder,
         // another size, the list view) are given back, loaded or not.
@@ -1355,11 +1243,17 @@ impl Pane {
             .track_focus(&self.list_focus)
             .on_key_down(cx.listener(Self::type_to_search))
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
-                this.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                this.scroll_to_top();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
-                if let Some(last) = this.matches.row_count(this.entries.len()).checked_sub(1) {
+                if let Some(last) = this.entries.len().checked_sub(1)
+                    && this.layout() == View::Grid
+                    && !this.groups.is_empty()
+                {
+                    this.reveal(last, ScrollStrategy::Bottom);
+                    cx.notify();
+                } else if let Some(last) = this.list_rows().checked_sub(1) {
                     this.scroll
                         .scroll_to_item_strict(last, ScrollStrategy::Bottom);
                     cx.notify();

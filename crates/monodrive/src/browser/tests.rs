@@ -4,6 +4,7 @@ pub(super) mod drag;
 mod duplicates;
 #[cfg(target_os = "macos")]
 mod edits;
+mod groups;
 mod inspector;
 mod places;
 mod preview;
@@ -11,8 +12,8 @@ mod remote;
 mod search;
 mod tabs;
 
+use super::pane::groups::span;
 use super::pane::rows::*;
-use super::pane::view::span;
 use super::pane::*;
 use super::pane::{flatten, touches};
 use super::*;
@@ -539,7 +540,7 @@ fn expanded_folders_list_their_contents_under_them() {
     ]);
     let rows = |expanded: &[&str]| {
         let expanded = expanded.iter().map(PathBuf::from).collect();
-        flatten(&root, &children, &expanded)
+        flatten(root.iter(), &children, &expanded)
             .into_iter()
             .map(|(e, depth)| (e.path.display().to_string(), depth))
             .collect::<Vec<_>>()
@@ -1303,6 +1304,10 @@ fn a_right_click_selects_first_and_the_menu_offers_what_applies(cx: &mut TestApp
         "Sort by Date Modified",
         "Sort by Size",
         "Sort by Kind",
+        "Group by Name",
+        "Group by Date Modified",
+        "Group by Size",
+        "Group by Kind",
     ];
     assert_eq!(menu(&browser, cx), Some((folder_menu, None)));
     press(cx, "escape");

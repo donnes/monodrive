@@ -628,7 +628,9 @@ impl Pane {
                 .get(ix)
                 .is_some_and(|entry| self.selection.contains(&entry.path))
         };
-        selected(ix) && ix.checked_add_signed(step).is_some_and(selected)
+        selected(ix)
+            && ix.checked_add_signed(step).is_some_and(selected)
+            && !self.groups.splits(ix, step)
     }
 
     pub(in crate::browser) fn row_fill(

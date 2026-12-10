@@ -86,14 +86,14 @@ impl Browser {
         pane
     }
 
-    /// Opens a tab on `stop` right after this one, with this pane's view and
-    /// sort, and shows it.
+    /// Opens a tab on `stop` right after this one, with this pane's view,
+    /// sort and groups, and shows it.
     pub(super) fn new_tab(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
-        let (view, sort) = {
+        let (view, sort, group) = {
             let pane = self.pane().read(cx);
-            (pane.view, pane.sort)
+            (pane.view, pane.sort, pane.group)
         };
-        let pane = self.add_pane(Opening::at(stop, view, sort), cx);
+        let pane = self.add_pane(Opening::at(stop, view, sort, group), cx);
         let at = self.active + 1;
         self.tabs.insert(at, Tab::new(pane));
         self.show_tab(at, window, cx);
@@ -102,9 +102,9 @@ impl Browser {
     /// ⌥⌘S: opens a second pane on this folder and moves there, or closes the
     /// pane commands act on, and the keys go to the one left.
     pub(super) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (stop, view, sort) = {
+        let (stop, view, sort, group) = {
             let pane = self.pane().read(cx);
-            (pane.stop().clone(), pane.view, pane.sort)
+            (pane.stop().clone(), pane.view, pane.sort, pane.group)
         };
         if self.tabs[self.active].second.is_some() {
             self.pane()
@@ -118,7 +118,7 @@ impl Browser {
             }
             tab.second_focused = false;
         } else {
-            let second = self.add_pane(Opening::at(stop, view, sort), cx);
+            let second = self.add_pane(Opening::at(stop, view, sort, group), cx);
             second.update(cx, |pane, cx| {
                 pane.set_shown(true, cx);
                 pane.reload(cx);

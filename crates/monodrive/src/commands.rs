@@ -7,7 +7,7 @@
 //! be rebound. Cut, Copy, Paste and Select All are commands, one action each
 //! as in AppKit: a text field acts on its text, the file list on its files.
 
-use crate::preferences::{Preferences, Shortcuts};
+use crate::preferences::{GroupBy, Preferences, Shortcuts};
 use crate::text_field;
 use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem,
@@ -70,6 +70,10 @@ actions!(
         SortBySize,
         SortByKind,
         ReverseSort,
+        GroupByName,
+        GroupByModified,
+        GroupBySize,
+        GroupByKind,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -783,6 +787,26 @@ pub fn all() -> Vec<Command> {
             None,
             || Box::new(ReverseSort),
         ),
+        on(
+            FOLDER,
+            separated(command("Group by Name", View, &[], None, || {
+                Box::new(GroupByName)
+            })),
+        ),
+        on(
+            FOLDER,
+            command("Group by Date Modified", View, &[], None, || {
+                Box::new(GroupByModified)
+            }),
+        ),
+        on(
+            FOLDER,
+            command("Group by Size", View, &[], None, || Box::new(GroupBySize)),
+        ),
+        on(
+            FOLDER,
+            command("Group by Kind", View, &[], None, || Box::new(GroupByKind)),
+        ),
         separated(command("Zoom In", View, &["cmd-=", "cmd-+"], None, || {
             Box::new(ZoomIn)
         })),
@@ -1152,7 +1176,7 @@ pub fn menus_ready(cx: &mut App) {
 }
 
 /// The commands that show a checkmark: Show Hidden Files when on, and the
-/// sort in use.
+/// sort and groups in use.
 pub(crate) fn checked(prefs: &Preferences) -> Vec<&'static str> {
     let sort = match prefs.sort.by {
         SortBy::Name => SortByName.name(),
@@ -1166,6 +1190,12 @@ pub(crate) fn checked(prefs: &Preferences) -> Vec<&'static str> {
         crate::preferences::View::Columns => ViewAsColumns.name(),
     };
     let mut ids = vec![sort, view];
+    ids.extend(prefs.group.map(|group| match group {
+        GroupBy::Name => GroupByName.name(),
+        GroupBy::Modified => GroupByModified.name(),
+        GroupBy::Size => GroupBySize.name(),
+        GroupBy::Kind => GroupByKind.name(),
+    }));
     if prefs.show_hidden {
         ids.push(ToggleHiddenFiles.name());
     }
@@ -1438,6 +1468,10 @@ mod tests {
                 "Sort by Date Modified ⌃⌥⌘2",
                 "Sort by Size ⌃⌥⌘3",
                 "Sort by Kind ⌃⌥⌘4",
+                "| Group by Name",
+                "Group by Date Modified",
+                "Group by Size",
+                "Group by Kind",
             ]
         );
         assert_eq!(

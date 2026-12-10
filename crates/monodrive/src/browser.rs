@@ -26,16 +26,17 @@ use crate::commands::{
     GoAirDrop, GoApplications, GoComputer, GoDesktop, GoDocuments, GoDownloads, GoFavorite1,
     GoFavorite2, GoFavorite3, GoFavorite4, GoFavorite5, GoFavorite6, GoFavorite7, GoFavorite8,
     GoFavorite9, GoFavorite10, GoHome, GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash,
-    GoWorktrees, HideFromSidebar, HideInspector, MoveHere, MovePlaceDown, MovePlaceUp,
-    MoveToOtherPane, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, NewTab, NextTab,
-    OpenInNewTab, OpenInQuickLook, OpenInTerminal, OpenPlace, OpenSelected, OpenSettings,
-    OrganizeFolder, PageDown, PageUp, PlaceNext, PlacePrevious, PreviousTab, PutBack, QuickLook,
-    Redo, RemoveDownload, RemoveFromSidebar, Rename, RenameLocation, ResetZoom, ReverseSort,
-    SaveSearch, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder, SelectFirst,
-    SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
-    ShowCopiesAndMoves, ShowInEnclosingFolder, ShowPackageContents, ShowSearches, SortByKind,
-    SortByModified, SortByName, SortBySize, SuggestNames, ToggleHiddenFiles, TogglePathBar,
-    ToggleSidebar, ToggleSplit, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, ZoomIn, ZoomOut,
+    GoWorktrees, GroupByKind, GroupByModified, GroupByName, GroupBySize, HideFromSidebar,
+    HideInspector, MoveHere, MovePlaceDown, MovePlaceUp, MoveToOtherPane, MoveToTrash, NewFile,
+    NewFolder, NewFolderWithSelection, NewTab, NextTab, OpenInNewTab, OpenInQuickLook,
+    OpenInTerminal, OpenPlace, OpenSelected, OpenSettings, OrganizeFolder, PageDown, PageUp,
+    PlaceNext, PlacePrevious, PreviousTab, PutBack, QuickLook, Redo, RemoveDownload,
+    RemoveFromSidebar, Rename, RenameLocation, ResetZoom, ReverseSort, SaveSearch, ScrollToBottom,
+    ScrollToTop, SearchContents, SearchThisFolder, SelectFirst, SelectLast, SelectNext,
+    SelectPrevious, SendWithLocalSend, Share, ShowContextMenu, ShowCopiesAndMoves,
+    ShowInEnclosingFolder, ShowPackageContents, ShowSearches, SortByKind, SortByModified,
+    SortByName, SortBySize, SuggestNames, ToggleHiddenFiles, TogglePathBar, ToggleSidebar,
+    ToggleSplit, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, ZoomIn, ZoomOut,
 };
 use crate::feedback::{self, Sound};
 use crate::format::format_bytes;
@@ -301,11 +302,11 @@ pub struct Browser {
 impl Browser {
     pub fn new(folder: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut browser = Self::empty(cx);
-        let (view, sort) = {
+        let (view, sort, group) = {
             let prefs = cx.global::<Preferences>();
-            (prefs.view, prefs.sort)
+            (prefs.view, prefs.sort, prefs.group)
         };
-        let pane = browser.add_pane(Opening::at(Stop::folder(folder), view, sort), cx);
+        let pane = browser.add_pane(Opening::at(Stop::folder(folder), view, sort, group), cx);
         pane.update(cx, |pane, cx| {
             pane.set_shown(true, cx);
             pane.reload(cx);
@@ -585,16 +586,18 @@ impl Browser {
         self.tabs[self.active].panes().cloned().collect()
     }
 
-    /// Preferences keep the view and sort of the pane commands act on: the
-    /// menu bar's checkmarks read them, and a new window starts from them.
+    /// Preferences keep the view, sort and groups of the pane commands act
+    /// on: the menu bar's checkmarks read them, and a new window starts from
+    /// them.
     fn mirror_pane(&self, cx: &mut Context<Self>) {
-        let (view, sort) = {
+        let (view, sort, group) = {
             let pane = self.pane().read(cx);
-            (pane.view, pane.sort)
+            (pane.view, pane.sort, pane.group)
         };
         preferences::update(cx, |p| {
             p.view = view;
             p.sort = sort;
+            p.group = group;
         });
     }
 
