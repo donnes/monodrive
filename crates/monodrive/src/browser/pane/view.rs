@@ -30,8 +30,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Entity,
     FocusHandle, Focusable, FontWeight, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription, Window, canvas, div,
-    px, uniform_list,
+    MouseUpEvent, NavigationDirection, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription,
+    Window, canvas, div, px, uniform_list,
 };
 use monodrive_core::cloud::CloudFolder;
 use monodrive_core::entries::{Sort, SortBy};
@@ -881,6 +881,14 @@ impl Pane {
         root.when(!sheet, |d| {
             d.on_action(cx.listener(|this, _: &Back, window, cx| this.go_back(window, cx)))
                 .on_action(cx.listener(|this, _: &Forward, _, cx| this.step_history(1, cx)))
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Back),
+                    cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Forward),
+                    cx.listener(|this, _, _, cx| this.step_history(1, cx)),
+                )
                 .on_action(cx.listener(|this, _: &EnclosingFolder, _, cx| {
                     if let Some(parent) = this.folder().parent().map(Path::to_path_buf) {
                         this.navigate(parent, cx);

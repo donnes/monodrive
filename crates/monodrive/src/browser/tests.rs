@@ -145,6 +145,17 @@ fn open_goes_into_a_folder_and_back_returns_with_it_selected(cx: &mut TestAppCon
             vec!["docs".into()]
         )
     );
+    // The mouse's side buttons go Forward and Back too.
+    let side = |direction, cx: &mut VisualTestContext| {
+        let at = blank(&browser, 1, cx);
+        let button = MouseButton::Navigate(direction);
+        cx.simulate_mouse_down(at, button, with(""));
+        cx.simulate_mouse_up(at, button, with(""));
+    };
+    side(gpui::NavigationDirection::Forward, cx);
+    assert_eq!(location(&browser, cx), project.join("docs"));
+    side(gpui::NavigationDirection::Back, cx);
+    assert_eq!(location(&browser, cx), project);
 }
 
 #[gpui::test]
