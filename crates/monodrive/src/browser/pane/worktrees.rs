@@ -183,7 +183,7 @@ impl Pane {
         cx.notify();
     }
 
-    fn rescan_worktrees(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::browser) fn rescan_worktrees(&mut self, cx: &mut Context<Self>) {
         self.worktrees.scanning = None;
         self.scan_worktrees(cx);
     }

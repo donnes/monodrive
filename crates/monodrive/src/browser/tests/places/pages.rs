@@ -176,7 +176,7 @@ fn the_worktrees_page_opens_a_worktree_and_moves_one_to_the_trash_once_asked(
     cx: &mut TestAppContext,
 ) {
     let world = world(vec![disk(900_000)], cx);
-    let owned = own(cx);
+    let mut owned = own(cx);
     let home = world.dir.path().canonicalize().unwrap();
     let (app, feature) = (home.join("app"), home.join("app-feature"));
     std::fs::create_dir(&app).unwrap();
@@ -231,10 +231,11 @@ fn the_worktrees_page_opens_a_worktree_and_moves_one_to_the_trash_once_asked(
     press(cx, "escape");
     assert!(!asking(cx) && feature.exists());
     press(cx, "cmd-backspace enter");
+    finish_job(&mut owned, cx);
     assert!(!feature.exists() && !app.join(".git/worktrees/app-feature").exists());
     assert_eq!(
         toast(&browser, cx),
-        Some(("Moved \"app-feature\" to the Trash".into(), false, true))
+        Some(("Removed \"app-feature\"".into(), false, true))
     );
     assert!(!on_screen(cx, "worktree-app-feature"));
     release(owned, cx);
@@ -300,7 +301,7 @@ fn clean_worktrees_are_one_suggestion_whose_review_opens_the_worktrees_page(
 #[gpui::test]
 fn removing_a_worktree_keeps_the_list_where_it_was_scrolled(cx: &mut TestAppContext) {
     let world = world(vec![disk(900_000)], cx);
-    let owned = own(cx);
+    let mut owned = own(cx);
     let home = world.dir.path().canonicalize().unwrap();
     let app = home.join("app");
     std::fs::create_dir(&app).unwrap();
@@ -354,6 +355,7 @@ fn removing_a_worktree_keeps_the_list_where_it_was_scrolled(cx: &mut TestAppCont
     let (next, _) = &before[at + 1];
 
     press(cx, "cmd-backspace enter");
+    finish_job(&mut owned, cx);
     assert!(!selected.exists());
     // The row below takes the removed one's place, where the eye was.
     let after = tops(cx);

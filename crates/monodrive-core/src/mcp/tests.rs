@@ -1781,14 +1781,12 @@ fn remove_worktree_trashes_a_clean_worktree_and_shows_work_at_risk_before_a_toke
     commit(&busy, "b", "b\n");
     std::fs::write(busy.join("new"), "").unwrap();
 
-    // Nothing only it holds: the folder, then Git's registration, go at once.
+    // Nothing only it holds: the folder, then Git's registration, go at once,
+    // and the reply names where the folder went.
     let result = call(&mut server, "remove_worktree", json!({"path": clean}));
     let trashed: Vec<&str> = text(&result).lines().collect();
     assert!(
-        trashed.len() == 2
-            && trashed
-                .iter()
-                .all(|path| path.contains("/.Trash") || path.contains("/Trash/")),
+        matches!(trashed[..], [path] if path.contains("/.Trash") || path.contains("/Trash/")),
         "{result}"
     );
     assert!(!clean.exists() && !main.join(".git/worktrees/clean").exists());

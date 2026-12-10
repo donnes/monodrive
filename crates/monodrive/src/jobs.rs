@@ -182,11 +182,16 @@ impl Jobs {
                     State::Completed => cx.emit(JobsEvent::Finished(job.clone())),
                     // Cancelling an extraction, compression or Move to Trash
                     // says what it kept, and Undo can take that back.
-                    // Cancelling an Empty Trash says how much it had erased.
+                    // Cancelling an Empty Trash says how much it had erased,
+                    // and a Remove Worktree that it stayed.
                     State::Cancelled
                         if matches!(
                             job.kind,
-                            JobKind::Extract | JobKind::Compress | JobKind::Trash | JobKind::Erase
+                            JobKind::Extract
+                                | JobKind::Compress
+                                | JobKind::Trash
+                                | JobKind::Erase
+                                | JobKind::Worktree
                         ) =>
                     {
                         cx.emit(JobsEvent::Finished(job.clone()))
@@ -820,6 +825,9 @@ pub fn title(job: &Job) -> String {
     if trashes(job) {
         return format!("{verb} {what} to the Trash");
     }
+    if job.kind == JobKind::Worktree {
+        return format!("{verb} {what}");
+    }
     // The server's side prints as `source:/path`.
     let on_server = |label: &Path| {
         let label = label.to_string_lossy();
@@ -851,6 +859,7 @@ fn verbs(job: &Job) -> (&'static str, &'static str, &'static str) {
         JobKind::Compress => ("Compressing", "Compressed", "Stopped compressing"),
         JobKind::Extract => ("Extracting", "Extracted", "Stopped extracting"),
         JobKind::Erase => ("Erasing", "Erased", "Stopped erasing"),
+        JobKind::Worktree => ("Removing", "Removed", "Stopped removing"),
         JobKind::Copy | JobKind::Download | JobKind::Upload => {
             ("Copying", "Copied", "Stopped copying")
         }

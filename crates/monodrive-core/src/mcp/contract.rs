@@ -492,6 +492,9 @@ pub enum JobKind {
     /// A person emptying the Trash from Monodrive's window. Agents can
     /// cancel one, and never start or continue one.
     EmptyTrash,
+    /// Moving a worktree's folder and Git's registration of it to the
+    /// Trash, as remove_worktree does.
+    RemoveWorktree,
 }
 
 /// A job's state. New states may come; treat one you don't know as still
@@ -591,6 +594,7 @@ impl JobView {
             ops::JobKind::Upload => JobKind::Upload,
             ops::JobKind::Erase => JobKind::EmptyTrash,
             ops::JobKind::Trash => JobKind::Trash,
+            ops::JobKind::Worktree => JobKind::RemoveWorktree,
         };
         let state = match job.state {
             ops::State::Queued => JobState::Queued,

@@ -1,6 +1,6 @@
 //! File operations: move to Trash, put back, rename, batch rename, new
-//! folder and file, duplicate, copy, move, compress and extract jobs, undo
-//! and redo. One owner
+//! folder and file, duplicate, copy, move, compress, extract and Remove
+//! Worktree jobs, undo and redo. One owner
 //! process runs them for the window and every `monodrive mcp` server, so
 //! they share one journal, one list of jobs and one undo history.
 //! docs/operations.md records why.
@@ -194,10 +194,10 @@ pub enum Request {
         skip_problems: bool,
     },
     /// Moves a linked worktree's folder to the Trash, then the folder Git
-    /// keeps for it, as one operation, so one undo brings the worktree back.
-    /// The branch stays. Refused unless `worktrees::removal` still allows it
-    /// and finds exactly the risk the person confirmed, and the folder going
-    /// too or not, as they were told.
+    /// keeps for it, as a job of one item, so one undo brings the worktree
+    /// back. The branch stays. The item fails unless `worktrees::removal`
+    /// still allows it and finds exactly the risk the person confirmed, and
+    /// the folder going too or not, as they were told.
     RemoveWorktree {
         repo: PathBuf,
         path: PathBuf,
@@ -964,6 +964,7 @@ impl Engine {
             | Request::Download { .. }
             | Request::Upload { .. }
             | Request::EmptyTrash { .. }
+            | Request::RemoveWorktree { .. }
             | Request::Retry { .. } => self.queue(submission),
             Request::Trash { ref paths } if paths.len() >= TRASH_JOB_AT => self.queue(submission),
             Request::Cancel { job } => self.cancel(job),
@@ -977,14 +978,8 @@ impl Engine {
         // A folder made with items is all or nothing.
         let whole = matches!(
             submission.request,
-            Request::NewFolderWith { .. }
-                | Request::Organize { .. }
-                | Request::SaveEdit { .. }
-                | Request::RemoveWorktree { .. }
+            Request::NewFolderWith { .. } | Request::Organize { .. } | Request::SaveEdit { .. }
         );
-        // A worktree's registration goes only once its folder has.
-        let in_order = matches!(submission.request, Request::RemoveWorktree { .. });
-        let mut stopped = false;
         if plans.iter().all(|(_, plan)| plan.is_err())
             || (whole && plans.iter().any(|(_, plan)| plan.is_err()))
         {
@@ -1004,14 +999,6 @@ impl Engine {
         let mut items = Vec::new();
         let mut steps = Vec::new();
         for (path, plan) in plans {
-            let plan = if stopped {
-                Err(format!(
-                    "{}: left in place, since what came before it didn't move.",
-                    path.display()
-                ))
-            } else {
-                plan
-            };
             let result = plan.and_then(|plan| match plan {
                 Plan::Move(mut step) => {
                     let to = step.shift(true)?;
@@ -1039,7 +1026,6 @@ impl Engine {
                     Ok(made)
                 }
             });
-            stopped |= in_order && result.is_err();
             items.push(Item { path, result });
         }
         let placed: Vec<PathBuf> = steps
@@ -1089,12 +1075,6 @@ impl Engine {
             Request::Duplicate { paths } => each(paths, &|path| {
                 existing(path).map(|_| Plan::Create(Make::Copy))
             }),
-            Request::RemoveWorktree {
-                repo,
-                path,
-                confirmed,
-                with_folder,
-            } => plan_worktree(repo, path, confirmed, *with_folder),
             _ => Vec::new(),
         }
     }
@@ -1378,47 +1358,21 @@ fn trashable(path: &Path) -> Result<(), String> {
 }
 
 fn plan_trash(path: &Path) -> Result<Plan, String> {
+    trash_step(path).map(Plan::Move)
+}
+
+/// Sending the item at `path` to the Trash, stamped as it is now.
+fn trash_step(path: &Path) -> Result<Step, String> {
     trashable(path)?;
     let (id, stamp) = existing(path)?;
-    Ok(Plan::Move(Step {
+    Ok(Step {
         id,
         undone: Spot::Path(path.to_path_buf()),
         done: Spot::Trash(None),
         applied: false,
         stamp,
         keep: None,
-    }))
-}
-
-/// A worktree's folder, then Git's registration of it, each to the Trash, if
-/// Git still allows it and nothing more is at risk than was confirmed.
-fn plan_worktree(
-    repo: &Path,
-    path: &Path,
-    confirmed: &worktrees::Risk,
-    with_folder: bool,
-) -> Vec<(PathBuf, Result<Plan, String>)> {
-    let removal = worktrees::Git::find()
-        .and_then(|git| worktrees::removal(&git, repo, path))
-        .and_then(|removal| {
-            if removal.risk == *confirmed && removal.folder.is_some() == with_folder {
-                Ok(removal)
-            } else {
-                Err(format!(
-                    "{} changed since its removal was confirmed, so nothing moved. Look again before removing it.",
-                    path.display()
-                ))
-            }
-        });
-    match removal {
-        Err(e) => vec![(path.to_path_buf(), Err(e))],
-        Ok(removal) => removal
-            .folder
-            .iter()
-            .chain([&removal.registration])
-            .map(|item| (item.clone(), plan_trash(item)))
-            .collect(),
-    }
+    })
 }
 
 /// Trashes a group's copies only while one it keeps can still be read as
@@ -1923,6 +1877,7 @@ pub fn agent_changes(paths: &Paths, since: u64, limit: usize) -> Vec<AgentChange
                     Request::Compress { paths } => ("Compress", paths.len()),
                     Request::Extract { .. } => ("Extract", 1),
                     Request::Trash { paths } => ("Move to Trash", paths.len()),
+                    Request::RemoveWorktree { .. } => ("Remove Worktree", 1),
                     _ => continue,
                 };
                 if let Some(client) = client(&submission).filter(|_| at >= since) {
