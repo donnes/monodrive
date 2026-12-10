@@ -353,12 +353,23 @@ pub(crate) fn omarchy() -> Option<Desktop> {
 #[cfg(target_os = "linux")]
 pub(crate) fn read_omarchy() -> Option<Desktop> {
     monodrive_core::omarchy::colors().map(|colors| Desktop {
-        light: colors.light(),
-        palette: omarchy_palette(&colors),
-        selection: colors.selection().0,
         corners: monodrive_core::omarchy::corners(),
         font: monodrive_core::omarchy::font().map(SharedString::from),
+        ..Desktop::from(&colors)
     })
+}
+
+#[cfg(target_os = "linux")]
+impl From<&Colors> for Desktop {
+    fn from(colors: &Colors) -> Self {
+        Desktop {
+            light: colors.light(),
+            palette: omarchy_palette(colors),
+            selection: colors.selection().0,
+            corners: None,
+            font: None,
+        }
+    }
 }
 
 /// Makes `desktop` the Omarchy preset's look. Returns whether it changed.

@@ -486,6 +486,15 @@ impl Preferences {
         self.wear_desktop_theme();
     }
 
+    /// On the Omarchy preset, moves the color sliders to the theme Omarchy
+    /// applied, which may not be the one they were saved with.
+    pub fn follow_desktop_theme(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.palette == crate::palettes::OMARCHY && crate::palettes::omarchy().is_some() {
+            self.apply_palette(crate::palettes::OMARCHY);
+        }
+    }
+
     /// On Omarchy, its theme, light or dark as the desktop is.
     fn wear_desktop_theme(&mut self) {
         #[cfg(target_os = "linux")]
@@ -540,14 +549,18 @@ fn path() -> Option<PathBuf> {
 /// wearing Omarchy's theme on Omarchy, and fields an older file lacks take
 /// theirs. An effect this platform doesn't draw becomes None.
 pub fn load() -> Preferences {
-    let mut prefs: Preferences = path()
-        .and_then(|path| std::fs::read(path).ok())
+    read(path().and_then(|path| std::fs::read(path).ok()))
+}
+
+fn read(saved: Option<Vec<u8>>) -> Preferences {
+    let mut prefs: Preferences = saved
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| {
             let mut prefs = Preferences::default();
             prefs.wear_desktop_theme();
             prefs
         });
+    prefs.follow_desktop_theme();
     if !Effect::OFFERED.contains(&prefs.background_effect) {
         prefs.background_effect = Effect::None;
     }
@@ -612,6 +625,23 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Preferences)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_omarchy_preset_opens_in_the_theme_applied_while_monodrive_was_closed() {
+        let tokyo_night: monodrive_core::omarchy::Colors = serde_json::from_str(
+            r##"{"background": "#1a1b26", "foreground": "#a9b1d6", "accent": "#7aa2f7"}"##,
+        )
+        .unwrap();
+        crate::palettes::wear_omarchy(crate::palettes::Desktop::from(&tokyo_night));
+        let saved_under_gruvbox =
+            br#"{"palette": "omarchy", "hue": 0, "saturation": 0, "dark_lightness": 16}"#;
+        let prefs = read(Some(saved_under_gruvbox.to_vec()));
+        assert_eq!(
+            (prefs.hue, prefs.saturation, prefs.dark_lightness),
+            (235, 19, 13)
+        );
+    }
 
     #[test]
     fn the_sidebar_its_sections_and_the_inspector_are_kept_and_older_files_show_only_the_sidebar() {

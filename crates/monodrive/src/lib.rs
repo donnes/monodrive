@@ -497,9 +497,7 @@ fn follow_omarchy(cx: &mut App) {
                 if !palettes::wear_omarchy(desktop) {
                     return;
                 }
-                if cx.global::<Preferences>().palette == palettes::OMARCHY {
-                    preferences::update(cx, |p| p.apply_palette(palettes::OMARCHY));
-                }
+                preferences::update(cx, Preferences::follow_desktop_theme);
                 cx.refresh_windows();
             });
         }
