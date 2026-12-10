@@ -93,6 +93,9 @@ pub(super) const REFRESH_DELAY: Duration = Duration::from_millis(150);
 /// How long after a change beside one of its results a search runs again: a
 /// result in a folder that never stops changing mustn't search all the time.
 pub(super) const SEARCH_REFRESH_DELAY: Duration = Duration::from_secs(1);
+/// How long a folder's listing may take before the last folder's rows give
+/// way to Loading, as on a slow network volume.
+const LOADING_DELAY: Duration = Duration::from_millis(250);
 /// What stands for the path levels that don't fit.
 const COLLAPSED: &str = "…";
 /// A crumb's side padding.
@@ -258,6 +261,11 @@ pub struct Pane {
     /// A listing or search is on its way, so the rows on screen are about to
     /// change: the tree's keys wait rather than act on rows that are leaving.
     pub(super) listing: bool,
+    /// The listing ran long, so the last folder's rows came down and Loading
+    /// shows until it lands.
+    pub(super) waiting: bool,
+    /// Brings the rows down once a listing runs past `LOADING_DELAY`.
+    wait: Task<()>,
     /// What on disk the listing follows.
     pub(super) watch: Watch,
     /// List, grid or columns, and the grid's icon size, as the preferences
@@ -461,6 +469,8 @@ impl Pane {
             children: HashMap::new(),
             expanding: HashMap::new(),
             listing: false,
+            waiting: false,
+            wait: Task::ready(()),
             watch: Watch::default(),
             view,
             columns: Columns::default(),
@@ -1471,6 +1481,8 @@ impl Pane {
             self.leave_duplicates();
             self.loading = Task::ready(());
             self.listing = false;
+            self.waiting = false;
+            self.wait = Task::ready(());
             self.root.clear();
             self.grouped = None;
             self.groups = Groups::default();
@@ -1550,13 +1562,14 @@ impl Pane {
         // The folder the keys move to in column view usually has a column
         // already, so its rows show now rather than the last folder's until
         // this listing lands.
-        if !quiet
+        let in_column = !quiet
             && query.is_empty()
             && check.is_none()
             && self.layout() == View::Columns
-            && let Some(listed) = self.children.get(&folder)
-        {
+            && self.children.contains_key(&folder);
+        if in_column && let Some(listed) = self.children.get(&folder) {
             self.root = listed.clone();
+            self.waiting = false;
             self.grouped = None;
             self.error = None;
             self.unavailable = None;
@@ -1571,6 +1584,15 @@ impl Pane {
         // This listing covers the expanded folders too.
         self.expanding.clear();
         self.listing = true;
+        self.wait = if quiet || in_column || !query.is_empty() {
+            Task::ready(())
+        } else {
+            let delay = cx.background_executor().timer(LOADING_DELAY);
+            cx.spawn(async move |this, cx| {
+                delay.await;
+                let _ = this.update(cx, |this, cx| this.wait_for_listing(cx));
+            })
+        };
         let mut open: Vec<PathBuf> = self.expanded.iter().cloned().collect();
         if self.layout() == View::Columns {
             self.root_columns();
@@ -1721,6 +1743,8 @@ impl Pane {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.listing = false;
+                this.waiting = false;
+                this.wait = Task::ready(());
                 match result {
                     Ok((
                         (root, children, watch, missing, verified, matches, archived),
@@ -1789,6 +1813,21 @@ impl Pane {
                 cx.notify();
             });
         });
+    }
+    /// Takes the last folder's rows down while this one's listing is slow,
+    /// so they're neither shown nor acted on as this folder's.
+    fn wait_for_listing(&mut self, cx: &mut Context<Self>) {
+        self.waiting = true;
+        self.root.clear();
+        self.children.clear();
+        self.grouped = None;
+        self.matches = Matches::default();
+        self.selection.clear();
+        self.error = None;
+        self.unavailable = None;
+        self.renaming = None;
+        self.relayout(false);
+        cx.notify();
     }
     /// Asks macOS, off the UI thread, which folders in `listed` hold
     /// something not downloaded, and badges them when it answers. An answer
