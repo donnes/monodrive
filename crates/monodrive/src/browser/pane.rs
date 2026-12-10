@@ -266,8 +266,8 @@ pub struct Pane {
     pub(super) waiting: bool,
     /// Brings the rows down once a listing runs past `LOADING_DELAY`.
     wait: Task<()>,
-    /// The folder whose listing is on screen; none for a search's results.
-    listed: Option<PathBuf>,
+    /// What's on screen and of which folder; none for a search's results.
+    listed: Option<(Shows, PathBuf)>,
     /// What on disk the listing follows.
     pub(super) watch: Watch,
     /// List, grid or columns, and the grid's icon size, as the preferences
@@ -1573,6 +1573,7 @@ impl Pane {
             && self.children.contains_key(&folder);
         if in_column && let Some(listed) = self.children.get(&folder) {
             self.root = listed.clone();
+            self.listed = Some((self.stop().shows, folder.clone()));
             self.grouped = None;
             self.error = None;
             self.unavailable = None;
@@ -1588,7 +1589,8 @@ impl Pane {
         self.expanding.clear();
         self.listing = true;
         // Another folder's rows are on screen until this listing lands.
-        let elsewhere = query.is_empty() && !in_column && self.listed.as_ref() != Some(&folder);
+        let here = (self.stop().shows, folder.clone());
+        let elsewhere = query.is_empty() && !in_column && self.listed.as_ref() != Some(&here);
         self.waiting &= elsewhere;
         self.wait = if elsewhere {
             let delay = cx.background_executor().timer(LOADING_DELAY);
@@ -1774,7 +1776,10 @@ impl Pane {
                             stop.folder = there;
                             stop.unverified = false;
                         }
-                        this.listed = this.query.is_empty().then(|| this.folder().to_path_buf());
+                        this.listed = this
+                            .query
+                            .is_empty()
+                            .then(|| (this.stop().shows, this.folder().to_path_buf()));
                     }
                     Err(failed) => {
                         this.listed = None;
