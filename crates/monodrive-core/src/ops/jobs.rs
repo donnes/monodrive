@@ -1,5 +1,5 @@
-//! Copy, move, compress, extract, remote copy, Move to Trash and Empty Trash
-//! jobs. The owner queues them and runs at most `RUNNING` at once, each on its
+//! Copy, move, compress, extract, remote copy, Move to Trash, Empty Trash
+//! and Remove Worktree jobs. The owner queues them and runs at most `RUNNING` at once, each on its
 //! own thread, one item at a time, so its socket keeps answering while they
 //! work. Every change an item makes is a `Step`, written to the journal before
 //! and after it happens, so undo reverses a job and a crash leaves it settled
@@ -10,13 +10,15 @@
 mod transfers;
 
 use super::{
-    Engine, Outcome, Record, Request, Spot, Step, Submission, TrashItem, existing, trashable,
+    Engine, Outcome, Record, Request, Spot, Step, Submission, TrashItem, existing, trash_step,
+    trashable,
 };
 use crate::Origin;
 use crate::archives::{self, Archive};
 use crate::cloud;
 use crate::disk::{self, FileId, Stamp};
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
+use crate::worktrees;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -178,15 +180,22 @@ pub enum Kind {
     Trash,
     /// Empty Trash: each source is erased for good, and nothing is made.
     Erase,
+    /// Remove Worktree: its one source is a linked worktree, whose folder
+    /// and Git's registration of it go to the Trash.
+    Worktree,
 }
 
 impl Kind {
     /// What an item is made as, before it's put in place.
     fn made(self) -> &'static str {
         match self {
-            Kind::Copy | Kind::Move | Kind::Download | Kind::Upload | Kind::Trash | Kind::Erase => {
-                "copy"
-            }
+            Kind::Copy
+            | Kind::Move
+            | Kind::Download
+            | Kind::Upload
+            | Kind::Trash
+            | Kind::Erase
+            | Kind::Worktree => "copy",
             Kind::Compress => "archive",
             Kind::Extract => "extraction",
         }
@@ -214,6 +223,17 @@ pub(super) struct Spec {
     /// their labels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) remote: Vec<RemotePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree: Option<Confirmed>,
+}
+
+/// A worktree's removal as the person or agent confirmed it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Confirmed {
+    /// Any folder of its repository.
+    repo: PathBuf,
+    risk: worktrees::Risk,
+    with_folder: bool,
 }
 
 impl Spec {
@@ -264,6 +284,7 @@ impl Spec {
                     ids: ids(paths)?,
                     archive: None,
                     remote: Vec::new(),
+                    worktree: None,
                 })
             }
             Request::Compress { paths } => {
@@ -283,6 +304,7 @@ impl Spec {
                     ids,
                     archive: None,
                     remote: Vec::new(),
+                    worktree: None,
                 })
             }
             Request::Extract {
@@ -309,6 +331,7 @@ impl Spec {
                         .collect(),
                     archive: Some(archive.clone()),
                     remote: Vec::new(),
+                    worktree: None,
                 })
             }
             Request::Download {
@@ -328,6 +351,7 @@ impl Spec {
                     ids: Vec::new(),
                     archive: None,
                     remote: paths.clone(),
+                    worktree: None,
                 })
             }
             Request::Upload {
@@ -344,6 +368,7 @@ impl Spec {
                     ids: ids(paths)?,
                     archive: None,
                     remote: vec![into.clone()],
+                    worktree: None,
                 })
             }
             _ => unreachable!("only jobs have a spec"),
@@ -361,6 +386,7 @@ impl Spec {
             ids: items.iter().map(|item| Some(item.id)).collect(),
             archive: None,
             remote: Vec::new(),
+            worktree: None,
         }
     }
 
@@ -386,6 +412,35 @@ impl Spec {
             ids: found.into_iter().map(Result::ok).collect(),
             archive: None,
             remote: Vec::new(),
+            worktree: None,
+        })
+    }
+
+    /// A Remove Worktree of the worktree at `path`, which goes to `trash`
+    /// with Git's registration of it once Git agrees to `confirmed` again.
+    fn worktree(
+        repo: &Path,
+        path: &Path,
+        risk: &worktrees::Risk,
+        with_folder: bool,
+        trash: &Path,
+    ) -> Result<Self, String> {
+        if let Some(relative) = [repo, path].into_iter().find(|p| !p.is_absolute()) {
+            return Err(format!("{}: paths must be absolute.", relative.display()));
+        }
+        Ok(Self {
+            kind: Kind::Worktree,
+            into: trash.to_path_buf(),
+            conflict: Conflict::Stop,
+            sources: vec![path.to_path_buf()],
+            ids: Vec::new(),
+            archive: None,
+            remote: Vec::new(),
+            worktree: Some(Confirmed {
+                repo: repo.to_path_buf(),
+                risk: risk.clone(),
+                with_folder,
+            }),
         })
     }
 
@@ -756,6 +811,7 @@ impl Entry {
             Kind::Upload => "Upload",
             Kind::Trash => "Move to Trash",
             Kind::Erase => "Empty Trash",
+            Kind::Worktree => "Remove Worktree",
         }
     }
 
@@ -955,7 +1011,7 @@ pub(super) fn run(shared: &Shared, op: u64) {
                 // Only the server can say, so the item asks when it starts.
                 // Weighing what goes to or leaves the Trash would walk every
                 // file in it, and moving it is one rename.
-                Kind::Download | Kind::Trash | Kind::Erase => 0,
+                Kind::Download | Kind::Trash | Kind::Erase | Kind::Worktree => 0,
                 Kind::Compress => spec.sources.iter().map(|source| tally(source)).sum(),
                 Kind::Extract => archive
                     .as_ref()
@@ -1081,7 +1137,52 @@ impl Item<'_> {
             Kind::Upload => self.upload(cancel, copied),
             Kind::Trash => self.trash(),
             Kind::Erase => self.erase(),
+            Kind::Worktree => self.remove_worktree(cancel),
         }
+    }
+
+    /// Asks Git again whether the worktree can go and what that risks, then
+    /// moves its folder to the Trash and, only once that has gone, Git's
+    /// registration of it. Nothing moves when the risk differs from what
+    /// was confirmed. Cancel is heard until the folder moves.
+    fn remove_worktree(&mut self, cancel: &AtomicBool) -> Next {
+        let source = self.work.source.clone();
+        let Some(confirmed) = self.spec.worktree.as_ref() else {
+            return Next::Done(Done::Failed(format!(
+                "{}: no removal was confirmed.",
+                source.display()
+            )));
+        };
+        let steps = match worktree_steps(&source, confirmed) {
+            Ok(steps) => steps,
+            Err(why) => return Next::Done(Done::Failed(why)),
+        };
+        let mut landed = None;
+        for mut step in steps {
+            let first = landed.is_none();
+            let moved = self.journaled(&mut step, |step| {
+                let from = step.ready(true, &[])?;
+                if first && cancel.load(Ordering::Relaxed) {
+                    return Err(format!(
+                        "{}: left as it was, since the job was cancelled.",
+                        source.display()
+                    ));
+                }
+                step.place(&from, true)
+            });
+            match moved {
+                Ok(to) => {
+                    landed.get_or_insert(to);
+                }
+                Err(why) if landed.is_some() => {
+                    return Next::Done(Done::Failed(format!(
+                        "{why} Its folder went to the Trash; undo puts it back."
+                    )));
+                }
+                Err(why) => return Next::Done(Done::Failed(why)),
+            }
+        }
+        Next::Done(Done::To(landed.unwrap_or(source)))
     }
 
     /// Moves the item to its volume's Trash, only while it's the item the
@@ -1496,14 +1597,28 @@ impl Item<'_> {
         step: &mut Step,
         after: impl FnOnce(&mut Step),
     ) -> Result<PathBuf, String> {
+        self.journaled(step, |step| {
+            let moved = step.shift(true);
+            if moved.is_ok() {
+                after(step);
+            }
+            moved
+        })
+    }
+
+    /// Makes `step`'s change with `shift`, journaled before and after.
+    fn journaled(
+        &mut self,
+        step: &mut Step,
+        shift: impl FnOnce(&mut Step) -> Result<PathBuf, String>,
+    ) -> Result<PathBuf, String> {
         self.work.steps.push(step.clone());
         let changing = step.here().unwrap_or(&self.spec.into).to_path_buf();
         self.shared
             .record_before(self.op, self.index, &self.work, &changing)?;
-        let moved = step.shift(true);
+        let moved = shift(step);
         match &moved {
             Ok(_) => {
-                after(step);
                 if let Some(last) = self.work.steps.last_mut() {
                     *last = step.clone();
                 }
@@ -1537,6 +1652,25 @@ impl Item<'_> {
 }
 
 /// The step that moves the item `id` at `source` to the Trash.
+/// A worktree's folder, then Git's registration of it, each to go to the
+/// Trash, if Git still allows it and nothing more is at risk than was
+/// confirmed. Runs git and stamps the folder, which walks everything in it.
+fn worktree_steps(path: &Path, confirmed: &Confirmed) -> Result<Vec<Step>, String> {
+    let removal = worktrees::removal(&worktrees::Git::find()?, &confirmed.repo, path)?;
+    if removal.risk != confirmed.risk || removal.folder.is_some() != confirmed.with_folder {
+        return Err(format!(
+            "{} changed since its removal was confirmed, so nothing moved. Look again before removing it.",
+            path.display()
+        ));
+    }
+    removal
+        .folder
+        .iter()
+        .chain([&removal.registration])
+        .map(|item| trash_step(item))
+        .collect()
+}
+
 fn trashing(source: &Path, id: FileId, stamp: Stamp) -> Step {
     Step {
         id,
@@ -1629,6 +1763,12 @@ impl Engine {
                 spec: match request {
                     Request::EmptyTrash { items } => self.erase_spec(items)?,
                     Request::Trash { paths } => Spec::trash(paths, &self.paths.trash)?,
+                    Request::RemoveWorktree {
+                        repo,
+                        path,
+                        confirmed,
+                        with_folder,
+                    } => Spec::worktree(repo, path, confirmed, *with_folder, &self.paths.trash)?,
                     request => Spec::new(request)?,
                 },
                 at: now(),

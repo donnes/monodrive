@@ -61,7 +61,7 @@ use gpui::{
     prelude::*, px,
 };
 use monodrive_core::index::{Index, Progress, Status};
-use monodrive_core::ops::{self, Done, Job};
+use monodrive_core::ops::{self, Done, Job, JobKind};
 use monodrive_core::places::Favorite;
 use pane::Offer;
 use pane::searches::{
@@ -1328,6 +1328,10 @@ impl Browser {
                     if pane.remote_folder().is_some() {
                         pane.list(true, cx);
                     }
+                    return;
+                }
+                if job.kind == JobKind::Worktree && pane.showing_worktrees() {
+                    pane.rescan_worktrees(cx);
                     return;
                 }
                 if !pane.showing_folder() {

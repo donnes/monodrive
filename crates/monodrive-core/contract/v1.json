@@ -2766,7 +2766,8 @@
               "upload",
               "command",
               "trash",
-              "empty_trash"
+              "empty_trash",
+              "remove_worktree"
             ],
             "type": "string"
           },
@@ -2965,7 +2966,8 @@
               "upload",
               "command",
               "trash",
-              "empty_trash"
+              "empty_trash",
+              "remove_worktree"
             ],
             "type": "string"
           },
@@ -3149,7 +3151,8 @@
               "upload",
               "command",
               "trash",
-              "empty_trash"
+              "empty_trash",
+              "remove_worktree"
             ],
             "type": "string"
           },
@@ -3354,7 +3357,8 @@
               "upload",
               "command",
               "trash",
-              "empty_trash"
+              "empty_trash",
+              "remove_worktree"
             ],
             "type": "string"
           },
@@ -3894,7 +3898,8 @@
                     "upload",
                     "command",
                     "trash",
-                    "empty_trash"
+                    "empty_trash",
+                    "remove_worktree"
                   ],
                   "type": "string"
                 },
@@ -4175,7 +4180,8 @@
               "upload",
               "command",
               "trash",
-              "empty_trash"
+              "empty_trash",
+              "remove_worktree"
             ],
             "type": "string"
           },
@@ -7205,7 +7211,8 @@
               "upload",
               "command",
               "trash",
-              "empty_trash"
+              "empty_trash",
+              "remove_worktree"
             ],
             "type": "string"
           },

@@ -1211,11 +1211,6 @@ pub(super) fn said(request: &Request, outcome: &Outcome) -> Option<String> {
             )
         }
         Request::PutBack { .. } => format!("Put back {what}"),
-        // Its folder first, unless only Git's registration of it was left.
-        Request::RemoveWorktree { path, .. } if asked.first() == Some(&path.as_path()) => {
-            format!("Moved {} to the Trash", jobs::quoted(path))
-        }
-        Request::RemoveWorktree { path, .. } => format!("Forgot {}", jobs::quoted(path)),
         // The owner titles these "Undo Rename", from the change they reverse.
         Request::Undo | Request::UndoOf { .. } | Request::Redo => {
             let of = outcome.title.strip_prefix(request.title()).unwrap_or("");

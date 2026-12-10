@@ -1687,12 +1687,13 @@ fn agent_changes_say_who_changed_what_lately_and_need_no_owner() {
 }
 
 #[test]
-fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back() {
+fn removing_a_worktree_is_a_job_that_trashes_it_and_its_registration_and_undo_brings_it_back() {
     use crate::worktrees::{
         self, Git, Risk,
         tests::{fixture, real_tempdir, repo},
     };
-    let (_state, _files, mut engine) = engine();
+    let (_state, _files, engine) = engine();
+    let shared = jobs::Shared::new(engine, None);
     let (_dir, root) = real_tempdir();
     let main = root.join("repo");
     repo(&main);
@@ -1702,11 +1703,29 @@ fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back()
     );
     let feature = root.join("feature");
     let registration = main.join(".git/worktrees/feature");
-    let remove = |confirmed: Risk| Request::RemoveWorktree {
+    let remove = |confirmed: Risk, with_folder: bool| Request::RemoveWorktree {
         repo: main.clone(),
         path: feature.clone(),
         confirmed,
-        with_folder: true,
+        with_folder,
+    };
+    // Queued at once, with git and the walk of its folder left to the job.
+    let agent = Origin::Agent {
+        client: Some("test".into()),
+    };
+    let removed = |request: Request| {
+        let queued = shared
+            .lock()
+            .submit(submission(agent.clone(), request))
+            .unwrap();
+        assert!(queued.job && queued.items.is_empty());
+        assert!(feature.exists() && registration.exists());
+        jobs::run(&shared, queued.op);
+        status(&shared, queued.op)
+    };
+    let why = |job: &Job| match &job.tasks[0].done {
+        Some(Done::Failed(why)) => why.clone(),
+        done => panic!("{done:?}"),
     };
     let listed = || {
         worktrees::list(&Git::find().unwrap(), &main)
@@ -1717,26 +1736,32 @@ fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back()
 
     // Changed since the person looked: nothing moves.
     std::fs::write(feature.join("new"), "").unwrap();
-    let refused = run(&mut engine, remove(Risk::default())).unwrap_err();
-    assert!(refused.contains("changed since"), "{refused}");
+    let refused = removed(remove(Risk::default(), true));
+    assert_eq!(refused.state, State::Failed);
+    assert!(why(&refused).contains("changed since"), "{refused:?}");
     assert!(feature.exists() && registration.exists());
 
     let seen = worktrees::risk(&Git::find().unwrap(), &feature).unwrap();
     // Asked to forget it while its folder was away: back now, nothing moves.
-    let forget = Request::RemoveWorktree {
-        repo: main.clone(),
-        path: feature.clone(),
-        confirmed: seen.clone(),
-        with_folder: false,
-    };
-    let refused = run(&mut engine, forget).unwrap_err();
-    assert!(refused.contains("changed since"), "{refused}");
+    let refused = removed(remove(seen.clone(), false));
+    assert!(why(&refused).contains("changed since"), "{refused:?}");
     assert!(feature.exists() && registration.exists());
 
-    let trashed = moved(run(&mut engine, remove(seen)));
-    assert_eq!(trashed.len(), 2, "{trashed:?}");
+    let done = removed(remove(seen, true));
+    assert_eq!(
+        (done.title.as_str(), done.state),
+        ("Remove Worktree", State::Completed)
+    );
+    assert!(done.undoable);
     assert!(!feature.exists() && !registration.exists());
     assert_eq!(listed(), 1);
+    let changes = agent_changes(&paths_of(&shared), 0, 10);
+    assert!(
+        changes
+            .iter()
+            .any(|change| (change.title.as_str(), change.items) == ("Remove Worktree", 1)),
+        "{changes:?}"
+    );
     assert_eq!(
         fixture(&main, &["branch", "--list", "feature"]).trim(),
         "feature",
@@ -1744,8 +1769,9 @@ fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back()
     );
 
     assert_eq!(
-        moved(run(&mut engine, Request::Undo)),
-        vec![registration.clone(), feature.clone()]
+        moved(run(&mut shared.lock(), Request::Undo)),
+        vec![registration.clone(), feature.clone()],
+        "one undo, registration first"
     );
     assert_eq!(listed(), 2);
     assert!(feature.join("new").exists());
@@ -1754,8 +1780,8 @@ fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back()
         "feature"
     );
 
-    let main_refused = run(
-        &mut engine,
+    let queued = run(
+        &mut shared.lock(),
         Request::RemoveWorktree {
             repo: main.clone(),
             path: main.clone(),
@@ -1763,8 +1789,14 @@ fn removing_a_worktree_trashes_it_and_its_registration_and_undo_brings_it_back()
             with_folder: true,
         },
     )
-    .unwrap_err();
-    assert!(main_refused.contains("own checkout"), "{main_refused}");
+    .unwrap();
+    jobs::run(&shared, queued.op);
+    let main_refused = status(&shared, queued.op);
+    assert!(
+        why(&main_refused).contains("own checkout"),
+        "{main_refused:?}"
+    );
+    assert!(main.join(".git").exists());
 }
 
 #[cfg(target_os = "macos")]

@@ -47,13 +47,6 @@ fn dragging(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> bool {
     browser.read_with(cx, |b, _| b.drag.active())
 }
 
-/// Lets the job a drop started finish, and the window hear of it.
-fn finish_job(owned: &mut Owned, cx: &mut VisualTestContext) {
-    restart(owned, cx);
-    cx.executor().advance_clock(jobs::CHECK);
-    cx.run_until_parked();
-}
-
 #[gpui::test]
 fn dragging_selects_an_outsider_first_and_takes_the_whole_selection_from_inside(
     cx: &mut TestAppContext,

@@ -752,6 +752,13 @@ pub(super) fn release(owned: Owned, cx: &mut VisualTestContext) {
     owned.serving.join().unwrap().unwrap();
 }
 
+/// Lets the job a change started finish, and the window hear of it.
+pub(super) fn finish_job(owned: &mut Owned, cx: &mut VisualTestContext) {
+    restart(owned, cx);
+    cx.executor().advance_clock(jobs::CHECK);
+    cx.run_until_parked();
+}
+
 /// The toast's text, whether it's a failure, and whether it offers Undo.
 pub(super) fn toast(
     browser: &Entity<Browser>,
