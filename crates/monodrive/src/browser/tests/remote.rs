@@ -444,7 +444,7 @@ fn copy_to_other_pane_downloads_from_a_server_and_uploads_to_one(cx: &mut TestAp
 
 #[gpui::test]
 fn dragging_between_a_server_and_a_local_pane_copies_and_never_moves(cx: &mut TestAppContext) {
-    use super::drag::{carry, says};
+    use super::drag::{carry, hover, says};
     use gpui::MouseButton;
     let (_dir, project) = folder();
     let project = project.canonicalize().unwrap();
@@ -525,17 +525,16 @@ fn dragging_between_a_server_and_a_local_pane_copies_and_never_moves(cx: &mut Te
     let names = shown(&browser, cx).0;
     let up = names.iter().position(|name| name == "up.txt").unwrap();
     let serving = serve(cx);
-    carry(
-        super::row(&browser, up, cx),
-        center(cx, "remote-row-0"),
-        "cmd",
-        cx,
-    );
+    // Started plainly, which carries it alone: the copies that just landed
+    // are selected whenever their job's end is heard, and ⌘ would add this
+    // one to them. ⌘ comes down on the way, asking for a move.
+    let docs = center(cx, "remote-row-0");
+    carry(super::row(&browser, up, cx), docs, "", cx);
+    hover(docs, "cmd", cx);
     assert_eq!(
         says(&browser, cx).as_deref(),
         Some("Copy up.txt to docs on box")
     );
-    let docs = center(cx, "remote-row-0");
     cx.simulate_mouse_up(docs, MouseButton::Left, with("cmd"));
     finish(serving, cx);
     assert_eq!(
