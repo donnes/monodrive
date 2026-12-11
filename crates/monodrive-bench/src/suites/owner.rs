@@ -10,6 +10,9 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 
+/// The least time between two looks at a job: how late its end may be seen.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// Runs requests through the owner and waits for their jobs.
 pub struct Jobs {
     client: Client,
@@ -68,7 +71,13 @@ impl Jobs {
                     .collect();
             }
             // The journal changes when the job ends, and as each item does.
+            // Asked at each change, the owner would spend the job listing
+            // its tasks, which the window asks for once a second.
+            let asked = std::time::Instant::now();
             self.changed.recv().map_err(|e| e.to_string())?;
+            while let Some(left) = PAUSE.checked_sub(asked.elapsed()) {
+                let _ = self.changed.recv_timeout(left);
+            }
             while self.changed.try_recv().is_ok() {}
         }
     }
