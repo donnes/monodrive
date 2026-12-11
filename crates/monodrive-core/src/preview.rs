@@ -24,7 +24,8 @@ pub enum Kind {
     Text,
     /// Text whose values are secrets: `.env`, `.env.local`, `prod.env`.
     Env,
-    Zip,
+    /// What an archive Monodrive reads holds: ZIP, 7z or tar.
+    Archive,
     /// Contents that aren't on this Mac. Reading would download them.
     NotDownloaded,
     /// Reading could show a privacy prompt.
@@ -45,7 +46,6 @@ fn by_extension(extension: &str) -> Kind {
         "mp3" | "m4a" | "aac" | "wav" | "aiff" | "aif" | "flac" | "caf" => Kind::Audio,
         "md" | "markdown" | "mdown" => Kind::Markdown,
         "html" | "htm" | "xhtml" => Kind::Html,
-        "zip" => Kind::Zip,
         "txt" | "text" | "log" | "csv" | "tsv" | "json" | "jsonc" | "toml" | "yaml" | "yml"
         | "xml" | "ini" | "cfg" | "conf" | "env" | "rs" | "py" | "js" | "jsx" | "mjs" | "ts"
         | "tsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "swift" | "java"
@@ -84,6 +84,9 @@ pub fn classify(path: &Path) -> Kind {
         .is_some_and(|name| is_env(&name.to_string_lossy()))
     {
         return Kind::Env;
+    }
+    if crate::archives::named_archive(path) {
+        return Kind::Archive;
     }
     let extension = path
         .extension()
@@ -349,7 +352,9 @@ mod tests {
         assert_eq!(kind("a.mp3"), Kind::Audio);
         assert_eq!(kind("a.md"), Kind::Markdown);
         assert_eq!(kind("a.html"), Kind::Html);
-        assert_eq!(kind("a.zip"), Kind::Zip);
+        assert_eq!(kind("a.zip"), Kind::Archive);
+        assert_eq!(kind("site.TAR.gz"), Kind::Archive);
+        assert_eq!(kind("notes.gz"), Kind::System);
         assert_eq!(kind("a.rs"), Kind::Text);
         assert_eq!(kind(".gitignore"), Kind::Text);
         assert_eq!(kind(".gitattributes"), Kind::Text);

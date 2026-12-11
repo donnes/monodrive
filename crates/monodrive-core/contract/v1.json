@@ -3222,7 +3222,7 @@
             "type": "string"
           },
           "path": {
-            "description": "The ZIP.",
+            "description": "The archive: ZIP, 7z or tar.",
             "type": "string"
           },
           "request_id": {

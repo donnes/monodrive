@@ -159,7 +159,7 @@ enum Where {
     Local(PathBuf),
     /// `id:/path` on a saved SSH server, or `id:` for where it starts.
     Remote(String),
-    /// A path inside a ZIP: the archive, then the folder in it.
+    /// A path inside an archive: the archive, then the folder in it.
     Archive {
         archive: PathBuf,
         inside: String,
@@ -167,7 +167,7 @@ enum Where {
 }
 
 /// Local paths start with `/` or `~`; anything else with a colon names a
-/// server. A local path that runs through a `.zip` file is inside it.
+/// server. A local path that runs through an archive, such as a `.zip`, is inside it.
 fn locate(path: &str) -> Where {
     let local = path.starts_with('/') || path.starts_with('~');
     if !local && path.contains(':') {
@@ -181,7 +181,7 @@ fn locate(path: &str) -> Where {
         let Ok(meta) = archive.symlink_metadata() else {
             continue;
         };
-        if meta.is_file() && crate::archives::named_zip(archive) {
+        if meta.is_file() && crate::archives::named_archive(archive) {
             let inside = full
                 .strip_prefix(archive)
                 .map(|rest| rest.to_string_lossy().into_owned())
@@ -210,7 +210,7 @@ fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
             Where::Archive { .. } => Err(ToolError::new(
                 Code::UnsupportedOnSource,
                 format!(
-                    "{tool} can't reach inside a ZIP: {path}. archive_extract takes items out."
+                    "{tool} can't reach inside an archive: {path}. archive_extract takes items out."
                 ),
             )
             .at(path.clone())),
@@ -261,7 +261,8 @@ pub const TOOLS: [Tool; 56] = [
         Core,
         Hints::READ.net(),
         "List one folder: on this Mac, on a saved SSH server (id:/path, or id: where it starts), or \
-        inside a ZIP (~/a.zip or ~/a.zip/docs). Folders end in /, links in @; (not downloaded) marks \
+        inside a ZIP, 7z or tar archive (~/a.zip or ~/a.tar.gz/docs). Folders end in /, links in @; \
+        (not downloaded) marks \
         cloud placeholders. Names sort as people read them; sort by modified or size with \
         descending: true for newest or largest first.",
     ),
@@ -410,9 +411,10 @@ pub const TOOLS: [Tool; 56] = [
         "archive_extract",
         Core,
         Hints::ADD,
-        "Extract a ZIP into a folder, as a job: the entries named, or everything, in a folder named \
-        for the archive when it holds more than one item at its top. Refuses paths leading out, \
-        encrypted entries and zip bombs. list_dir shows what it holds.",
+        "Extract a ZIP, 7z or tar archive (.tar.gz, .tar.xz, .tar.zst, .tar.bz2) into a folder, as \
+        a job: the entries named, or everything, in a folder named for the archive when it holds \
+        more than one item at its top. Refuses paths leading out, encrypted entries and zip bombs. \
+        list_dir shows what it holds.",
     ),
     tool::<space::CleanupDuplicates>(
         "cleanup_duplicates",

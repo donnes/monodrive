@@ -486,7 +486,7 @@ impl Call for ArchiveCreate {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveExtract {
-    /// The ZIP.
+    /// The archive: ZIP, 7z or tar.
     path: String,
     into: String,
     /// Entries or folders by their names in the archive; all when empty.

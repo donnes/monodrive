@@ -1341,7 +1341,7 @@ fn read(path: &Path, side: u32) -> Body {
                 None => notice("This picture can't be shown."),
             }
         }
-        Kind::Zip => zip_rows(path),
+        Kind::Archive => archive_rows(path),
         Kind::Text => match preview::read_text(path) {
             Ok(file) => Body::Text {
                 lines: Arc::new(syntax::file(&file.text, path)),
@@ -1391,7 +1391,7 @@ fn modified(path: &Path) -> u64 {
         .map_or(0, |at| at.as_secs())
 }
 
-fn zip_rows(path: &Path) -> Body {
+fn archive_rows(path: &Path) -> Body {
     match cloud::without_downloads(|| Archive::open(path)) {
         Ok(archive) => {
             let names: Vec<String> = archive.names().map(String::from).collect();

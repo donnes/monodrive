@@ -1,4 +1,4 @@
-//! A ZIP archive as the file list shows it: browsed like a folder, read
+//! A ZIP, 7z or tar archive as the file list shows it: browsed like a folder, read
 //! only, under a bar whose one button extracts what's selected, or all of
 //! it, to the place it names. Extract on archives selected in a folder and
 //! Compress are here too. The owner runs both as jobs, which the ring
@@ -37,10 +37,10 @@ pub(in crate::browser) struct Archived {
     pub(in crate::browser) claimed: u64,
 }
 
-/// Whether opening `entry` goes into it here: a ZIP, or a link to one,
+/// Whether opening `entry` goes into it here: an archive, or a link to one,
 /// which another app would extract outside the owner.
 pub(in crate::browser) fn opens_here(entry: &Entry) -> bool {
-    matches!(entry.kind, Kind::File | Kind::Link) && archives::named_zip(&entry.path)
+    matches!(entry.kind, Kind::File | Kind::Link) && archives::named_archive(&entry.path)
 }
 
 /// The archive at `path`, read again only if the file changed since
@@ -121,9 +121,9 @@ impl Pane {
                     archived.open.listed(),
                     archived.open.total
                 )),
-                Some(Refusal::TooLarge) => {
-                    Some("Claims to expand more than ZIP can, as zip bombs do.".to_string())
-                }
+                Some(Refusal::TooLarge) => Some(
+                    "Claims to expand more than 1,100 times its size, as zip bombs do.".to_string(),
+                ),
                 Some(Refusal::Unextractable(n)) if selected == 0 => Some(match n {
                     1 => "1 entry can't be extracted, so Extract All won't run.".to_string(),
                     n => format!("{n} entries can't be extracted, so Extract All won't run."),
@@ -146,7 +146,7 @@ impl Pane {
         }
         let archives = self.takes_files(cx)
             && !self.selection.is_empty()
-            && self.selection.paths().all(archives::named_zip);
+            && self.selection.paths().all(archives::named_archive);
         archives.then(|| Extraction {
             label: format!("Extract to {}", level_name(&self.extract_to(self.folder()))),
             refused: None,

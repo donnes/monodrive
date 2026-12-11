@@ -35,7 +35,7 @@ The contract test applies these rules. An addition refreshes `contract/v1.json`,
 | `changed_since_preview` | The files or plan changed, or the token is spent or expired. Dry run again. |
 | `no_trash_on_volume` | The volume can't move this to a Trash. |
 | `not_downloaded` | A cloud placeholder; `download` it first. |
-| `unsupported_on_source` | This tool can't do that on a server or inside a ZIP. |
+| `unsupported_on_source` | This tool can't do that on a server or inside an archive. |
 | `clone_unavailable` | `require_clone` was set and the copy would write every byte. |
 | `agents_disabled` | Let agents change files is off. |
 | `index_unavailable` | The index couldn't start. Retryable. |
@@ -53,7 +53,7 @@ The contract test applies these rules. An addition refreshes `contract/v1.json`,
 
 **Lists.** Anything that can be long takes `limit` and returns `truncated` and, when there's more, `next_cursor`. Cursors are opaque.
 
-**Paths.** Local paths are absolute or start with `~`. A saved SSH server's are `id:/path`, and `id:` alone is where it starts browsing. A local path through a `.zip` file is inside it, for `list_dir` only. A tool that can't work on a server or inside an archive says `unsupported_on_source`.
+**Paths.** Local paths are absolute or start with `~`. A saved SSH server's are `id:/path`, and `id:` alone is where it starts browsing. A local path through an archive (`.zip`, `.7z`, `.tar` and `.tar.gz`, `.tar.xz`, `.tar.zst` or `.tar.bz2`) is inside it, for `list_dir` only. A tool that can't work on a server or inside an archive says `unsupported_on_source`.
 
 **Hints.** Every tool sets `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. They're advice for clients; the operation owner enforces the Agents setting.
 
