@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod create;
+mod stream;
 pub(crate) use create::create;
 
 /// Reading an archive stops after this many entries, so a huge one can't
@@ -52,16 +53,51 @@ const LOCAL: &[u8] = b"PK\x03\x04";
 const ZIP64: u16 = 0x0001;
 const TIMESTAMP: u16 = 0x5455;
 
-/// A ZIP archive's entries, as its central directory lists them.
+/// An archive's entries: a ZIP's from its central directory, a 7z's from
+/// its header, and a tar's from reading it through.
 #[derive(Clone, Debug)]
 pub struct Archive {
     pub path: PathBuf,
+    pub format: Format,
     /// In the order the archive lists them, at most `MAX_ENTRIES`.
     entries: Vec<Entry>,
     /// How many entries the archive says it has: more than `entries` holds
     /// when it has more than Monodrive reads.
     pub total: u64,
     len: u64,
+}
+
+/// What an archive is, from its first bytes rather than its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Zip,
+    SevenZip,
+    Tar(Packing),
+}
+
+/// What a tar archive is compressed with as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packing {
+    None,
+    Gzip,
+    Xz,
+    Zstd,
+    Bzip2,
+}
+
+impl Format {
+    /// How people call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Zip => "ZIP",
+            Format::SevenZip => "7z",
+            Format::Tar(Packing::None) => "tar",
+            Format::Tar(Packing::Gzip) => "tar.gz",
+            Format::Tar(Packing::Xz) => "tar.xz",
+            Format::Tar(Packing::Zstd) => "tar.zst",
+            Format::Tar(Packing::Bzip2) => "tar.bz2",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,16 +107,31 @@ pub struct Entry {
     pub name: String,
     /// File, folder or link; never `Other`.
     pub kind: Kind,
-    /// Uncompressed, as the archive says.
+    /// Uncompressed, as the archive says. A link's is its target's length.
     pub size: u64,
-    pub compressed: u64,
     pub modified: Option<SystemTime>,
-    pub encrypted: bool,
-    method: u16,
-    crc: u32,
-    /// Of its local header.
-    offset: u64,
     mode: Option<u32>,
+    held: Held,
+}
+
+/// Where an entry's data is, which depends on the format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    /// A ZIP entry, which can be read on its own.
+    Zip {
+        method: u16,
+        crc: u32,
+        /// Of its local header.
+        offset: u64,
+        compressed: u64,
+        encrypted: bool,
+    },
+    /// A 7z or tar entry, read in the archive's order: this is its place
+    /// in that order, and why Monodrive won't extract it, if it won't.
+    InOrder {
+        index: usize,
+        problem: Option<String>,
+    },
 }
 
 impl Entry {
@@ -89,24 +140,31 @@ impl Entry {
         if let Err(why) = parts(&self.name) {
             return Some(why);
         }
-        if self.encrypted {
-            return Some("encrypted, and Monodrive doesn't extract encrypted entries".into());
-        }
-        let method = match self.method {
-            0 | 8 => return None,
-            _ if self.kind == Kind::Dir => return None,
-            9 => "Deflate64".into(),
-            12 => "bzip2".into(),
-            14 => "LZMA".into(),
-            93 => "Zstandard".into(),
-            95 => "XZ".into(),
-            98 => "PPMd".into(),
-            n => format!("method {n}"),
+        let method = match &self.held {
+            Held::InOrder { problem, .. } => return problem.clone(),
+            Held::Zip {
+                encrypted: true, ..
+            } => return Some(ENCRYPTED.into()),
+            Held::Zip { method: 0 | 8, .. } => return None,
+            Held::Zip { .. } if self.kind == Kind::Dir => return None,
+            Held::Zip { method, .. } => match method {
+                9 => "Deflate64".into(),
+                12 => "bzip2".into(),
+                14 => "LZMA".into(),
+                93 => "Zstandard".into(),
+                95 => "XZ".into(),
+                98 => "PPMd".into(),
+                n => format!("method {n}"),
+            },
         };
-        Some(format!(
-            "compressed with {method}, which Monodrive doesn't extract"
-        ))
+        Some(unsupported(&method))
     }
+}
+
+const ENCRYPTED: &str = "encrypted, and Monodrive doesn't extract encrypted entries";
+
+fn unsupported(method: &str) -> String {
+    format!("compressed with {method}, which Monodrive doesn't extract")
 }
 
 /// Whether extracting `items` takes `entry`. A name that isn't a path
@@ -138,20 +196,41 @@ pub struct Level {
     pub problems: HashMap<PathBuf, String>,
 }
 
-/// The folder extracting all of an archive makes when it holds several
-/// items: its name without the extension, as Archive Utility names it.
-/// Whether `path` is named as a ZIP archive, which is how Finder decides.
-pub fn named_zip(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+/// The endings of the names Monodrive opens as archives, longest first.
+const EXTENSIONS: &[&str] = &[
+    ".tar.bz2", ".tar.zst", ".tar.gz", ".tar.xz", ".tbz2", ".tzst", ".tar", ".tbz", ".tgz", ".txz",
+    ".zip", ".7z",
+];
+
+/// The ending of `path`'s name that makes it an archive, if one does.
+fn ending(path: &Path) -> Option<usize> {
+    let name = path.file_name()?.as_bytes();
+    EXTENSIONS
+        .iter()
+        .find(|extension| {
+            name.len() > extension.len()
+                && name[name.len() - extension.len()..].eq_ignore_ascii_case(extension.as_bytes())
+        })
+        .map(|extension| extension.len())
 }
 
+/// Whether `path` is named as an archive Monodrive opens, which is how
+/// Finder decides; what it holds is read from its first bytes.
+pub fn named_archive(path: &Path) -> bool {
+    ending(path).is_some()
+}
+
+/// The folder extracting all of an archive makes when it holds several
+/// items: its name without the extension, as Archive Utility names it, so
+/// "site.tar.gz" makes "site".
 pub fn folder_name(archive: &Path) -> std::ffi::OsString {
-    archive
-        .file_stem()
-        .or_else(|| archive.file_name())
-        .unwrap_or_default()
-        .to_os_string()
+    let name = archive.file_name().unwrap_or_default();
+    match ending(archive) {
+        Some(len) => {
+            std::ffi::OsStr::from_bytes(&name.as_bytes()[..name.len() - len]).to_os_string()
+        }
+        None => archive.file_stem().unwrap_or(name).to_os_string(),
+    }
 }
 
 /// `name` with control characters escaped, so it prints on one line.
@@ -189,18 +268,35 @@ fn parts(name: &str) -> Result<Vec<&str>, String> {
 }
 
 impl Archive {
-    /// Reads the central directory of the archive at `path`, at most
-    /// `MAX_ENTRIES` of it. Nothing is extracted, and nothing is allocated
-    /// by the sizes the archive claims.
+    /// Reads what the archive at `path` holds, at most `MAX_ENTRIES` of it.
+    /// Nothing is extracted, and nothing is allocated by the sizes the
+    /// archive claims. A tar is read through to its end, which a ZIP or a
+    /// 7z needn't be.
     pub fn open(path: &Path) -> Result<Self, String> {
         crate::cloud::refuse_placeholder(path)?;
-        crate::cloud::without_downloads(|| Self::read_central(path))
+        crate::cloud::without_downloads(|| Self::read(path))
     }
 
-    fn read_central(path: &Path) -> Result<Self, String> {
+    /// Reads the archive's entries, by the format its first bytes say.
+    fn read(path: &Path) -> Result<Self, String> {
         let at = |why: String| format!("{}: {why}", path.display());
         let mut file = File::open(path).map_err(|e| crate::cloud::read_error(path, &e))?;
         let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
+        let mut head = Vec::with_capacity(stream::SNIFFED);
+        (&mut file)
+            .take(stream::SNIFFED as u64)
+            .read_to_end(&mut head)
+            .and_then(|_| file.rewind())
+            .map_err(|e| at(e.to_string()))?;
+        match stream::sniff(&head) {
+            Some(Format::SevenZip) => stream::seven(path, file, len),
+            Some(Format::Tar(packing)) => stream::tar(path, file, len, packing),
+            _ => Self::read_central(path, file, len),
+        }
+    }
+
+    fn read_central(path: &Path, mut file: File, len: u64) -> Result<Self, String> {
+        let at = |why: String| format!("{}: {why}", path.display());
         let end = find_end(&mut file, len).map_err(at)?;
         let mut reader = BufReader::with_capacity(CHUNK, file);
         let damaged = |e: io::Error| at(format!("isn't a whole ZIP archive: {e}"));
@@ -213,6 +309,7 @@ impl Archive {
         }
         Ok(Self {
             path: path.to_path_buf(),
+            format: Format::Zip,
             entries,
             total: end.entries,
             len,
@@ -322,8 +419,8 @@ impl Archive {
         }
         if self.too_large() {
             return Err(format!(
-                "{at}: claims to expand from {} to {} bytes, more than ZIP compression can, \
-                 as zip bombs do. Nothing was extracted.",
+                "{at}: claims to expand from {} to {} bytes, more than {MAX_RATIO} times its \
+                 size, as zip bombs do. Nothing was extracted.",
                 self.len,
                 self.claimed()
             ));
@@ -366,7 +463,8 @@ impl Archive {
             .fold(0u64, |sum, entry| sum.saturating_add(entry.size))
     }
 
-    /// It claims to expand by more than deflate can.
+    /// It claims to expand by more than deflate can. LZMA and zstd can, but
+    /// only on data no real archive holds, such as a file of zeros.
     fn too_large(&self) -> bool {
         self.claimed() > self.len.saturating_mul(MAX_RATIO)
     }
@@ -537,23 +635,33 @@ impl Archive {
         };
         let folder = open_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let base = CString::new(base.as_bytes()).map_err(|e| e.to_string())?;
+        let base = base.as_c_str();
         crate::cloud::refuse_placeholder(&self.path)?;
         let shown = printable(item);
         if inside.is_empty() {
             let entry = own.ok_or_else(|| format!("{shown} isn't in the archive."))?;
             if entry.kind == Kind::Dir {
                 let dir =
-                    make_dir(folder.as_fd(), &base, true).map_err(|e| format!("{shown}: {e}"))?;
+                    make_dir(folder.as_fd(), base, true).map_err(|e| format!("{shown}: {e}"))?;
                 return finish(dir.as_fd(), entry).map_err(|e| format!("{shown}: {e}"));
             }
-            return Writer::open(self, cancel, done)?.write(entry, folder.as_fd(), &base, &[]);
+            let run = Run {
+                dirs: &[],
+                entries: vec![Put {
+                    entry,
+                    name: base.to_bytes(),
+                    at: &[],
+                }],
+                bytes: entry.size,
+            };
+            return self.write(&[run], &folder, cancel, done);
         }
         if own.is_some_and(|entry| entry.kind != Kind::Dir) {
             return Err(format!(
                 "{shown} is both a file and a folder in the archive."
             ));
         }
-        let root = make_dir(folder.as_fd(), &base, true).map_err(|e| format!("{shown}: {e}"))?;
+        let root = make_dir(folder.as_fd(), base, true).map_err(|e| format!("{shown}: {e}"))?;
         // Every folder first, on this thread, so files can go into them on
         // several. Entries come grouped by folder, so the last folder opened
         // is usually the next one's too.
@@ -581,17 +689,25 @@ impl Archive {
                         && run.entries.len() < RUN_ENTRIES
                         && run.bytes < RUN_BYTES =>
                 {
-                    run.entries.push((entry, rest));
+                    run.entries.push(Put {
+                        entry,
+                        name: name[0].as_bytes(),
+                        at: rest,
+                    });
                     run.bytes += entry.size;
                 }
                 _ => runs.push(Run {
                     dirs,
-                    entries: vec![(entry, rest)],
+                    entries: vec![Put {
+                        entry,
+                        name: name[0].as_bytes(),
+                        at: rest,
+                    }],
                     bytes: entry.size,
                 }),
             }
         }
-        self.write_runs(&runs, &root, cancel, done)?;
+        self.write(&runs, &root, cancel, done)?;
         // Folders last, deepest first: writing inside one changes its time,
         // and one that's read-only can't be written into.
         folders.sort_by_key(|(rest, _)| std::cmp::Reverse(rest.len()));
@@ -606,8 +722,23 @@ impl Archive {
     }
 
     /// Writes the files and links of `runs` into their folders below `root`,
-    /// which exist by now, on up to `WRITERS` threads. The earliest run that
-    /// failed says why, as it would have written in order.
+    /// which exist by now: a ZIP's on several threads, since each entry
+    /// reads on its own, and a 7z's or tar's in one pass through it.
+    fn write(
+        &self,
+        runs: &[Run],
+        root: &OwnedFd,
+        cancel: &AtomicBool,
+        done: &AtomicU64,
+    ) -> Result<(), String> {
+        match self.format {
+            Format::Zip => self.write_runs(runs, root, cancel, done),
+            _ => stream::write_in_order(self, runs, root, &mut Writer::new(cancel, done)),
+        }
+    }
+
+    /// Writes a ZIP's `runs` on up to `WRITERS` threads. The earliest run
+    /// that failed says why, as it would have written in order.
     fn write_runs(
         &self,
         runs: &[Run],
@@ -621,22 +752,26 @@ impl Archive {
         let earliest = AtomicUsize::new(usize::MAX);
         let failed: Mutex<Option<(usize, String)>> = Mutex::new(None);
         let work = || -> Result<(), (usize, String)> {
-            let mut writer = Writer::open(self, cancel, done).map_err(|why| (0, why))?;
+            let file =
+                File::open(&self.path).map_err(|e| (0, format!("{}: {e}", self.path.display())))?;
+            let mut writer = Writer::new(cancel, done);
             loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(run) = runs.get(index) else {
                     return Ok(());
                 };
-                let dir =
-                    descend(root, run.dirs, &run.entries[0].0.name).map_err(|why| (index, why))?;
-                for (entry, rest) in &run.entries {
+                let dir = descend(root, run.dirs, &run.entries[0].entry.name)
+                    .map_err(|why| (index, why))?;
+                for put in &run.entries {
                     if index > earliest.load(Ordering::Relaxed) {
                         return Ok(());
                     }
-                    let name =
-                        CString::new(rest[rest.len() - 1]).map_err(|e| (index, e.to_string()))?;
+                    let name = CString::new(put.name).map_err(|e| (index, e.to_string()))?;
+                    let (mut data, crc) = self
+                        .zip_data(&file, put.entry)
+                        .map_err(|why| (index, why))?;
                     writer
-                        .write(entry, dir.as_fd(), &name, rest)
+                        .write(put.entry, &mut data, Some(crc), dir.as_fd(), &name, put.at)
                         .map_err(|why| (index, why))?;
                 }
             }
@@ -667,8 +802,16 @@ impl Archive {
 /// Files and links in one folder that one thread writes in turn.
 struct Run<'a> {
     dirs: &'a [&'a str],
-    entries: Vec<(&'a Entry, &'a [&'a str])>,
+    entries: Vec<Put<'a>>,
     bytes: u64,
+}
+
+/// A file or link to write: as `name` in its run's folder, at the parts
+/// `at` inside its item.
+struct Put<'a> {
+    entry: &'a Entry,
+    name: &'a [u8],
+    at: &'a [&'a str],
 }
 
 /// Where the central directory is, and how many entries it lists.
@@ -812,13 +955,15 @@ fn read_entry(reader: &mut impl Read) -> io::Result<Entry> {
         name,
         kind,
         size,
-        compressed,
         modified,
-        encrypted: field(8, 2) & 1 != 0,
-        method: field(10, 2) as u16,
-        crc: field(16, 4) as u32,
-        offset,
         mode,
+        held: Held::Zip {
+            method: field(10, 2) as u16,
+            crc: field(16, 4) as u32,
+            offset,
+            compressed,
+            encrypted: field(8, 2) & 1 != 0,
+        },
     })
 }
 
@@ -858,36 +1003,32 @@ fn key(parts: &[&str], ignores_case: bool) -> Vec<String> {
         .collect()
 }
 
-/// Writes an archive's files and links where `extract` puts them.
+/// Writes an archive's files and links where `extract` puts them, from
+/// whatever reads each one's data.
 struct Writer<'a> {
-    archive: &'a Archive,
-    file: File,
     buffer: Vec<u8>,
     cancel: &'a AtomicBool,
     done: &'a AtomicU64,
 }
 
 impl<'a> Writer<'a> {
-    fn open(
-        archive: &'a Archive,
-        cancel: &'a AtomicBool,
-        done: &'a AtomicU64,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            archive,
-            file: File::open(&archive.path)
-                .map_err(|e| format!("{}: {e}", archive.path.display()))?,
+    fn new(cancel: &'a AtomicBool, done: &'a AtomicU64) -> Self {
+        Self {
             buffer: vec![0; CHUNK],
             cancel,
             done,
-        })
+        }
     }
 
-    /// Writes the file or link `entry` as `name` in `dir`, at the parts `at`
-    /// inside the item, never replacing or following anything there.
+    /// Writes the file or link `entry`, which `data` reads, as `name` in
+    /// `dir`, at the parts `at` inside the item, never replacing or
+    /// following anything there. `crc` is what the data must match, when
+    /// the format keeps one and its reader doesn't check it.
     fn write(
         &mut self,
         entry: &Entry,
+        data: &mut dyn Read,
+        crc: Option<u32>,
         dir: BorrowedFd,
         name: &CStr,
         at: &[&str],
@@ -903,7 +1044,7 @@ impl<'a> Writer<'a> {
                 ));
             }
             let mut target = Vec::new();
-            self.pour(entry, &mut target)?;
+            self.pour(entry, data, crc, &mut target)?;
             if !stays(&target, at) {
                 return Err(format!(
                     "{shown} is a link that leads out of its folder or climbs with .., \
@@ -941,42 +1082,25 @@ impl<'a> Writer<'a> {
         }
         let out = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         let mut out = BufWriter::with_capacity(CHUNK, out);
-        self.pour(entry, &mut out)?;
+        self.pour(entry, data, crc, &mut out)?;
         let out = out
             .into_inner()
             .map_err(|e| format!("{shown}: {}", e.error()))?;
         finish(out.as_fd(), entry).map_err(|e| format!("{shown}: {e}"))
     }
 
-    /// Decompresses `entry` into `out`, refusing more bytes than it claims
-    /// or a checksum that doesn't match.
-    fn pour(&mut self, entry: &Entry, out: &mut impl Write) -> Result<(), String> {
+    /// Copies `data` into `out`, refusing more bytes than `entry` claims, or
+    /// fewer, or a checksum that doesn't match `crc`.
+    fn pour(
+        &mut self,
+        entry: &Entry,
+        data: &mut dyn Read,
+        crc: Option<u32>,
+        out: &mut impl Write,
+    ) -> Result<(), String> {
         let shown = printable(&entry.name);
         let damaged = |e: io::Error| format!("{shown} is damaged: {e}");
-        let mut header = [0; 30];
-        self.file
-            .seek(SeekFrom::Start(entry.offset))
-            .and_then(|_| self.file.read_exact(&mut header))
-            .map_err(damaged)?;
-        if &header[..4] != LOCAL {
-            return Err(format!("{shown} is damaged: its header is missing."));
-        }
-        let start = entry.offset + 30 + le(&header, 26, 2) + le(&header, 28, 2);
-        if start
-            .checked_add(entry.compressed)
-            .is_none_or(|stop| stop > self.archive.len)
-        {
-            return Err(format!(
-                "{shown} is damaged: it runs past the archive's end."
-            ));
-        }
-        self.file.seek(SeekFrom::Start(start)).map_err(damaged)?;
-        let raw = BufReader::with_capacity(CHUNK, (&self.file).take(entry.compressed));
-        let mut data: Box<dyn Read + '_> = match entry.method {
-            8 => Box::new(DeflateDecoder::new(raw)),
-            _ => Box::new(raw),
-        };
-        let mut crc = crc32fast::Hasher::new();
+        let mut sum = crc32fast::Hasher::new();
         let mut written = 0u64;
         loop {
             if self.cancel.load(Ordering::Relaxed) {
@@ -992,17 +1116,66 @@ impl<'a> Writer<'a> {
                     "{shown} holds more than the archive says, as zip bombs do, so extraction stopped."
                 ));
             }
-            crc.update(&self.buffer[..n]);
+            if crc.is_some() {
+                sum.update(&self.buffer[..n]);
+            }
             out.write_all(&self.buffer[..n])
                 .map_err(|e| format!("{shown}: {e}"))?;
             self.done.fetch_add(n as u64, Ordering::Relaxed);
         }
-        if written != entry.size || crc.finalize() != entry.crc {
+        if written != entry.size || crc.is_some_and(|crc| sum.finalize() != crc) {
             return Err(format!(
                 "{shown} is damaged: it doesn't match the archive's size or checksum."
             ));
         }
         Ok(())
+    }
+}
+
+impl Archive {
+    /// What reads a ZIP entry's data from `file`, and its checksum.
+    fn zip_data<'f>(
+        &self,
+        file: &'f File,
+        entry: &Entry,
+    ) -> Result<(Box<dyn Read + 'f>, u32), String> {
+        let shown = printable(&entry.name);
+        let Held::Zip {
+            method,
+            crc,
+            offset,
+            compressed,
+            ..
+        } = entry.held
+        else {
+            return Err(format!("{shown} isn't in a ZIP archive."));
+        };
+        let damaged = |e: io::Error| format!("{shown} is damaged: {e}");
+        let mut reader = file;
+        let mut header = [0; 30];
+        reader
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| reader.read_exact(&mut header))
+            .map_err(damaged)?;
+        if &header[..4] != LOCAL {
+            return Err(format!("{shown} is damaged: its header is missing."));
+        }
+        let start = offset + 30 + le(&header, 26, 2) + le(&header, 28, 2);
+        if start
+            .checked_add(compressed)
+            .is_none_or(|stop| stop > self.len)
+        {
+            return Err(format!(
+                "{shown} is damaged: it runs past the archive's end."
+            ));
+        }
+        reader.seek(SeekFrom::Start(start)).map_err(damaged)?;
+        let raw = BufReader::with_capacity(CHUNK, reader.take(compressed));
+        let data: Box<dyn Read + 'f> = match method {
+            8 => Box::new(DeflateDecoder::new(raw)),
+            _ => Box::new(raw),
+        };
+        Ok((data, crc))
     }
 }
 
@@ -1228,7 +1401,9 @@ pub(crate) mod tests {
                 ),
             ]
         );
-        assert!(archive.entries[6].encrypted && !archive.entries[1].encrypted);
+        let encrypted =
+            |entry: &Entry| matches!(entry.held, Held::Zip { encrypted, .. } if encrypted);
+        assert!(encrypted(&archive.entries[6]) && !encrypted(&archive.entries[1]));
         assert_eq!((archive.entries[1].size, archive.total), (5, 8));
         assert_eq!(printable("ok/new\nline"), "ok/new\\nline");
         let inside: Vec<&str> = archive.under("ok").map(|e| e.name.as_str()).collect();

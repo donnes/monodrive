@@ -283,7 +283,7 @@ impl Call for ListDir {
 }
 
 fn is_zip(path: &Path) -> bool {
-    archives::named_zip(path) && path.is_file()
+    archives::named_archive(path) && path.is_file()
 }
 
 fn availability(availability: cloud::Availability) -> Option<String> {
@@ -326,7 +326,7 @@ fn remote_item(entry: &RemoteEntry) -> Item {
     }
 }
 
-/// One folder of a ZIP, read without extracting anything.
+/// One folder of an archive, read without extracting anything.
 fn archive_list(archive: &Path, inside: &str, page: &Page) -> Result<Listed, ToolError> {
     let opened = Archive::open(archive).map_err(|e| ToolError::from(e).at(shown(archive)))?;
     let folder = inside.trim_matches('/');
@@ -445,7 +445,9 @@ impl Call for Stat {
                     .map_err(ToolError::from),
                 Where::Archive { .. } => Err(ToolError::new(
                     Code::UnsupportedOnSource,
-                    format!("{path}: stat can't reach inside a ZIP; list_dir shows its entries."),
+                    format!(
+                        "{path}: stat can't reach inside an archive; list_dir shows its entries."
+                    ),
                 )),
             };
             match found {
@@ -649,7 +651,7 @@ impl Call for ReadFile {
                 return Err(ToolError::new(
                     Code::UnsupportedOnSource,
                     format!(
-                        "{}: read_file can't reach inside a ZIP; archive_extract takes it out.",
+                        "{}: read_file can't reach inside an archive; archive_extract takes it out.",
                         self.path
                     ),
                 ));
