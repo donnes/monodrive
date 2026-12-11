@@ -217,7 +217,7 @@ fn mix_parts(inode: u64, size: u64, seconds: u64, nanoseconds: u64) -> u64 {
 /// Moves `path` to its volume's Trash and returns where it landed. Fails
 /// rather than deleting when the volume has no Trash.
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(landed) = test_trash(path) {
         return landed;
     }
@@ -250,7 +250,7 @@ pub fn find_in_trash(
     original: &Path,
     taken: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(found) = test_trashes(original)
         .filter_map(|trash| std::fs::read_dir(trash).ok())
         .flatten()
@@ -376,7 +376,7 @@ pub fn name_key(name: &str, ignores_case: bool) -> String {
 }
 
 /// Where a test's own Trash goes in `dir`, as a volume's `.Trashes/<uid>`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_trash_in(dir: &Path) -> PathBuf {
     #[cfg(unix)]
     // SAFETY: geteuid has no preconditions.
@@ -386,23 +386,42 @@ pub(crate) fn test_trash_in(dir: &Path) -> PathBuf {
     dir.join(".Trashes").join(uid.to_string())
 }
 
-/// The test Trashes above `path`, nearest first.
-#[cfg(test)]
+/// The test Trashes above `path`, nearest first, then the shared one when
+/// `path` is in the temp folder.
+#[cfg(any(test, feature = "test-support"))]
 fn test_trashes(path: &Path) -> impl Iterator<Item = PathBuf> {
     path.ancestors()
         .skip(1)
         .filter(|dir| dir.parent().is_some())
         .map(test_trash_in)
         .filter(|trash| trash.is_dir())
+        .chain(shared_test_trash(path))
         .collect::<Vec<_>>()
         .into_iter()
 }
 
+/// The Trash in the temp folder for what a test trashes there without a
+/// Trash of its own, so tests never fill the user's Trash or Recycle Bin.
+/// Made on first use, on the temp folder's volume.
+#[cfg(any(test, feature = "test-support"))]
+fn shared_test_trash(path: &Path) -> Option<PathBuf> {
+    let temp = crate::paths::canonical(std::env::temp_dir()).ok()?;
+    let folder = crate::paths::canonical(path.parent()?).ok()?;
+    if !folder.starts_with(&temp) {
+        return None;
+    }
+    let trash = temp.join(".Trash-monodrive-tests");
+    std::fs::create_dir_all(&trash).ok()?;
+    Some(trash)
+}
+
 /// In tests, a temp folder holding `.Trashes/<uid>` is a volume with a
 /// Trash of its own: what's in it goes there instead of the user's Trash,
-/// numbered when its name is taken. On Windows the temp folder shares its
-/// drive's Recycle Bin with the user's files, so a test without one fails.
-#[cfg(test)]
+/// numbered when its name is taken; anything else in the temp folder goes
+/// to the shared test Trash. On Windows the temp folder shares its drive's
+/// Recycle Bin with the user's files, so a test trashing elsewhere fails.
+/// The app's tests get this through the `test-support` feature.
+#[cfg(any(test, feature = "test-support"))]
 fn test_trash(path: &Path) -> Option<Result<PathBuf, String>> {
     let Some(trash) = test_trashes(path).next() else {
         return cfg!(windows).then(|| {

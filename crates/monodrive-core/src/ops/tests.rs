@@ -365,6 +365,8 @@ fn redo_of_a_duplicate_cleanup_refuses_once_the_kept_copy_changed() {
     moved(run(&mut engine, cleanup(&files, &["s3-copy.txt"])));
     assert_eq!(moved(run(&mut engine, Request::Undo)), vec![copy.clone()]);
     std::fs::write(files.join("s3-keep.txt"), "SAME").unwrap();
+    // Windows' clock can leave a same-size rewrite at the time it had.
+    modified(&files.join("s3-keep.txt"), 1_000_000_000);
     let refused = run(&mut engine, Request::Redo).unwrap_err();
     assert!(
         refused.starts_with(&format!(

@@ -51,6 +51,11 @@ if-addrs = "0.15"
 # Lays XML out one tag per line for the preview.
 quick-xml = { version = "0.42", default-features = false }
 
+[features]
+# Trashes what a dependent's tests make in the temp folder into a test Trash
+# of its own, never the user's. Only dev-dependencies turn it on.
+test-support = []
+
 [dev-dependencies]
 tempfile = "3"
 # Writes archives Monodrive wouldn't, and reads its own as another tool does.
