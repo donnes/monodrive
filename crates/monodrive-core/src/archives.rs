@@ -616,7 +616,9 @@ impl Archive {
         done: &AtomicU64,
     ) -> Result<(), String> {
         let next = AtomicUsize::new(0);
-        let stop = AtomicBool::new(false);
+        // Runs after the earliest that failed stop; runs before it finish,
+        // so its error is the one writing in order would have met first.
+        let earliest = AtomicUsize::new(usize::MAX);
         let failed: Mutex<Option<(usize, String)>> = Mutex::new(None);
         let work = || -> Result<(), (usize, String)> {
             let mut writer = Writer::open(self, cancel, done).map_err(|why| (0, why))?;
@@ -628,7 +630,7 @@ impl Archive {
                 let dir =
                     descend(root, run.dirs, &run.entries[0].0.name).map_err(|why| (index, why))?;
                 for (entry, rest) in &run.entries {
-                    if stop.load(Ordering::Relaxed) {
+                    if index > earliest.load(Ordering::Relaxed) {
                         return Ok(());
                     }
                     let name =
@@ -643,7 +645,7 @@ impl Archive {
             for _ in 0..WRITERS.min(runs.len()) {
                 scope.spawn(|| {
                     if let Err((index, why)) = work() {
-                        stop.store(true, Ordering::Relaxed);
+                        earliest.fetch_min(index, Ordering::Relaxed);
                         let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
                         if failed
                             .as_ref()
