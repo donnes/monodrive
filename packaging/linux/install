@@ -14,7 +14,12 @@ prefix=${PREFIX:-$HOME/.local}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$prefix/bin/monodrive
 entry=$data/applications/monodrive.desktop
-icon=$data/icons/hicolor/512x512@2/apps/monodrive.png
+# Both scales: a scale-1 desktop never looks in the @2 folder, so an icon
+# that only lives there is a blank glyph in the launcher.
+icons=(
+  "$data/icons/hicolor/512x512/apps/monodrive.png"
+  "$data/icons/hicolor/512x512@2/apps/monodrive.png"
+)
 # How Exec names the binary. xdg-utils takes its first word as the binary,
 # quotes and all, so the path is quoted only when a space needs it.
 exec=$bin
@@ -26,7 +31,10 @@ refresh() {
   if command -v update-desktop-database >/dev/null; then
     update-desktop-database -q "$data/applications" || true
   fi
-  if command -v gtk-update-icon-cache >/dev/null && [[ -f "$data/icons/hicolor/index.theme" ]]; then
+  # -t tolerates a hicolor folder with no index.theme, which is what a
+  # fresh user install has; without the cache some desktops never see
+  # the icon at all.
+  if command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -q -t "$data/icons/hicolor" || true
   fi
 }
@@ -44,7 +52,7 @@ case "${1:-}" in
         mv -n "$service.before-monodrive" "$service"
       fi
     fi
-    rm -f "$bin" "$entry" "$icon"
+    rm -f "$bin" "$entry" "${icons[@]}"
     refresh
     echo "Removed Monodrive. Its settings and index stay in $data/monodrive and $data/fsearch."
     exit 0
@@ -66,7 +74,9 @@ while IFS= read -r line; do
   fi
   printf '%s\n' "$line"
 done < "$here/monodrive.desktop" > "$entry"
-install -Dm644 "$here/monodrive.png" "$icon"
+for icon in "${icons[@]}"; do
+  install -Dm644 "$here/monodrive.png" "$icon"
+done
 refresh
 if ! version=$("$bin" --version); then
   echo "install: Monodrive is installed at $bin but can't start: install the library named above with your package manager." >&2

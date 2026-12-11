@@ -4,7 +4,7 @@ pkgname=monodrive-bin
 _version=0.1.0-nightly.20261208.207
 # pacman orders 0.1.0nightly… before 0.1.0, so a stable release replaces nightlies.
 pkgver=${_version//-nightly./nightly}
-pkgrel=2
+pkgrel=3
 pkgdesc='A fast file manager that finds any file in about a millisecond, with an MCP server for coding agents'
 arch=('x86_64')
 url='https://monodrive.app'
@@ -28,6 +28,8 @@ package() {
   cd "$_dist"
   install -Dm755 monodrive "$pkgdir/usr/bin/monodrive"
   install -Dm644 monodrive.desktop "$pkgdir/usr/share/applications/monodrive.desktop"
+  # Both scales: a scale-1 desktop never looks in the @2 folder.
+  install -Dm644 monodrive.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/monodrive.png"
   install -Dm644 monodrive.png "$pkgdir/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
   install -Dm644 "$srcdir/LICENSE-${_version}" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

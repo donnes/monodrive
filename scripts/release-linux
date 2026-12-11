@@ -47,6 +47,8 @@ root=$dist/root
 rm -rf "$root"
 install -Dm755 "$binary" "$root/usr/bin/monodrive"
 install -Dm644 packaging/linux/monodrive.desktop "$root/usr/share/applications/monodrive.desktop"
+# Both scales: a scale-1 desktop never looks in the @2 folder.
+install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512/apps/monodrive.png"
 install -Dm644 assets/prod/monodrive-universal-1024.png "$root/usr/share/icons/hicolor/512x512@2/apps/monodrive.png"
 
 if command -v dpkg-deb >/dev/null; then

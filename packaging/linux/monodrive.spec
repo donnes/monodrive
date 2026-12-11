@@ -36,4 +36,5 @@ cp -a %{root}/. %{buildroot}/
 %license /usr/share/licenses/monodrive/LICENSE
 /usr/bin/monodrive
 /usr/share/applications/monodrive.desktop
+/usr/share/icons/hicolor/512x512/apps/monodrive.png
 /usr/share/icons/hicolor/512x512@2/apps/monodrive.png

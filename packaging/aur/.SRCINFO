@@ -1,7 +1,7 @@
 pkgbase = monodrive-bin
 	pkgdesc = A fast file manager that finds any file in about a millisecond, with an MCP server for coding agents
 	pkgver = 0.1.0nightly20261208.207
-	pkgrel = 2
+	pkgrel = 3
 	url = https://monodrive.app
 	arch = x86_64
 	license = MIT
