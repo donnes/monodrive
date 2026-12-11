@@ -197,11 +197,17 @@ impl Pane {
         self.queue(requests, window, cx);
     }
 
-    /// Compress: the selection, all in this folder, into a new ZIP beside it.
-    pub(in crate::browser) fn compress(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Compress: the selection, all in this folder, into a new archive
+    /// beside it.
+    pub(in crate::browser) fn compress(
+        &mut self,
+        make: archives::Make,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = self.chosen();
         if !paths.is_empty() {
-            self.queue(vec![Request::Compress { paths }], window, cx);
+            self.queue(vec![Request::Compress { paths, make }], window, cx);
         }
     }
 

@@ -92,6 +92,8 @@ actions!(
         NewFile,
         Duplicate,
         Compress,
+        CompressAs7z,
+        CompressAsTarZst,
         Extract,
         MoveToTrash,
         EmptyTrash,
@@ -560,13 +562,21 @@ pub fn all() -> Vec<Command> {
         ),
         // Into a ZIP beside the selection, and out of one: what's selected
         // in it, all of it from its empty space, or archives selected in a
-        // folder, into the other pane's folder or beside the archive.
+        // folder, into the other pane's folder or beside the archive. The
+        // other formats stay out of the context menu, which keeps Finder's
+        // one Compress.
         on(
             SELECTION,
             separated(command("Compress", File, &[], BROWSER, || {
                 Box::new(Compress)
             })),
         ),
+        command("Compress as 7z", File, &[], BROWSER, || {
+            Box::new(CompressAs7z)
+        }),
+        command("Compress as tar.zst", File, &[], BROWSER, || {
+            Box::new(CompressAsTarZst)
+        }),
         on(
             &[Scope::Selection, Scope::Folder],
             command("Extract", File, &["cmd-shift-e"], BROWSER, || {

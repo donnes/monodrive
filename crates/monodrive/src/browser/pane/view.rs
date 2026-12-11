@@ -5,16 +5,17 @@
 use super::drag::{Spot, Target, offers};
 use super::groups::{Heading, span};
 use super::{
-    Back, ClearRecents, Compress, CopyPath, DeselectAll, Download, Duplicate, EditPreview,
-    EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious, ExtendRight, Extract,
-    FindDuplicates, FocusSearch, Forward, GoAirDrop, GoApplications, GoComputer, GoDesktop,
-    GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash,
-    GoWorktrees, MoveHere, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal,
-    OpenSelected, OrganizeFolder, PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload,
-    Rename, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
-    ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize,
-    SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, *,
+    Back, ClearRecents, Compress, CompressAs7z, CompressAsTarZst, CopyPath, DeselectAll, Download,
+    Duplicate, EditPreview, EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious,
+    ExtendRight, Extract, FindDuplicates, FocusSearch, Forward, GoAirDrop, GoApplications,
+    GoComputer, GoDesktop, GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents,
+    GoToFolder, GoTrash, GoWorktrees, MoveHere, MoveToTrash, NewFile, NewFolder,
+    NewFolderWithSelection, OpenInTerminal, OpenSelected, OrganizeFolder, PageDown, PageUp,
+    PutBack, QuickLook, Redo, RemoveDownload, Rename, ReverseSort, ScrollToBottom, ScrollToTop,
+    SearchContents, SearchThisFolder, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    SendWithLocalSend, Share, ShowContextMenu, ShowInEnclosingFolder, ShowPackageContents,
+    SortByKind, SortByModified, SortByName, SortBySize, SuggestNames, Undo, ViewAsColumns,
+    ViewAsGrid, ViewAsList, *,
 };
 use crate::background::Look;
 use crate::commands::Eject;
@@ -33,6 +34,7 @@ use gpui::{
     MouseUpEvent, NavigationDirection, Pixels, Point, ScrollEvent, ScrollStrategy, Subscription,
     Window, canvas, div, px, uniform_list,
 };
+use monodrive_core::archives::Make;
 use monodrive_core::cloud::CloudFolder;
 use monodrive_core::entries::{Sort, SortBy};
 use monodrive_core::ops::Request;
@@ -1051,7 +1053,17 @@ impl Pane {
                 d.on_action(cx.listener(|this, _: &Extract, window, cx| this.extract(window, cx)))
             })
             .when(can_compress, |d| {
-                d.on_action(cx.listener(|this, _: &Compress, window, cx| this.compress(window, cx)))
+                d.on_action(cx.listener(|this, _: &Compress, window, cx| {
+                    this.compress(Make::Zip, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &CompressAs7z, window, cx| {
+                    this.compress(Make::SevenZip, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &CompressAsTarZst, window, cx| {
+                        this.compress(Make::TarZst, window, cx)
+                    },
+                ))
             })
             .when(can_make_here, |d| {
                 d.on_action(

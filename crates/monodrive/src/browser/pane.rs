@@ -26,17 +26,17 @@ pub(super) mod worktrees;
 
 use super::tabs::OpenFolderInTab;
 use super::{
-    Back, ClearRecents, Compress, CopyPath, DeselectAll, Download, Duplicate, EditPreview,
-    EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious, ExtendRight, Extract,
-    FindDuplicates, FocusSearch, Forward, GoAirDrop, GoApplications, GoComputer, GoDesktop,
-    GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents, GoToFolder, GoTrash,
-    GoWorktrees, GroupByKind, GroupByModified, GroupByName, GroupBySize, MoveHere, MoveToTrash,
-    NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal, OpenSelected, OrganizeFolder,
-    PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload, Rename, ReverseSort,
-    ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder, SelectFirst, SelectLast,
-    SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu, ShowInEnclosingFolder,
-    ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize, SuggestNames, Undo,
-    ViewAsColumns, ViewAsGrid, ViewAsList, with_owner,
+    Back, ClearRecents, Compress, CompressAs7z, CompressAsTarZst, CopyPath, DeselectAll, Download,
+    Duplicate, EditPreview, EnclosingFolder, ExpandFolder, ExtendLeft, ExtendNext, ExtendPrevious,
+    ExtendRight, Extract, FindDuplicates, FocusSearch, Forward, GoAirDrop, GoApplications,
+    GoComputer, GoDesktop, GoDocuments, GoDownloads, GoHome, GoLocalSend, GoOverview, GoRecents,
+    GoToFolder, GoTrash, GoWorktrees, GroupByKind, GroupByModified, GroupByName, GroupBySize,
+    MoveHere, MoveToTrash, NewFile, NewFolder, NewFolderWithSelection, OpenInTerminal,
+    OpenSelected, OrganizeFolder, PageDown, PageUp, PutBack, QuickLook, Redo, RemoveDownload,
+    Rename, ReverseSort, ScrollToBottom, ScrollToTop, SearchContents, SearchThisFolder,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, SendWithLocalSend, Share, ShowContextMenu,
+    ShowInEnclosingFolder, ShowPackageContents, SortByKind, SortByModified, SortByName, SortBySize,
+    SuggestNames, Undo, ViewAsColumns, ViewAsGrid, ViewAsList, with_owner,
 };
 use crate::background::Backdrop;
 use crate::commands::Scope;

@@ -48,16 +48,17 @@ fn compressed_already(path: &Path) -> bool {
 }
 
 /// One entry, in the order the archive lists it.
-struct Item {
-    name: String,
-    path: PathBuf,
+pub(super) struct Item {
+    /// Folders' end in `/`.
+    pub(super) name: String,
+    pub(super) path: PathBuf,
     /// Type and permission bits, as `st_mode` holds them.
-    mode: u32,
-    mtime: i64,
-    body: Body,
+    pub(super) mode: u32,
+    pub(super) mtime: i64,
+    pub(super) body: Body,
 }
 
-enum Body {
+pub(super) enum Body {
     Dir,
     Link(Vec<u8>),
     File {
@@ -98,19 +99,14 @@ struct Written {
     large: bool,
 }
 
-/// Compresses `items`, all in one folder, into a new archive at `to`, each
-/// under its own name. Folders go in whole and links as links, never
-/// followed; sockets, pipes and devices hold no data and are left out. Each
-/// entry keeps its permissions and modification time. `done` counts the
-/// bytes read; `cancel` stops partway, leaving what's at `to` unfinished.
-pub(crate) fn create(
-    items: &[PathBuf],
+/// Writes `items` into a new ZIP archive at `to`.
+pub(super) fn zip(
+    items: &[Item],
     to: &Path,
     cancel: &AtomicBool,
     done: &AtomicU64,
 ) -> Result<(), String> {
-    let items = walk(items, cancel)?;
-    let pieces = cut(&items);
+    let pieces = cut(items);
     let file = File::options()
         .write(true)
         .create_new(true)
@@ -125,11 +121,11 @@ pub(crate) fn create(
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(pieces.len().max(1));
-    let written = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| queue.work(&items, &pieces, workers * AHEAD, cancel, done));
+            scope.spawn(|| queue.work(items, &pieces, workers * AHEAD, cancel, done));
         }
-        let written = write(&items, &queue, file, cancel);
+        let written = write(items, &queue, file, cancel);
         queue.stop.store(true, Ordering::Relaxed);
         queue.changed.notify_all();
         written
@@ -138,16 +134,7 @@ pub(crate) fn create(
         Failed::Cancelled => "Cancelled.".to_string(),
         Failed::Source(path, why) => format!("{}: {why}", path.display()),
         Failed::Archive(e) => format!("{}: {e}", to.display()),
-    })?;
-    let made = super::Archive::open(to)?;
-    if made.total != written as u64 {
-        return Err(format!(
-            "{}: lists {} entries instead of {written}",
-            to.display(),
-            made.total
-        ));
-    }
-    Ok(())
+    })
 }
 
 enum Failed {
@@ -166,7 +153,7 @@ impl From<io::Error> for Failed {
 
 /// Every entry under `items`, each folder before what it holds, in name
 /// order.
-fn walk(items: &[PathBuf], cancel: &AtomicBool) -> Result<Vec<Item>, String> {
+pub(super) fn walk(items: &[PathBuf], cancel: &AtomicBool) -> Result<Vec<Item>, String> {
     let mut walked = Vec::new();
     for item in items {
         let name = item
@@ -394,8 +381,8 @@ fn pack(path: &Path, piece: &Piece) -> Result<Packed, Failed> {
 }
 
 /// Writes every entry and the central directory, taking each file's
-/// pieces from the workers in order. Returns how many entries it wrote.
-fn write(items: &[Item], queue: &Queue, file: File, cancel: &AtomicBool) -> Result<usize, Failed> {
+/// pieces from the workers in order.
+fn write(items: &[Item], queue: &Queue, file: File, cancel: &AtomicBool) -> Result<(), Failed> {
     let mut out = Out {
         file: BufWriter::with_capacity(PIECE as usize, file),
         at: 0,
@@ -470,10 +457,9 @@ fn write(items: &[Item], queue: &Queue, file: File, cancel: &AtomicBool) -> Resu
         }
         written.push(entry);
     }
-    let count = written.len();
     out.central(&written)?;
     out.file.into_inner().map_err(|e| e.into_error())?;
-    Ok(count)
+    Ok(())
 }
 
 /// The archive being written, and how far.

@@ -1744,6 +1744,29 @@ fn column_view_moves_the_keys_across_columns(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn compressing_as_7z_or_tar_zst_names_the_archive_for_its_format(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let mut owned = own(cx);
+    let (browser, cx) = browse(&project, cx);
+    press(cx, "down");
+    cx.dispatch_action(CompressAs7z);
+    finish_job(&mut owned, cx);
+    assert_eq!(
+        toast(&browser, cx),
+        Some(("Compressed into \"docs.7z\"".into(), false, true))
+    );
+    // The new archive is selected; docs is the first row.
+    cx.dispatch_action(SelectFirst);
+    cx.dispatch_action(CompressAsTarZst);
+    finish_job(&mut owned, cx);
+    assert_eq!(
+        toast(&browser, cx),
+        Some(("Compressed into \"docs.tar.zst\"".into(), false, true))
+    );
+    release(owned, cx);
+}
+
+#[gpui::test]
 fn a_compressed_folder_opens_read_only_and_extracts_beside_itself(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let mut owned = own(cx);
@@ -1780,6 +1803,8 @@ fn a_compressed_folder_opens_read_only_and_extracts_beside_itself(cx: &mut TestA
         &Duplicate,
         &text_field::Copy,
         &Compress,
+        &CompressAs7z,
+        &CompressAsTarZst,
         &NewFolder,
         &crate::commands::RevealInFinder,
         &Share,

@@ -3014,6 +3014,16 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "format": {
+            "default": "zip",
+            "description": "zip, which every system opens; 7z, the smallest and slowest; or tar.zst, the fastest, which macOS's own tools don't open.",
+            "enum": [
+              "zip",
+              "7z",
+              "tar.zst"
+            ],
+            "type": "string"
+          },
           "paths": {
             "items": {
               "type": "string"
