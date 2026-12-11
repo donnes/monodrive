@@ -15,7 +15,7 @@ fn a_mark_drawn_in_the_preview_saves_a_copy_that_undo_removes(cx: &mut TestAppCo
         .unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, &format!("{LAST}"));
+    press(cx, LAST);
     assert_eq!(shown(&browser, cx).1, ["zz.png"]);
     press(cx, "space e");
     assert!(drawn(cx, "preview-tools"));
@@ -132,7 +132,7 @@ fn a_video_edited_in_the_preview_saves_and_replaces_through_the_owner(cx: &mut T
     let before = std::fs::read(&clip).unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, &format!("{LAST}"));
+    press(cx, LAST);
     assert_eq!(shown(&browser, cx).1, ["zz.mp4"]);
     press(cx, "space e");
     assert!(drawn(cx, "tool-video-rotate"));
@@ -557,7 +557,7 @@ fn unsaved_edits_hold_the_preview_until_discarded(cx: &mut TestAppContext) {
             .unwrap();
     }
     let (browser, cx) = browse(&project, cx);
-    press(cx, &format!("{LAST}"));
+    press(cx, LAST);
     assert_eq!(shown(&browser, cx).1, ["xb.png"]);
     press(cx, "space e");
     click(cx, "tool-rotate");

@@ -725,7 +725,7 @@ fn edit_locations_reorders_and_the_eye_hides_until_done_for_good(cx: &mut TestAp
         b.sidebar_cursor = first;
         window.focus(&b.sidebar_focus, cx);
     });
-    press(cx, &format!("{LAST}"));
+    press(cx, LAST);
     assert_eq!(
         names(cx),
         ["Macintosh HD", "Backup", "iCloud Drive", "AirDrop"]
