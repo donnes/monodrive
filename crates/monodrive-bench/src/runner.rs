@@ -143,8 +143,13 @@ fn suite(plan: &Plan, out: &Path, runners: &[Runner], suite: Suite) -> Result<Su
 /// Runs `plan` and writes `results.json`, returning its path.
 pub fn run(plan: &Plan) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&plan.out).map_err(|e| format!("{}: {e}", plan.out.display()))?;
-    let out =
-        std::fs::canonicalize(&plan.out).map_err(|e| format!("{}: {e}", plan.out.display()))?;
+    // Not canonical on Windows, which would make it a `\\?\` path that
+    // diskpart and the shell can't take.
+    #[cfg(unix)]
+    let out = std::fs::canonicalize(&plan.out);
+    #[cfg(windows)]
+    let out = std::path::absolute(&plan.out);
+    let out = out.map_err(|e| format!("{}: {e}", plan.out.display()))?;
     let mut runners = vec![Runner {
         build: Build {
             label: "this".into(),
@@ -161,11 +166,7 @@ pub fn run(plan: &Plan) -> Result<PathBuf, String> {
             binary: binary.clone(),
         });
     }
-    let started = Command::new("date")
-        .args(["-u", "+%Y-%m-%d %H:%M UTC"])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
+    let started = utc_now();
     let mut results = Results {
         version: format::RESULTS,
         started,
@@ -182,6 +183,29 @@ pub fn run(plan: &Plan) -> Result<PathBuf, String> {
     // Each suite deleted its own fixtures; only their empty parent is left.
     suites::delete_fixture(&out.join("fixtures"))?;
     Ok(path)
+}
+
+/// The time now, as `2026-12-11 14:05 UTC`, with no `date` on Windows.
+fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's days_from_civil, run backwards.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3_600,
+        rest % 3_600 / 60
+    )
 }
 
 /// `run-one`: measures one round and prints it as JSON.

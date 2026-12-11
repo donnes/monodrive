@@ -1,9 +1,10 @@
 //! Monodrive's own services, called as the window and MCP call them:
 //! `list_dir`, `sort`, Suggest Names, and whole copy, duplicate, move and
 //! trash jobs through an owner. The owner runs in this process on its own
-//! `ops::Paths` inside the fixture, so it never joins the user's owner or
-//! journal. Trashing happens only on a disk image the runner attaches,
-//! because trashing on the startup disk would fill the user's Trash.
+//! `ops::Paths` of its own, so it never joins the user's owner or journal.
+//! Trashing happens only on a disk image the suite attaches, a sparse APFS
+//! image on macOS and a VHDX on Windows, because trashing on the startup
+//! disk would fill the user's Trash or Recycle Bin.
 
 use crate::format::Measured;
 use crate::measure::{self, Sample};
@@ -12,7 +13,9 @@ use crate::suites::owner::Jobs;
 use crate::suites::{delete_fixture, walk_count};
 use monodrive_core::entries::{Entry, Sort, SortBy, list_dir, sort};
 use monodrive_core::ops::Request;
+#[cfg(target_os = "macos")]
 use std::ffi::CString;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,7 +24,10 @@ const LISTS: [usize; 3] = [1_000, 10_000, 100_000];
 const SORTED: usize = 10_000;
 /// Files selected at once for Move to Trash, and for a move.
 const TRASHED_FILES: usize = 1_000;
+#[cfg(target_os = "macos")]
 const IMAGE: &str = "trash.sparseimage";
+#[cfg(windows)]
+const IMAGE: &str = "trash.vhdx";
 const VOLUME: &str = "trash-volume";
 
 fn list_folder(fixture: &Path, count: usize) -> PathBuf {
@@ -60,6 +66,7 @@ const TEXTS: [(&str, &str, usize); 5] = [
     ("data.csv", "name,email,total\nAda,a@b.c,3\n", 2000),
 ];
 
+#[cfg(target_os = "macos")]
 pub(super) fn hdiutil(args: &[&str]) -> Result<(), String> {
     let out = Command::new("hdiutil")
         .args(args)
@@ -108,10 +115,24 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
         std::fs::write(&path, i.to_le_bytes()).map_err(io(&path))?;
     }
 
-    // The Trash's own volume: a sparse APFS image, kept out of Finder's
-    // sidebar and Spotlight.
-    let image = fixture.join(IMAGE);
     let volume = fixture.join(VOLUME);
+    attach(&fixture.join(IMAGE), &volume)?;
+    let masters = volume.join("masters");
+    std::fs::create_dir(&masters).map_err(io(&masters))?;
+    crate::tree::write(&masters.join("node_modules"), &nodes).map_err(io(&masters))?;
+    let files = masters.join("files");
+    std::fs::create_dir(&files).map_err(io(&files))?;
+    for i in 0..TRASHED_FILES {
+        let path = files.join(format!("file {i}.txt"));
+        std::fs::write(&path, i.to_le_bytes()).map_err(io(&path))?;
+    }
+    Ok(())
+}
+
+/// The Trash's own volume: a sparse APFS image, kept out of Finder's sidebar
+/// and Spotlight, attached at `volume`.
+#[cfg(target_os = "macos")]
+fn attach(image: &Path, volume: &Path) -> Result<(), String> {
     let (image_text, volume_text) = (image.to_string_lossy(), volume.to_string_lossy());
     hdiutil(&[
         "create",
@@ -135,25 +156,70 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
         "-mountpoint",
         &volume_text,
         &image_text,
-    ])?;
-    let masters = volume.join("masters");
-    std::fs::create_dir(&masters).map_err(io(&masters))?;
-    crate::tree::write(&masters.join("node_modules"), &nodes).map_err(io(&masters))?;
-    let files = masters.join("files");
-    std::fs::create_dir(&files).map_err(io(&files))?;
-    for i in 0..TRASHED_FILES {
-        let path = files.join(format!("file {i}.txt"));
-        std::fs::write(&path, i.to_le_bytes()).map_err(io(&path))?;
-    }
-    Ok(())
+    ])
 }
 
+/// The Recycle Bin's own volume: an NTFS VHDX that grows as it's written,
+/// mounted in the folder `volume` and at no drive letter, so Explorer
+/// doesn't list it. Making one takes an administrator, as `diskpart` does.
+#[cfg(windows)]
+fn attach(image: &Path, volume: &Path) -> Result<(), String> {
+    std::fs::create_dir(volume).map_err(io(volume))?;
+    diskpart(
+        image,
+        &format!(
+            "create vdisk file=\"{}\" maximum=4096 type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick label=MDBenchTrash\nremove all noerr\nassign mount=\"{}\"\n",
+            image.display(),
+            volume.display()
+        ),
+    )
+}
+
+/// Runs `script` through `diskpart`, from a file beside `image`.
+#[cfg(windows)]
+fn diskpart(image: &Path, script: &str) -> Result<(), String> {
+    let file = image.with_extension("diskpart");
+    std::fs::write(&file, script).map_err(io(&file))?;
+    let out = Command::new("diskpart").arg("/s").arg(&file).output();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the suite's own diskpart script, never the user's files"
+    )]
+    let _ = std::fs::remove_file(&file);
+    let out = out.map_err(|e| format!("diskpart: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "diskpart, which needs an administrator, failed: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn finish(fixture: &Path) -> Result<(), String> {
     detach(&fixture.join(VOLUME))
 }
 
+#[cfg(windows)]
+pub fn finish(fixture: &Path) -> Result<(), String> {
+    let image = fixture.join(IMAGE);
+    if !image.exists() {
+        return Ok(());
+    }
+    diskpart(
+        &image,
+        &format!(
+            "select vdisk file=\"{}\"\ndetach vdisk noerr\n",
+            image.display()
+        ),
+    )
+}
+
 /// Detaches the disk image a suite attached at `volume`, if one is there:
 /// a mount point is on another device than the folder holding it.
+#[cfg(target_os = "macos")]
 pub(super) fn detach(volume: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     let device = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
@@ -254,8 +320,22 @@ fn naming(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     Ok(())
 }
 
+/// How much of `tree` a copy shares with its source: on APFS, which reports
+/// it per file, the bytes not shared, 0 for a whole clone. NTFS has no
+/// clones, so on Windows a copy shares nothing and this says nothing.
+#[cfg(target_os = "macos")]
+fn sharing(tree: &Path) -> Result<String, String> {
+    Ok(format!(", {} bytes not shared", private_bytes(tree)?))
+}
+
+#[cfg(windows)]
+fn sharing(_tree: &Path) -> Result<String, String> {
+    Ok(String::new())
+}
+
 /// Bytes in `tree`'s files that aren't shared with another file: 0 for a
 /// whole clone. APFS reports it per file, as `ATTR_CMNEXT_PRIVATESIZE`.
+#[cfg(target_os = "macos")]
 fn private_bytes(tree: &Path) -> Result<u64, String> {
     #[repr(C, packed(4))]
     struct Reply {
@@ -336,7 +416,7 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         })
     });
     let copy = one(done?, "copy")?;
-    let (copied, private) = (walk_count(&copy).map_err(io(&copy))?, private_bytes(&copy)?);
+    let (copied, shared) = (walk_count(&copy).map_err(io(&copy))?, sharing(&copy)?);
     delete_fixture(&copy)?;
     out.push(measured(
         "job/copy",
@@ -344,7 +424,7 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         group,
         entries,
         sample,
-        format!("{copied} entries, {private} bytes not shared"),
+        format!("{copied} entries{shared}"),
     ));
 
     let (sample, done) = measure::here(|| {
@@ -353,9 +433,9 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         })
     });
     let duplicate = one(done?, "duplicate")?;
-    let (copied, private) = (
+    let (copied, shared) = (
         walk_count(&duplicate).map_err(io(&duplicate))?,
-        private_bytes(&duplicate)?,
+        sharing(&duplicate)?,
     );
     delete_fixture(&duplicate)?;
     out.push(measured(
@@ -364,7 +444,7 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         group,
         entries,
         sample,
-        format!("{copied} entries, {private} bytes not shared"),
+        format!("{copied} entries{shared}"),
     ));
 
     let (sample, done) = measure::here(|| {
@@ -419,6 +499,7 @@ fn jobs(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
     let (a, b) = (
         CString::new(from.as_os_str().as_bytes()).map_err(|e| e.to_string())?,
@@ -434,6 +515,12 @@ pub(super) fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
             std::io::Error::last_os_error()
         ))
     }
+}
+
+/// NTFS has no clones: a copy, links as links, outside what's measured.
+#[cfg(windows)]
+fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
+    monodrive_core::disk::copy(from, to, None).map_err(io(to))
 }
 
 fn trash(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<(), String> {
@@ -510,7 +597,7 @@ pub fn round(fixture: &Path) -> Result<Vec<Measured>, String> {
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

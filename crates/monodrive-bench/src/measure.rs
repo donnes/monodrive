@@ -107,9 +107,32 @@ fn usage(pid: u32) -> Option<Usage> {
     })
 }
 
+/// User and system time, from `GetProcessTimes`. Windows has no per-process
+/// counters a user can read.
 #[cfg(windows)]
-fn usage(_pid: u32) -> Option<Usage> {
-    None
+fn usage(pid: u32) -> Option<Usage> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is closed below, and the call writes only into the times.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [created, exited, kernel, user] = &mut times;
+        let read = GetProcessTimes(process, created, exited, kernel, user);
+        CloseHandle(process);
+        let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        (read != 0).then(|| Usage {
+            // 100 ns ticks.
+            cpu_ns: (ticks(kernel) + ticks(user)) * 100,
+            instructions: 0,
+            cycles: 0,
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]

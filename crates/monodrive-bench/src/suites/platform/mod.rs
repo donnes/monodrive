@@ -1,17 +1,23 @@
 //! What the kernel and file system charge per call, with no Monodrive code:
-//! the floor every Monodrive number sits on, and what a Mac and a PC compare
-//! on. Only `libc`, so it builds and runs on Linux too.
+//! the floor every Monodrive number sits on, and what a Mac, a Linux PC and
+//! a Windows PC compare on. Each call is the system's own, through libc or
+//! Win32 in `sys`, so the tool builds everywhere without Monodrive.
 //!
-//! The fixtures are the suite's own files, so it deletes them with `unlink`,
-//! which is also one of the operations it measures.
+//! The fixtures are the suite's own files, so it deletes them with the
+//! system's delete call, which is also one of the operations it measures.
+
+#[cfg_attr(unix, path = "unix.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod sys;
 
 use crate::format::Measured;
 use crate::measure;
-use std::ffi::CString;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+#[cfg(target_os = "macos")]
+pub use sys::TREE;
 
 /// Files per operation, split evenly among each count of threads.
 const FILES: usize = 4_800;
@@ -20,25 +26,6 @@ const FILE_BYTES: usize = 1_024;
 const SPAWNS: usize = 20;
 const FRESH_SPAWNS: usize = 10;
 const FLUSHES: usize = 100;
-/// The generated `node_modules` that whole-tree clones copy.
-#[cfg(target_os = "macos")]
-pub const TREE: &str = "node_modules";
-
-fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)
-}
-
-fn check(result: libc::c_int, what: &str, path: &Path) -> io::Result<()> {
-    if result == 0 {
-        Ok(())
-    } else {
-        let error = io::Error::last_os_error();
-        Err(io::Error::new(
-            error.kind(),
-            format!("{what} {}: {error}", path.display()),
-        ))
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
@@ -47,6 +34,8 @@ enum Op {
     Read,
     Symlink,
     HardLink,
+    /// The system's own whole-file copy: a clone on APFS and btrfs, and
+    /// `CopyFileW` on Windows, whose NTFS has no clones.
     Clone,
     Copy,
     Delete,
@@ -71,7 +60,7 @@ impl Op {
             Op::Read => "read",
             Op::Symlink => "symlink",
             Op::HardLink => "hard-link",
-            Op::Clone => "clone",
+            Op::Clone => sys::CLONE.0,
             Op::Copy => "copy",
             Op::Delete => "delete",
         }
@@ -80,11 +69,11 @@ impl Op {
     fn title(self) -> &'static str {
         match self {
             Op::Create => "Create and write a 1 KB file",
-            Op::Stat => "lstat",
+            Op::Stat => sys::STAT,
             Op::Read => "Open, read and close",
             Op::Symlink => "Make a symlink",
             Op::HardLink => "Make a hard link",
-            Op::Clone => "Clone a file",
+            Op::Clone => sys::CLONE.1,
             Op::Copy => "Copy a file by read and write",
             // Each file and the four items made from it.
             Op::Delete => "Delete an item",
@@ -100,131 +89,18 @@ impl Op {
         let path = |stem: &str| dir.join(format!("{stem}{n}"));
         let file = path("f");
         match self {
-            Op::Create => {
-                let c = c_path(&file)?;
-                // SAFETY: a NUL-terminated path; the fd is closed below.
-                let fd = unsafe {
-                    libc::open(
-                        c.as_ptr(),
-                        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY,
-                        0o644,
-                    )
-                };
-                if fd < 0 {
-                    return check(-1, "create", &file);
-                }
-                let wrote = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
-                unsafe { libc::close(fd) };
-                if wrote != data.len() as isize {
-                    return check(-1, "write", &file);
-                }
-                Ok(())
-            }
-            Op::Stat => {
-                let c = c_path(&file)?;
-                // SAFETY: an all-zero stat is valid and lstat writes only into it.
-                let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                check(unsafe { libc::lstat(c.as_ptr(), &mut st) }, "lstat", &file)
-            }
-            Op::Read => {
-                let c = c_path(&file)?;
-                let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY) };
-                if fd < 0 {
-                    return check(-1, "open", &file);
-                }
-                let mut buf = [0u8; FILE_BYTES];
-                let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-                unsafe { libc::close(fd) };
-                if read != FILE_BYTES as isize {
-                    return check(-1, "read", &file);
-                }
-                Ok(())
-            }
-            Op::Symlink => {
-                let target = CString::new(format!("f{n}")).map_err(io::Error::other)?;
-                let link = path("s");
-                let c = c_path(&link)?;
-                check(
-                    unsafe { libc::symlink(target.as_ptr(), c.as_ptr()) },
-                    "symlink",
-                    &link,
-                )
-            }
-            Op::HardLink => {
-                let link = path("h");
-                let (from, to) = (c_path(&file)?, c_path(&link)?);
-                check(
-                    unsafe { libc::link(from.as_ptr(), to.as_ptr()) },
-                    "link",
-                    &link,
-                )
-            }
-            Op::Clone => clone_file(&file, &path("c")),
-            Op::Copy => {
-                let to = path("p");
-                let (from, dest) = (c_path(&file)?, c_path(&to)?);
-                let input = unsafe { libc::open(from.as_ptr(), libc::O_RDONLY) };
-                if input < 0 {
-                    return check(-1, "open", &file);
-                }
-                let output = unsafe {
-                    libc::open(
-                        dest.as_ptr(),
-                        libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY,
-                        0o644,
-                    )
-                };
-                if output < 0 {
-                    unsafe { libc::close(input) };
-                    return check(-1, "create", &to);
-                }
-                let mut buf = [0u8; FILE_BYTES];
-                let read = unsafe { libc::read(input, buf.as_mut_ptr().cast(), buf.len()) };
-                let wrote =
-                    unsafe { libc::write(output, buf.as_ptr().cast(), read.max(0) as usize) };
-                unsafe {
-                    libc::close(input);
-                    libc::close(output);
-                }
-                if read != FILE_BYTES as isize || wrote != read {
-                    return check(-1, "copy", &to);
-                }
-                Ok(())
-            }
-            Op::Delete => {
-                for stem in ["f", "s", "h", "c", "p"] {
-                    let item = path(stem);
-                    let c = c_path(&item)?;
-                    check(unsafe { libc::unlink(c.as_ptr()) }, "unlink", &item)?;
-                }
-                Ok(())
-            }
+            Op::Create => sys::create(&file, data),
+            Op::Stat => sys::stat(&file),
+            Op::Read => sys::read(&file),
+            Op::Symlink => sys::symlink(&format!("f{n}"), &path("s")),
+            Op::HardLink => sys::hard_link(&file, &path("h")),
+            Op::Clone => sys::clone_file(&file, &path("c")),
+            Op::Copy => sys::copy(&file, &path("p")),
+            Op::Delete => ["f", "s", "h", "c", "p"]
+                .into_iter()
+                .try_for_each(|stem| sys::delete(&path(stem))),
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn clone_file(from: &Path, to: &Path) -> io::Result<()> {
-    let (a, b) = (c_path(from)?, c_path(to)?);
-    check(
-        unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), crate::suites::CLONE_NOFOLLOW) },
-        "clonefile",
-        to,
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn clone_file(from: &Path, to: &Path) -> io::Result<()> {
-    let input = std::fs::File::open(from)?;
-    let output = std::fs::File::create_new(to)?;
-    use std::os::fd::AsRawFd;
-    // FICLONE: the whole file as a reflink, where the file system has them.
-    const FICLONE: libc::c_ulong = 0x4004_9409;
-    check(
-        unsafe { libc::ioctl(output.as_raw_fd(), FICLONE, input.as_raw_fd()) },
-        "FICLONE",
-        to,
-    )
 }
 
 /// Runs `op` on every file, split among `threads`, each in its own folder.
@@ -265,15 +141,7 @@ fn file_ops(scratch: &Path, out: &mut Vec<Measured>) -> io::Result<()> {
         }
         for op in Op::ALL {
             let (sample, done) = measure::here(|| spread(op, &dirs, &data));
-            if let Err(error) = done {
-                // Clones fail where the file system has none; say so and go on.
-                if op == Op::Clone && error.raw_os_error() == Some(libc::ENOTSUP) {
-                    return Err(io::Error::other(format!(
-                        "this volume can't clone files ({error}); run the platform suite on APFS or btrfs"
-                    )));
-                }
-                return Err(error);
-            }
+            done?;
             let left = count(&root)?;
             let expected = if op == Op::Delete {
                 0
@@ -300,14 +168,9 @@ fn file_ops(scratch: &Path, out: &mut Vec<Measured>) -> io::Result<()> {
                 format!("{left} items left"),
             ));
         }
-        for dir in &dirs {
-            check(unsafe { libc::rmdir(c_path(dir)?.as_ptr()) }, "rmdir", dir)?;
+        for dir in dirs.iter().chain([&root]) {
+            sys::remove_dir(dir)?;
         }
-        check(
-            unsafe { libc::rmdir(c_path(&root)?.as_ptr()) },
-            "rmdir",
-            &root,
-        )?;
     }
     Ok(())
 }
@@ -332,18 +195,10 @@ fn count(root: &Path) -> io::Result<usize> {
     Ok(n)
 }
 
-fn true_binary() -> &'static Path {
-    if Path::new("/usr/bin/true").exists() {
-        Path::new("/usr/bin/true")
-    } else {
-        Path::new("/bin/true")
-    }
-}
-
 fn spawns(scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
-    let binary = true_binary();
+    let binary = sys::quick_binary();
     let run = |path: &Path| -> Result<(), String> {
-        match Command::new(path).status() {
+        match Command::new(path).stdout(Stdio::null()).status() {
             Ok(status) if status.success() => Ok(()),
             Ok(status) => Err(format!("{}: {status}", path.display())),
             Err(error) => Err(format!("{}: {error}", path.display())),
@@ -360,9 +215,9 @@ fn spawns(scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         format!("{SPAWNS} exits of 0"),
     ));
     // A binary at a path never run before: macOS checks a new executable's
-    // signature on its first launch.
+    // signature on its first launch, and Defender scans it.
     let fresh: Vec<PathBuf> = (0..FRESH_SPAWNS)
-        .map(|i| scratch.join(format!("fresh-{i}")))
+        .map(|i| scratch.join(format!("fresh-{i}{}", std::env::consts::EXE_SUFFIX)))
         .collect();
     for path in &fresh {
         std::fs::copy(binary, path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -370,12 +225,7 @@ fn spawns(scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     let (sample, done) = measure::here(|| fresh.iter().try_for_each(|path| run(path)));
     done?;
     for path in &fresh {
-        check(
-            unsafe { libc::unlink(c_path(path).map_err(|e| e.to_string())?.as_ptr()) },
-            "unlink",
-            path,
-        )
-        .map_err(|e| e.to_string())?;
+        sys::delete(path).map_err(|e| e.to_string())?;
     }
     out.push(measured(
         "spawn/fresh".into(),
@@ -388,76 +238,21 @@ fn spawns(scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Flush {
-    Fsync,
-    #[cfg(target_os = "macos")]
-    Full,
-    #[cfg(target_os = "macos")]
-    Barrier,
-    #[cfg(target_os = "linux")]
-    Data,
-}
-
-impl Flush {
-    fn all() -> Vec<Flush> {
-        #[cfg(target_os = "macos")]
-        return vec![Flush::Fsync, Flush::Barrier, Flush::Full];
-        #[cfg(target_os = "linux")]
-        return vec![Flush::Fsync, Flush::Data];
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Flush::Fsync => "fsync",
-            #[cfg(target_os = "macos")]
-            Flush::Full => "F_FULLFSYNC",
-            #[cfg(target_os = "macos")]
-            Flush::Barrier => "F_BARRIERFSYNC",
-            #[cfg(target_os = "linux")]
-            Flush::Data => "fdatasync",
-        }
-    }
-
-    fn run(self, fd: libc::c_int) -> libc::c_int {
-        // SAFETY: an open file descriptor.
-        unsafe {
-            match self {
-                Flush::Fsync => libc::fsync(fd),
-                #[cfg(target_os = "macos")]
-                Flush::Full => libc::fcntl(fd, libc::F_FULLFSYNC),
-                #[cfg(target_os = "macos")]
-                Flush::Barrier => libc::fcntl(fd, libc::F_BARRIERFSYNC),
-                #[cfg(target_os = "linux")]
-                Flush::Data => libc::fdatasync(fd),
-            }
-        }
-    }
-}
-
 fn flushes(scratch: &Path, out: &mut Vec<Measured>) -> io::Result<()> {
     let path = scratch.join("flushed");
     let block = [7u8; 4_096];
-    for flush in Flush::all() {
+    for flush in sys::Flush::all() {
         let file = std::fs::File::create_new(&path)?;
-        use std::os::fd::AsRawFd;
-        let fd = file.as_raw_fd();
         let (sample, done) = measure::here(|| {
             (0..FLUSHES).try_for_each(|_| {
-                let wrote = unsafe { libc::pwrite(fd, block.as_ptr().cast(), block.len(), 0) };
-                if wrote != block.len() as isize {
-                    return check(-1, "pwrite", &path);
-                }
-                check(flush.run(fd), flush.name(), &path)
+                sys::write_at_start(&file, &block)
+                    .and_then(|()| flush.run(&file))
+                    .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
             })
         });
         done?;
         drop(file);
-        check(
-            unsafe { libc::unlink(c_path(&path)?.as_ptr()) },
-            "unlink",
-            &path,
-        )?;
+        sys::delete(&path)?;
         out.push(measured(
             format!("flush/{}", flush.name()),
             format!("Write 4 KB, then {}", flush.name()),
@@ -465,51 +260,6 @@ fn flushes(scratch: &Path, out: &mut Vec<Measured>) -> io::Result<()> {
             FLUSHES,
             sample,
             format!("{FLUSHES} flushes"),
-        ));
-    }
-    Ok(())
-}
-
-/// One call for the whole tree, against `copyfile`'s recursive clone, which
-/// walks it: what plan 25's whole-folder clones choose between.
-#[cfg(target_os = "macos")]
-fn tree_clones(fixture: &Path, scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
-    let tree = fixture.join(TREE);
-    let entries = crate::suites::walk_count(&tree).map_err(|e| e.to_string())?;
-    let from = c_path(&tree).map_err(|e| e.to_string())?;
-    for (id, title, flags) in [
-        ("tree/clonefile", "clonefile on the folder", None),
-        (
-            "tree/copyfile",
-            "copyfile with COPYFILE_CLONE and COPYFILE_RECURSIVE",
-            Some(libc::COPYFILE_CLONE | libc::COPYFILE_ACL | libc::COPYFILE_RECURSIVE),
-        ),
-    ] {
-        let to = scratch.join(id.replace('/', "-"));
-        let dest = c_path(&to).map_err(|e| e.to_string())?;
-        let (sample, done) = measure::here(|| unsafe {
-            match flags {
-                None => {
-                    libc::clonefile(from.as_ptr(), dest.as_ptr(), crate::suites::CLONE_NOFOLLOW)
-                }
-                Some(flags) => {
-                    libc::copyfile(from.as_ptr(), dest.as_ptr(), std::ptr::null_mut(), flags)
-                }
-            }
-        });
-        check(done, id, &to).map_err(|e| e.to_string())?;
-        let copied = crate::suites::walk_count(&to).map_err(|e| e.to_string())?;
-        crate::suites::delete_fixture(&to)?;
-        if copied != entries {
-            return Err(format!("{id}: {copied} entries, not {entries}"));
-        }
-        out.push(measured(
-            id.into(),
-            title.into(),
-            "Clone a node_modules folder",
-            entries,
-            sample,
-            format!("{copied} entries"),
         ));
     }
     Ok(())
@@ -524,7 +274,7 @@ pub fn round(fixture: &Path) -> Result<Vec<Measured>, String> {
         .and_then(|()| spawns(&scratch, &mut out))
         .and_then(|()| flushes(&scratch, &mut out).map_err(|e| e.to_string()));
     #[cfg(target_os = "macos")]
-    let done = done.and_then(|()| tree_clones(fixture, &scratch, &mut out));
+    let done = done.and_then(|()| sys::tree_clones(fixture, &scratch, &mut out));
     crate::suites::delete_fixture(&scratch)?;
     done.map(|()| out)
 }

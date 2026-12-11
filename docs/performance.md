@@ -48,8 +48,8 @@ scripts/bench report <results.json> [saved results.json]
 scripts/bench linux [results.json]
 ```
 
-- **platform** times what the kernel and file system charge with no Monodrive code: creating, stat-ing, reading, linking, cloning, copying and deleting 4,800 files at 1 to 24 threads, launching a process again and a binary written just before, each kind of flush, and cloning a 100,000-entry `node_modules` with one `clonefile` against `copyfile`'s recursive clone. It needs only libc, so it runs on Linux too.
-- **core** times `list_dir` at 1,000, 10,000 and 100,000 entries, `sort` by each column, Suggest Names on five text files, and whole copy, duplicate, move and Move to Trash jobs on a 20,000-entry `node_modules`, through an owner on its own `ops::Paths` in the fixture. Trashing happens on a disk image the suite attaches and detaches, never in the user's Trash. A copy's check reports the bytes its files don't share, so a clone that silently became a copy shows.
+- **platform** times what the kernel and file system charge with no Monodrive code: creating, stat-ing, reading, linking, cloning, copying and deleting 4,800 files at 1 to 24 threads, launching a process again and a binary written just before, each kind of flush, and cloning a 100,000-entry `node_modules` with one `clonefile` against `copyfile`'s recursive clone. It needs only libc or Win32, so it runs on Linux and Windows too. NTFS has no clones, so on Windows the clone's place goes to `CopyFileW`, the copy std and Monodrive call, and the flush is `FlushFileBuffers`.
+- **core** times `list_dir` at 1,000, 10,000 and 100,000 entries, `sort` by each column, Suggest Names on five text files, and whole copy, duplicate, move and Move to Trash jobs on a 20,000-entry `node_modules`, through an owner on its own `ops::Paths` in the fixture. Trashing happens on a disk image the suite attaches and detaches, never in the user's Trash: a sparse APFS image on macOS, and on Windows a VHDX that `diskpart` makes and mounts in the fixture at no drive letter, which takes an administrator. A run stopped partway on Windows can leave it attached; `diskpart`'s `list vdisk` shows it. A copy's check reports the bytes its files don't share, so a clone that silently became a copy shows.
 - **search** times name search on a generated index of 3 million entries, by query type, through a `Searcher` and through an `Engine`, with nothing crawled and the live index never opened. See [Search](#search).
 - **storage** times `storage::scan` on a generated 100,000-entry `node_modules` and finding the duplicates among 48 files of 1 to 4 MB, some of them copies and some the same size with a different middle, as Find Duplicates and the MCP tools run them. Each result also reports how far the process's memory footprint rose, from macOS's lifetime high-water mark; each round is its own process, so the mark starts fresh. On 2026-11-11, on a busy Mac, the scan took 1.2 s and grew the footprint by 18 MB, and comparing read 80 MB from a warm cache in 23 ms.
 - **mcp** starts `monodrive mcp` with `HOME` in the fixture and times start to first reply, `tools/list`, and `find_files`, `grep`, `list_dir` and `copy` round trips.
@@ -65,7 +65,20 @@ Fixtures are generated from a seed, with the depths and sizes of the folders in 
 
 `--against <commit>` makes a worktree of that commit in `target/bench/baseline-<commit>`, builds it with its own target folder, and keeps only the latest such build, since each takes several GB. The commit must contain `crates/monodrive-bench`. `report <results.json> <saved results.json>` adds a saved run's medians beside this one's, with no verdict, since samples from different runs aren't compared.
 
+Which suites run where:
+
+| Suite | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| platform | yes | yes | yes |
+| core | yes | | yes, as an administrator |
+| workload | yes | yes | yes |
+| search, storage, mcp, compare, frames, launch | yes | | |
+
+A report that holds runs from several machines, merged by `linux`, `windows` or `monodrive-bench merge`, puts each suite's medians side by side in one table of what every machine measured, then one table per machine of what only its platform has, such as a Mac's clones or Windows' `CopyFileW`. The budgets are a Mac's, so only macOS runs are judged against them.
+
 `linux` runs the platform and workload suites on `donnes-pc` over ssh, from a checkout in `~/.cache/monodrive-bench` that keeps its build, with fixtures inside it that the run removes, and merges the results into a run's `results.json`. Its report shows the two machines side by side under "different hardware", with no verdict. Run it only when nothing else is running there.
+
+`windows` does the same with the platform and core suites on the PC `BENCH_WINDOWS_HOST` names, in `.cache\monodrive-bench` under its home, with `BENCH_WINDOWS_SSH_CONFIG` as ssh's `-F` when set. The login must be an administrator's for the core suite's VHDX, as an ssh login to one is. The PC needs Rust through rustup and the MSVC tools.
 
 Results stay out of the repository. Publish a run with its `results.json`, from a quiet machine: plugged in, nothing else running, and no "Noisy run" at the top of the report.
 
