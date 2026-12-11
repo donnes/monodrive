@@ -297,6 +297,7 @@ fn check_for_updates_from_settings_shows_the_updates(cx: &mut TestAppContext) {
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_page_opens_filters_and_goes_back(cx: &mut TestAppContext) {
+    use crate::palette::Page;
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
     let project = paths::canonical(&project).unwrap();
