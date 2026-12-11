@@ -6,7 +6,7 @@ use super::*;
 use crate::browser::pane::Unavailable;
 use crate::browser::sidebar::Row;
 use crate::browser::*;
-use crate::palette::PaletteView;
+use crate::palette::{Page, PaletteView};
 use crate::preferences::{Drive, Location, LocationName, View};
 use crate::session::{self, PaneState, Session, Shows, StopState};
 use crate::system::Drives;
@@ -1517,10 +1517,7 @@ fn remote_locations_add_explain_connect_and_forget(cx: &mut TestAppContext) {
     // Off a saved server, ⌘⌫ is the query's own: it deletes to the line's start.
     press(cx, "escape");
     press(cx, "cmd-backspace");
-    assert_eq!(
-        view.read_with(cx, |v, _| v.page),
-        crate::palette::Page::Root
-    );
+    assert_eq!(view.read_with(cx, |v, _| v.page), Page::Root);
     assert_eq!(under_keys(&view, cx).as_deref(), Some("New Folder"));
 }
 
