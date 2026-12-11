@@ -475,7 +475,7 @@ impl Browser {
                                 .child("Read-only"),
                         )
                     })
-                    .when(!volume.startup && !editing, |d| {
+                    .when(volume.ejects() && !editing, |d| {
                         d.child(
                             row_button(
                                 ("volume-eject", vol),

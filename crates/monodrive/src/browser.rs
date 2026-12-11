@@ -661,7 +661,7 @@ impl Browser {
                 .filter(|volume| volume.total > 0)
                 .map(|volume| format!("{} free", format_bytes(volume.free))),
             ejectable: volume
-                .filter(|volume| !volume.startup)
+                .filter(|volume| volume.ejects())
                 .map(|volume| volume.mount.clone()),
             extract_to,
         }

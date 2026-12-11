@@ -14,7 +14,7 @@ The list comes from the kernel's mount table, without the volumes the system mar
 
 ## Eject
 
-Eject refuses the startup disk, and any volume that a queued, running or waiting copy or move reads or writes. A waiting job counts because continuing it later needs the volume. Ejecting a whole disk unmounts every volume on it, so the checks cover each mounted volume on the same physical disk: the outermost storage medium above the volume in IOKit's registry, past APFS containers and partitions. Agents can eject only while the Agents setting lets them change files. Eject unmounts the whole disk when its media can be ejected or unplugged, and only the volume otherwise. It never forces, and it passes on macOS's refusal, naming the process that kept the volume busy when macOS says which.
+Eject refuses the startup disk, a volume on an internal disk on Linux, where those are the system's to mount, and any volume that a queued, running or waiting copy or move reads or writes. A waiting job counts because continuing it later needs the volume. Ejecting a whole disk unmounts every volume on it, so the checks cover each mounted volume on the same physical disk: the outermost storage medium above the volume in IOKit's registry, past APFS containers and partitions. Agents can eject only while the Agents setting lets them change files. Eject unmounts the whole disk when its media can be ejected or unplugged, and only the volume otherwise. It never forces, and it passes on macOS's refusal, naming the process that kept the volume busy when macOS says which.
 
 ## Connect to Server
 

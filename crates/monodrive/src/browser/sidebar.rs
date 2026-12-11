@@ -752,7 +752,7 @@ impl Browser {
         match self.row_at(self.sidebar_cursor) {
             Some(Row::Volume(ix)) => {
                 let volume = self.sidebar.volumes.get(ix)?;
-                (!volume.startup).then(|| volume.mount.clone())
+                volume.ejects().then(|| volume.mount.clone())
             }
             _ => None,
         }

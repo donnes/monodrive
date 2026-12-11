@@ -322,7 +322,12 @@ fn capacity(mount: &Path) -> Option<(u64, u64)> {
     ))
 }
 
-/// Unmounts `volume` through udisks, as a file manager does, and powers off
+/// An internal disk's partitions are the system's, mounted from fstab, so
+/// only shares and drives that eject or unplug offer Eject.
+pub(crate) const FIXED_DISKS_EJECT: bool = false;
+
+/// Unmounts `volume` through udisks, as a file manager does, letting the
+/// session's polkit agent ask for a password where udisks wants one, and powers off
 /// its disk when `ejected_with` says the whole disk goes. A share mounted
 /// through FUSE goes with `fusermount3`, and any other with `umount`. Never
 /// forces.
@@ -337,7 +342,7 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
         if out.status.success() {
             Ok(())
         } else {
-            let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            let why = reason(&String::from_utf8_lossy(&out.stderr));
             Err(format!("{}: {why}", volume.mount.display()))
         }
     };
@@ -358,15 +363,7 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
     match mount {
         Some(mount) if is_block(&mount) => {
             let source = OsStr::new(&mount.source);
-            run(
-                "udisksctl",
-                &[
-                    "unmount".as_ref(),
-                    "--no-user-interaction".as_ref(),
-                    "-b".as_ref(),
-                    source,
-                ],
-            )?;
+            run("udisksctl", &["unmount".as_ref(), "-b".as_ref(), source])?;
             if whole_disk(volume)
                 && let Some(block) = std::fs::canonicalize(&mount.source)
                     .ok()
@@ -375,12 +372,7 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
                 let disk = Path::new("/dev").join(block);
                 run(
                     "udisksctl",
-                    &[
-                        "power-off".as_ref(),
-                        "--no-user-interaction".as_ref(),
-                        "-b".as_ref(),
-                        disk.as_os_str(),
-                    ],
+                    &["power-off".as_ref(), "-b".as_ref(), disk.as_os_str()],
                 )?;
             }
             Ok(())
@@ -389,6 +381,22 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
             .or_else(|_| run("fusermount", &["-u".as_ref(), path])),
         _ => run("umount", &[path]),
     }
+}
+
+/// What a failed command says went wrong. udisksctl leads with its failing
+/// to start a text agent where there's no terminal, which isn't why, and
+/// names the D-Bus error before the reason.
+fn reason(stderr: &str) -> String {
+    let why = stderr
+        .lines()
+        .filter(|line| !line.starts_with("Error creating textual authentication agent"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let why = why
+        .split_once("GDBus.Error:")
+        .and_then(|(_, error)| error.split_once(": "))
+        .map_or(why.as_str(), |(_, why)| why);
+    why.trim().to_owned()
 }
 
 fn mount_of(path: &Path) -> Option<Mount> {
@@ -529,6 +537,20 @@ mod tests {
             Some("smb://me@nas:445/a")
         );
         assert_eq!(gvfs_address("sftp:host=nas"), None);
+    }
+
+    #[test]
+    fn a_udisks_failure_says_why_without_the_text_agent() {
+        let stderr = "Error creating textual authentication agent: Error opening current \
+controlling terminal for the process (`/dev/tty'): No such device or address \
+(polkit-error-quark, 0)\n\
+Error unmounting /dev/dm-1: GDBus.Error:org.freedesktop.UDisks2.Error.NotAuthorizedCanObtain: \
+Not authorized to perform operation\n";
+        assert_eq!(reason(stderr), "Not authorized to perform operation");
+        assert_eq!(
+            reason("umount: /mnt/a: target is busy.\n"),
+            "umount: /mnt/a: target is busy."
+        );
     }
 
     #[test]

@@ -9,9 +9,10 @@ use std::path::Path;
 impl Client {
     /// Ejects the volume mounted at `mount`, as Finder's Eject does: the whole
     /// disk when its media can be ejected or unplugged, otherwise only this
-    /// volume. Refuses the startup disk and a volume a Monodrive job still has
-    /// work on, and passes on macOS's refusal, such as a busy volume. Never
-    /// forces. Waits for macOS, so call it off the UI thread.
+    /// volume. Refuses the startup disk, a volume `Volume::ejects` says no to,
+    /// and a volume a Monodrive job still has work on, and passes on the
+    /// system's refusal, such as a busy volume. Never forces. Waits for the
+    /// system, so call it off the UI thread.
     pub fn eject(&mut self, mount: &Path, origin: &Origin) -> Result<String, String> {
         if matches!(origin, Origin::Agent { .. }) && !self.agents_change_files() {
             return Err(
@@ -45,6 +46,12 @@ impl Client {
         };
         if let Some(startup) = leaving.iter().find(|going| going.startup) {
             return Err(refuse(startup, "the startup disk."));
+        }
+        if !volume.ejects() {
+            return Err(refuse(
+                volume,
+                "on an internal disk, which Monodrive doesn't eject.",
+            ));
         }
         let jobs = self.jobs()?;
         let active = jobs
@@ -149,8 +156,16 @@ mod tests {
             "{sibling}"
         );
         assert_eq!(check("Other", &mut client), Ok(()));
-        // A volume that isn't ejectable is only unmounted, alone.
-        assert_eq!(check("Scratch", &mut client), Ok(()));
+        // A volume that isn't ejectable is only unmounted, alone, and on
+        // Linux it's an internal disk's, which stays.
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                check("Scratch", &mut client),
+                Err("Scratch is on an internal disk, which Monodrive doesn't eject.".into())
+            );
+        } else {
+            assert_eq!(check("Scratch", &mut client), Ok(()));
+        }
         assert_eq!(
             check("Macintosh HD", &mut client),
             Err("Macintosh HD is the startup disk.".into())

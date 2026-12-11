@@ -522,8 +522,9 @@ pub const TOOLS: [Tool; 56] = [
         "eject",
         All,
         Hints::CHANGE.idempotent(),
-        "Eject or unmount the volume at path, as Finder does. Refuses the startup disk, one a \
-        Monodrive job is using, and one macOS says is busy; never forces.",
+        "Eject or unmount the volume at path, as Finder does. Refuses the startup disk, an \
+        internal disk's volume on Linux, one a Monodrive job is using, and one the system says \
+        is busy; never forces.",
     ),
     tool::<places::Connect>(
         "connect",
