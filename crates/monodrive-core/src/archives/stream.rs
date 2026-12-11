@@ -420,7 +420,15 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join("b.txt")).unwrap(), b"bravo");
 
         let out = dir.path().join("out");
-        extract(&archive, "pkg", &out).unwrap();
+        let whole = extract(&archive, "pkg", &out);
+        if cfg!(windows) {
+            assert_eq!(
+                whole,
+                Err("pkg/link is a link, which Monodrive doesn't extract on Windows.".into())
+            );
+            return;
+        }
+        whole.unwrap();
         assert_eq!(std::fs::read(out.join("a.txt")).unwrap(), b"alpha");
         assert_eq!(std::fs::read(out.join("sub/c.txt")).unwrap(), b"charlie");
         assert_eq!(

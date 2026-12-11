@@ -145,24 +145,31 @@ fn a_compressed_folder_extracts_as_it_was_and_undo_trashes_each_archive_and_extr
 #[test]
 fn a_folder_compressed_to_7z_or_tar_zst_extracts_as_it_was() {
     use crate::archives::Make;
-    use std::os::unix::fs::PermissionsExt;
     let (_dir, files, engine) = engine();
     let shared = jobs::Shared::new(engine, None);
     let proj = files.join("src/proj");
     std::fs::create_dir_all(proj.join("sub")).unwrap();
     std::fs::create_dir_all(proj.join("empty")).unwrap();
-    for (name, text, mode) in [
+    let made = [
         ("run.sh", "#!/bin/sh", 0o755),
         ("blank", "", 0o600),
         ("photo.jpg", "stored as it is", 0o644),
         ("sub/deep.txt", "deep", 0o640),
-    ] {
-        let path = proj.join(name);
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        modified(&path, 1_000_000_000);
+    ];
+    for (name, text, _) in made {
+        std::fs::write(proj.join(name), text).unwrap();
+        modified(&proj.join(name), 1_000_000_000);
     }
-    std::os::unix::fs::symlink("run.sh", proj.join("link")).unwrap();
+    // Windows keeps no Unix modes, and extracting there refuses links.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, _, mode) in made {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(proj.join(name), mode).unwrap();
+        }
+        std::os::unix::fs::symlink("run.sh", proj.join("link")).unwrap();
+    }
     for (folder, seconds) in [
         ("sub", 1_100_000_000),
         ("empty", 1_200_000_000),
