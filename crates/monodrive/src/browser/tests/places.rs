@@ -6,7 +6,7 @@ use super::*;
 use crate::browser::pane::Unavailable;
 use crate::browser::sidebar::Row;
 use crate::browser::*;
-use crate::palette::{Page, PaletteView};
+use crate::palette::PaletteView;
 use crate::preferences::{Drive, Location, LocationName, View};
 use crate::session::{self, PaneState, Session, Shows, StopState};
 use crate::system::Drives;
@@ -1445,6 +1445,7 @@ fn command_backspace_in_the_sidebar_never_reaches_the_lists_selection(cx: &mut T
 #[cfg(unix)]
 #[gpui::test]
 fn remote_locations_add_explain_connect_and_forget(cx: &mut TestAppContext) {
+    use crate::palette::Page;
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
     let project = paths::canonical(&project).unwrap();
