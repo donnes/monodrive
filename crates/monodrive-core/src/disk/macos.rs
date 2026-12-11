@@ -527,6 +527,17 @@ pub fn home_trash() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".Trash"))
 }
 
+/// The user's Trash at the top of the volume mounted at `top`,
+/// `.Trashes/<uid>`, if it has one.
+pub(super) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let trash = top.join(".Trashes").join(uid.to_string());
+    let real = std::fs::symlink_metadata(&trash)
+        .is_ok_and(|meta| meta.is_dir() && std::os::unix::fs::MetadataExt::uid(&meta) == uid);
+    real.then_some(trash).into_iter().collect()
+}
+
 /// Swaps two paths at once.
 pub(crate) fn swap(a: &CString, b: &CString) -> io::Result<()> {
     // SAFETY: both are NUL-terminated strings that outlive the call.

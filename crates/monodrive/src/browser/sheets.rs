@@ -241,10 +241,16 @@ impl Browser {
     /// Empty Trash: erases what's in the Trash for good, once a person has
     /// confirmed how many items that is.
     pub(super) fn empty_trash(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let drives = cx
+            .try_global::<Places>()
+            .map(|places| places.drives.clone());
         with_owner(
             window,
             cx,
-            |owner| owner.trash_items(),
+            move |owner| {
+                let volumes = drives.map(|drives| drives.list()).unwrap_or_default();
+                ops::trash_items(&ops::trashes(owner.trash(), &volumes))
+            },
             |this, items, window, cx| match items {
                 Ok(items) if items.is_empty() => {
                     this.toast("The Trash is empty.".into(), false, None, cx)

@@ -354,12 +354,6 @@ impl Client {
         self.ask(&Message::Submit(submission))
     }
 
-    /// What Empty Trash would erase now. Read here, not by the owner, so it
-    /// needs no connection.
-    pub fn trash_items(&self) -> Result<Vec<super::TrashItem>, String> {
-        super::trash_items(&self.paths.trash)
-    }
-
     /// Where each of these items in the Trash came from, if this history
     /// says: what Put Back would put them back to.
     pub fn origins(&mut self, paths: &[PathBuf]) -> Result<Vec<Option<PathBuf>>, String> {

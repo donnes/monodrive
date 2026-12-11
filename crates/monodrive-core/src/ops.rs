@@ -10,9 +10,11 @@ mod jobs;
 pub mod organize;
 mod owner;
 pub mod rename;
+mod trash;
 
 pub use jobs::{Conflict, Done, Job, Kind as JobKind, State, Task, Transfer};
 pub use owner::{Client, Owner, run_owner};
+pub use trash::{TrashItem, trash_items, trashes};
 
 use crate::Origin;
 use crate::disk::{self, FileId, Stamp};
@@ -222,14 +224,6 @@ pub struct Seen {
 pub struct Copies {
     pub keep: Vec<Seen>,
     pub trash: Vec<Seen>,
-}
-
-/// An item in the Trash as Empty Trash counted it. Only that same item is
-/// erased, never another put there under its name since.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrashItem {
-    pub path: PathBuf,
-    pub id: FileId,
 }
 
 impl Request {
@@ -1133,13 +1127,15 @@ impl Engine {
     /// would lead the erase somewhere else. Otherwise how it ends instead.
     fn erasable(&self, item: &TrashItem) -> Result<(), Done> {
         let (trash, path) = (&self.paths.trash, &item.path);
-        if !std::fs::symlink_metadata(trash).is_ok_and(|meta| meta.is_dir()) {
-            return Err(Done::Failed(format!(
-                "{}: isn't the Trash folder it was, so nothing was erased.",
-                trash.display()
-            )));
-        }
-        if path.parent() != Some(trash.as_path()) {
+        let parent = path.parent().unwrap_or(path);
+        if parent == trash {
+            if !std::fs::symlink_metadata(trash).is_ok_and(|meta| meta.is_dir()) {
+                return Err(Done::Failed(format!(
+                    "{}: isn't the Trash folder it was, so nothing was erased.",
+                    trash.display()
+                )));
+            }
+        } else if !disk::in_volume_trash(parent) {
             return Err(Done::Failed(format!(
                 "{}: not in the Trash.",
                 path.display()
@@ -1159,12 +1155,12 @@ impl Engine {
     }
 
     /// Claims `item` for job `op`'s Empty Trash: checks it and moves it to a
-    /// hidden name in the Trash. The caller holds the engine meanwhile, so no
+    /// hidden name in its Trash. The caller holds the engine meanwhile, so no
     /// Put Back or Move to Trash of the owner's comes between the two.
     /// Something outside the owner still could, so the item under the hidden
     /// name is checked again, and goes back if it isn't the one counted.
     fn claim(&self, item: &TrashItem, op: u64, index: usize) -> Result<PathBuf, Done> {
-        let hidden = self.paths.trash.join(format!(".monodrive-{op}-{index}"));
+        let hidden = item.path.with_file_name(format!(".monodrive-{op}-{index}"));
         match self.erasable(item) {
             Ok(()) => {}
             // Claimed by a run that stopped partway through erasing it.
@@ -1898,36 +1894,6 @@ pub fn agent_changes(paths: &Paths, since: u64, limit: usize) -> Vec<AgentChange
     changes.sort_by_key(|change| std::cmp::Reverse(change.at));
     changes.truncate(limit);
     changes
-}
-
-/// What's in the Trash at `trash`, as Empty Trash would erase it. Finder's
-/// own .DS_Store isn't counted or erased.
-pub fn trash_items(trash: &Path) -> Result<Vec<TrashItem>, String> {
-    let fail = |e: std::io::Error| {
-        let why = match e.kind() {
-            std::io::ErrorKind::PermissionDenied => {
-                if cfg!(target_os = "macos") {
-                    format!("{e}. Monodrive needs Full Disk Access to read the Trash.")
-                } else {
-                    e.to_string()
-                }
-            }
-            _ => e.to_string(),
-        };
-        format!("{}: {why}", trash.display())
-    };
-    let mut items: Vec<TrashItem> = std::fs::read_dir(trash)
-        .map_err(fail)?
-        .filter_map(Result::ok)
-        .filter(|item| item.file_name() != ".DS_Store")
-        .filter_map(|item| {
-            let path = item.path();
-            let id = disk::id(&path)?;
-            Some(TrashItem { path, id })
-        })
-        .collect();
-    items.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(items)
 }
 
 /// Finder's name for a copy: "name copy.ext", then "name copy 2.ext" and

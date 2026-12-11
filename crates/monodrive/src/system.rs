@@ -140,6 +140,12 @@ pub struct Places {
 impl Global for Places {}
 
 impl Places {
+    /// Every Trash the window lists and Empty Trash erases: the home one,
+    /// then each drive's. Lists the drives, so call it off the UI thread.
+    pub(crate) fn trashes(&self) -> Vec<PathBuf> {
+        ops::trashes(&self.trash, &self.drives.list())
+    }
+
     /// The folders that never show their hidden files, whatever the setting.
     pub(crate) fn tidy_folders(&self) -> Vec<PathBuf> {
         std::iter::once(self.trash.clone())

@@ -124,6 +124,22 @@ pub fn home_trash() -> Option<PathBuf> {
     home_trash_root().map(|root| root.join("files"))
 }
 
+/// The Trashes at the top of a filesystem mounted at `top` that hold the
+/// user's items: the shared `.Trash/<uid>` and `.Trash-<uid>`, each its
+/// `files`.
+pub(super) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() }.to_string();
+    [
+        top.join(".Trash").join(&uid),
+        top.join(format!(".Trash-{uid}")),
+    ]
+    .into_iter()
+    .map(|root| root.join("files"))
+    .filter(|files| owned_folder(files).is_ok())
+    .collect()
+}
+
 /// The `.trashinfo` the specification keeps beside an item in a Trash's
 /// `files`, for an item at `landed`.
 fn trash_info(landed: &Path) -> Option<PathBuf> {

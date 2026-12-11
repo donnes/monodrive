@@ -63,16 +63,16 @@ impl Pane {
     pub(in crate::browser) fn refresh_trash(&mut self, cx: &mut Context<Self>) {
         self.trash_header.asked.clear();
         self.trash_header.origins = None;
-        let Some(trash) = cx
+        let Some(places) = cx
             .try_global::<Places>()
-            .map(|places| places.trash.clone())
+            .cloned()
             .filter(|_| self.in_trash(cx))
         else {
             return;
         };
         let counted = cx
             .background_executor()
-            .spawn(async move { ops::trash_items(&trash) });
+            .spawn(async move { ops::trash_items(&places.trashes()) });
         self.trash_header.counting = Some(cx.spawn(async move |this, cx| {
             let counted = counted.await;
             let _ = this.update(cx, |this, cx| {

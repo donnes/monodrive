@@ -1491,7 +1491,12 @@ fn empty_trash_says_how_many_and_erases_only_once_confirmed(cx: &mut TestAppCont
     press(cx, "cmd-shift-backspace");
     click(cx, "empty-trash-cancel");
     assert!(!asking(cx));
-    assert_eq!(ops::trash_items(&trash).unwrap().len(), 3);
+    assert_eq!(
+        ops::trash_items(std::slice::from_ref(&trash))
+            .unwrap()
+            .len(),
+        3
+    );
     // ↩ empties, as Finder's default button does. It's a job the window
     // follows, so the toast comes once the owner has erased everything.
     press(cx, "cmd-shift-backspace enter");
@@ -1499,7 +1504,11 @@ fn empty_trash_says_how_many_and_erases_only_once_confirmed(cx: &mut TestAppCont
     restart(&mut owned, cx);
     cx.executor().advance_clock(jobs::CHECK);
     cx.run_until_parked();
-    assert!(ops::trash_items(&trash).unwrap().is_empty());
+    assert!(
+        ops::trash_items(std::slice::from_ref(&trash))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         toast(&browser, cx),
         Some(("Erased 3 items for good".into(), false, false))
