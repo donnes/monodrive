@@ -12,6 +12,8 @@
 use crate::disk;
 use crate::entries::Kind;
 use flate2::bufread::DeflateDecoder;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -25,8 +27,65 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod create;
+mod pack;
 mod stream;
-pub(crate) use create::create;
+
+/// The formats Compress makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Make {
+    /// What every system opens, so it's the default.
+    #[default]
+    #[serde(rename = "zip")]
+    Zip,
+    /// Smaller, LZMA2 in solid blocks, and slower to make.
+    #[serde(rename = "7z")]
+    SevenZip,
+    /// Zstandard over tar, the fastest, though macOS's own tools don't open it.
+    #[serde(rename = "tar.zst")]
+    TarZst,
+}
+
+impl Make {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Make::Zip => "zip",
+            Make::SevenZip => "7z",
+            Make::TarZst => "tar.zst",
+        }
+    }
+}
+
+/// Compresses `items`, all in one folder, into a new archive at `to`, each
+/// under its own name. Folders go in whole and links as links, never
+/// followed; sockets, pipes and devices hold no data and are left out. Each
+/// entry keeps its permissions and modification time. `done` counts the
+/// bytes read; `cancel` stops partway, leaving what's at `to` unfinished.
+pub(crate) fn create(
+    make: Make,
+    items: &[PathBuf],
+    to: &Path,
+    cancel: &AtomicBool,
+    done: &AtomicU64,
+) -> Result<(), String> {
+    let items = create::walk(items, cancel)?;
+    match make {
+        Make::Zip => create::zip(&items, to, cancel, done),
+        Make::SevenZip => pack::seven(&items, to, cancel, done),
+        // A tar lists only by decompressing all of it, which would double
+        // the time, and the tar crate fails rather than leave one short.
+        Make::TarZst => return pack::tar_zst(&items, to, cancel, done),
+    }?;
+    let made = Archive::open(to)?;
+    if made.total != items.len() as u64 {
+        return Err(format!(
+            "{}: lists {} entries instead of {}",
+            to.display(),
+            made.total,
+            items.len()
+        ));
+    }
+    Ok(())
+}
 
 /// Reading an archive stops after this many entries, so a huge one can't
 /// take the memory of whoever lists it.
@@ -1686,7 +1745,7 @@ pub(crate) mod tests {
         }
         let to = dir.path().join("item.zip");
         let (cancel, done) = (AtomicBool::new(false), AtomicU64::new(0));
-        create(&[item], &to, &cancel, &done).unwrap();
+        create(Make::Zip, &[item], &to, &cancel, &done).unwrap();
         let total: usize = files.iter().map(|(_, data)| data.len()).sum();
         assert_eq!(done.load(Ordering::Relaxed), total as u64);
 
@@ -1724,7 +1783,7 @@ pub(crate) mod tests {
         assert!(to.is_dir() && !to.join("x").exists());
         let made = dir.path().join("made.zip");
         assert_eq!(
-            create(&[dir.path().join("out")], &made, &cancel, &done),
+            create(Make::Zip, &[dir.path().join("out")], &made, &cancel, &done),
             Err("Cancelled.".into())
         );
         assert_eq!(done.load(Ordering::Relaxed), 0);

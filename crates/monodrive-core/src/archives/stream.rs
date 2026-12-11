@@ -230,9 +230,7 @@ fn unpacked(file: File, packing: Packing, len: u64) -> io::Result<Box<dyn Read>>
         Packing::None => Box::new(raw),
         Packing::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(raw)),
         Packing::Xz => Box::new(lzma_rust2::XzReader::new(raw, true)),
-        Packing::Zstd => {
-            Box::new(ruzstd::decoding::StreamingDecoder::new(raw).map_err(io::Error::other)?)
-        }
+        Packing::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(raw)?),
         Packing::Bzip2 => Box::new(bzip2_rs::DecoderReader::new(raw)),
     };
     Ok(Box::new(Bounded {
@@ -480,10 +478,7 @@ mod tests {
             xz.write_all(&tar).unwrap();
             xz.finish().unwrap()
         };
-        let zstd = ruzstd::encoding::compress_to_vec(
-            &tar[..],
-            ruzstd::encoding::CompressionLevel::Fastest,
-        );
+        let zstd = zstd::encode_all(&tar[..], 1).unwrap();
         for (name, bytes, packing) in [
             ("a.tar", tar.clone(), Packing::None),
             ("a.tar.gz", gzip, Packing::Gzip),

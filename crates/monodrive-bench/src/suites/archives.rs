@@ -1,7 +1,7 @@
-//! Compressing to ZIP and extracting from it, through an owner as the window
-//! and MCP run those jobs, beside the tools someone would use instead:
-//! Info-ZIP's `zip` and `unzip`, libarchive's `bsdtar`, and on macOS `ditto`,
-//! which Finder's Archive Utility runs. A tool that isn't installed is left
+//! Compressing to ZIP, 7z and tar.zst and extracting ZIP, through an owner
+//! as the window and MCP run those jobs, beside the tools someone would use
+//! instead: Info-ZIP's `zip` and `unzip`, libarchive's `bsdtar`, GNU tar
+//! with `zstd`, and on macOS `ditto`, which Finder's Archive Utility runs. A tool that isn't installed is left
 //! out of the run. The others run as processes, so their rows include
 //! starting one.
 //!
@@ -16,6 +16,7 @@ use crate::measure::{self, Sample};
 use crate::rng::Rng;
 use crate::suites::owner::Jobs;
 use crate::suites::{delete_fixture, walk_count};
+use monodrive_core::archives::Make;
 use monodrive_core::ops::Request;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -180,6 +181,7 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
     for (folder, _) in FOLDERS {
         let made = one(jobs.run(Request::Compress {
             paths: vec![sources.join(folder)],
+            make: Make::Zip,
         })?)?;
         std::fs::rename(&made, reference(fixture, folder)).map_err(io(&made))?;
     }
@@ -262,12 +264,19 @@ fn compress(
         Ok(())
     };
 
-    let (sample, made) = measure::here(|| {
-        jobs.run(Request::Compress {
-            paths: vec![source.clone()],
-        })
-    });
-    record(sample, "Monodrive", &one(made?)?)?;
+    for (make, variant) in [
+        (Make::Zip, "Monodrive"),
+        (Make::SevenZip, "Monodrive 7z"),
+        (Make::TarZst, "Monodrive tar.zst"),
+    ] {
+        let (sample, made) = measure::here(|| {
+            jobs.run(Request::Compress {
+                paths: vec![source.clone()],
+                make,
+            })
+        });
+        record(sample, variant, &one(made?)?)?;
+    }
     if installed("zip") {
         let sample = process(
             Command::new("zip")
@@ -287,6 +296,17 @@ fn compress(
                 .current_dir(&sources),
         )?;
         record(sample, "bsdtar", &to)?;
+    }
+    if installed("tar") && installed("zstd") {
+        let zst = fixture.join("out").join(format!("{folder}.tar.zst"));
+        let sample = process(
+            Command::new("tar")
+                .args(["-I", "zstd -T0", "-c", "-f"])
+                .arg(&zst)
+                .arg(folder)
+                .current_dir(&sources),
+        )?;
+        record(sample, "tar, zstd -T0", &zst)?;
     }
     if installed("ditto") {
         let sample = process(

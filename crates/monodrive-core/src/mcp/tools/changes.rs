@@ -3,6 +3,7 @@
 //! archive jobs, and asking the cloud to download or free items.
 
 use super::{Call, Where, local, local_one, locate};
+use crate::archives::Make;
 use crate::cloud::{self, Asked};
 use crate::mcp::contract::{
     Change, Changed, Code, JobView, Method, Planned, Reply, ToolError, shown,
@@ -466,6 +467,10 @@ impl Call for Move {
 #[serde(deny_unknown_fields)]
 pub struct ArchiveCreate {
     paths: Vec<String>,
+    /// zip, which every system opens; 7z, the smallest and slowest; or
+    /// tar.zst, the fastest, which macOS's own tools don't open.
+    #[serde(default)]
+    format: Make,
     /// Hold the reply until the job ends, up to 60 s.
     #[serde(default = "no_wait")]
     wait_seconds: u64,
@@ -478,6 +483,7 @@ impl Call for ArchiveCreate {
     fn run(self, session: &mut Session) -> Result<Reply<JobView>, ToolError> {
         let request = Request::Compress {
             paths: local(&self.paths, "archive_create")?,
+            make: self.format,
         };
         session.queue(request, self.request_id.as_deref(), self.wait_seconds)
     }

@@ -2,8 +2,13 @@ use super::tests::*;
 use super::*;
 
 fn compress(paths: &[&Path]) -> Request {
+    compress_as(paths, crate::archives::Make::Zip)
+}
+
+fn compress_as(paths: &[&Path], make: crate::archives::Make) -> Request {
     Request::Compress {
         paths: paths.iter().map(|path| path.to_path_buf()).collect(),
+        make,
     }
 }
 
@@ -134,6 +139,52 @@ fn a_compressed_folder_extracts_as_it_was_and_undo_trashes_each_archive_and_extr
     assert!(!archive.exists() && !src.join("Archive.zip").exists());
     assert_eq!(names(&src), ["notes.md", "proj"]);
     assert_eq!(names(&out), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_compressed_to_7z_or_tar_zst_extracts_as_it_was() {
+    use crate::archives::Make;
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, files, engine) = engine();
+    let shared = jobs::Shared::new(engine, None);
+    let proj = files.join("src/proj");
+    std::fs::create_dir_all(proj.join("sub")).unwrap();
+    std::fs::create_dir_all(proj.join("empty")).unwrap();
+    for (name, text, mode) in [
+        ("run.sh", "#!/bin/sh", 0o755),
+        ("blank", "", 0o600),
+        ("photo.jpg", "stored as it is", 0o644),
+        ("sub/deep.txt", "deep", 0o640),
+    ] {
+        let path = proj.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        modified(&path, 1_000_000_000);
+    }
+    std::os::unix::fs::symlink("run.sh", proj.join("link")).unwrap();
+    for (folder, seconds) in [
+        ("sub", 1_100_000_000),
+        ("empty", 1_200_000_000),
+        ("", 1_300_000_000),
+    ] {
+        modified(&proj.join(folder), seconds);
+    }
+    for (make, name) in [(Make::SevenZip, "proj.7z"), (Make::TarZst, "proj.tar.zst")] {
+        let made = job(&shared, compress_as(&[&proj], make));
+        assert_eq!(made.state, State::Completed, "{made:?}");
+        let archive = files.join("src").join(name);
+        assert_eq!(made.tasks[0].done, Some(Done::To(archive.clone())));
+        let out = files.join(format!("out-{name}"));
+        std::fs::create_dir(&out).unwrap();
+        let unpacked = job(&shared, extract(&archive, &[], &out, Conflict::Stop));
+        assert_eq!(unpacked.state, State::Completed, "{unpacked:?}");
+        assert_eq!(tree(&out.join("proj")), tree(&proj), "{name}");
+    }
+    let again = job(&shared, compress_as(&[&proj], Make::TarZst));
+    assert_eq!(
+        again.tasks[0].done,
+        Some(Done::To(files.join("src/proj 2.tar.zst")))
+    );
 }
 
 #[test]

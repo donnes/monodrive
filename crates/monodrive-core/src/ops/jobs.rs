@@ -14,7 +14,7 @@ use super::{
     trashable,
 };
 use crate::Origin;
-use crate::archives::{self, Archive};
+use crate::archives::{self, Archive, Make};
 use crate::cloud;
 use crate::disk::{self, FileId, Stamp};
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
@@ -225,6 +225,9 @@ pub(super) struct Spec {
     pub(super) remote: Vec<RemotePath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worktree: Option<Confirmed>,
+    /// What a compression makes.
+    #[serde(default)]
+    make: Make,
 }
 
 /// A worktree's removal as the person or agent confirmed it.
@@ -285,9 +288,10 @@ impl Spec {
                     archive: None,
                     remote: Vec::new(),
                     worktree: None,
+                    make: Make::default(),
                 })
             }
-            Request::Compress { paths } => {
+            Request::Compress { paths, make } => {
                 absolute(paths.iter())?;
                 let ids = ids(paths)?;
                 let into = paths[0].parent().unwrap_or(&paths[0]);
@@ -305,6 +309,7 @@ impl Spec {
                     archive: None,
                     remote: Vec::new(),
                     worktree: None,
+                    make: *make,
                 })
             }
             Request::Extract {
@@ -332,6 +337,7 @@ impl Spec {
                     archive: Some(archive.clone()),
                     remote: Vec::new(),
                     worktree: None,
+                    make: Make::default(),
                 })
             }
             Request::Download {
@@ -352,6 +358,7 @@ impl Spec {
                     archive: None,
                     remote: paths.clone(),
                     worktree: None,
+                    make: Make::default(),
                 })
             }
             Request::Upload {
@@ -369,6 +376,7 @@ impl Spec {
                     archive: None,
                     remote: vec![into.clone()],
                     worktree: None,
+                    make: Make::default(),
                 })
             }
             _ => unreachable!("only jobs have a spec"),
@@ -387,6 +395,7 @@ impl Spec {
             archive: None,
             remote: Vec::new(),
             worktree: None,
+            make: Make::default(),
         }
     }
 
@@ -413,6 +422,7 @@ impl Spec {
             archive: None,
             remote: Vec::new(),
             worktree: None,
+            make: Make::default(),
         })
     }
 
@@ -441,6 +451,7 @@ impl Spec {
                 risk: risk.clone(),
                 with_folder,
             }),
+            make: Make::default(),
         })
     }
 
@@ -1373,20 +1384,23 @@ impl Item<'_> {
         {
             return fail(why);
         }
-        let name = match spec.sources.as_slice() {
-            [one] => format!(
-                "{}.zip",
-                one.file_name().unwrap_or_default().to_string_lossy()
-            ),
-            _ => "Archive.zip".into(),
+        let stem = match spec.sources.as_slice() {
+            [one] => one.file_name().unwrap_or_default().to_string_lossy(),
+            _ => "Archive".into(),
         };
-        let mut to = spec.into.join(name);
-        if disk::id(&to).is_some() {
-            let Some(free) = disk::numbered(&to) else {
-                return fail(format!("{}: no free name for it.", to.display()));
-            };
-            to = free;
-        }
+        let extension = spec.make.extension();
+        // Numbered before the whole extension, so "Archive 2.tar.zst" is
+        // still named as an archive.
+        let Some(to) = std::iter::once(format!("{stem}.{extension}"))
+            .chain((2..10_000).map(|n| format!("{stem} {n}.{extension}")))
+            .map(|name| spec.into.join(name))
+            .find(|to| disk::id(to).is_none())
+        else {
+            return fail(format!(
+                "{}: no free name for the archive.",
+                spec.into.display()
+            ));
+        };
         self.work.to = Some(to.clone());
         self.work.bytes = spec
             .sources
@@ -1394,7 +1408,7 @@ impl Item<'_> {
             .map(|source| disk::tally(source).map_or(0, |(_, bytes)| bytes))
             .sum();
         let made = self.make_here(&to, None, cancel, |temp| {
-            archives::create(&spec.sources, temp, cancel, copied)
+            archives::create(spec.make, &spec.sources, temp, cancel, copied)
         });
         Next::Done(match made {
             Ok(()) => Done::To(to),

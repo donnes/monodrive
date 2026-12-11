@@ -119,11 +119,14 @@ pub enum Request {
         #[serde(default)]
         conflict: Conflict,
     },
-    /// Compresses the items, all in one folder, into a new ZIP archive
-    /// beside them, as a job: "name.zip" for one item, "Archive.zip" for
-    /// more, numbered as Finder does when the name is taken.
+    /// Compresses the items, all in one folder, into a new archive beside
+    /// them, as a job: "name.zip" for one item, "Archive.zip" for more,
+    /// numbered as Finder does when the name is taken. ZIP unless `make`
+    /// says 7z or tar.zst.
     Compress {
         paths: Vec<PathBuf>,
+        #[serde(default)]
+        make: crate::archives::Make,
     },
     /// Extracts the ZIP archive's `entries`, each entry or folder by its
     /// name in the archive, or all of it when empty, into a folder, as a
@@ -1874,7 +1877,7 @@ pub fn agent_changes(paths: &Paths, since: u64, limit: usize) -> Vec<AgentChange
                 let (title, items) = match &submission.request {
                     Request::Copy { paths, .. } => ("Copy", paths.len()),
                     Request::Move { paths, .. } => ("Move", paths.len()),
-                    Request::Compress { paths } => ("Compress", paths.len()),
+                    Request::Compress { paths, .. } => ("Compress", paths.len()),
                     Request::Extract { .. } => ("Extract", 1),
                     Request::Trash { paths } => ("Move to Trash", paths.len()),
                     Request::RemoveWorktree { .. } => ("Remove Worktree", 1),
