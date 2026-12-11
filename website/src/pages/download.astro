@@ -5,9 +5,16 @@ import { RELEASES_URL, trackReleases, type Platform, type Release, type Track } 
 import { markSvg } from "../lib/icons";
 import { APPLE, LINUX } from "../lib/logos";
 import starsArt from "../../../assets/nightly/app-icon.icon/Assets/stars.svg?raw";
+import nebulaLeft from "../assets/nightly/nebula-left.webp";
+import nebulaRight from "../assets/nightly/nebula-right.webp";
 
-const dots = starsArt.replace(/<path[^>]*\/>/g, "");
-const stars = `--stars: url("data:image/svg+xml,${encodeURIComponent(dots)}")`;
+const svgOpen = starsArt.slice(0, starsArt.indexOf("<rect"));
+const rects = starsArt.match(/<rect[^>]*\/>/g) ?? [];
+const starSets = [0, 1, 2].map((set) => {
+  const svg = `${svgOpen}${rects.filter((_, i) => i % 3 === set).join("")}</svg>`;
+  return `--set: url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+});
+const nebula = `--nebula-left: url(${nebulaLeft.src}); --nebula-right: url(${nebulaRight.src})`;
 
 const releases = await trackReleases();
 const tracks: { id: Track; name: string; release: Release | null; install: string }[] = [
@@ -74,7 +81,8 @@ const platforms: PlatformFiles[] = [
 <Base title="Download Monodrive">
   <main class="wrap download">
     <div class="night" aria-hidden="true">
-      <div class="night-stars" style={stars} />
+      <div class="night-nebula" style={nebula}><i /><i /></div>
+      <div class="night-stars">{starSets.map((set) => <i style={set} />)}</div>
     </div>
     <header class="head">
       <div class="title">
@@ -163,12 +171,6 @@ const platforms: PlatformFiles[] = [
     });
   }
 
-  if ("gpu" in navigator) {
-    const night = document.querySelector<HTMLElement>(".night")!;
-    const nightly = document.querySelector<HTMLInputElement>('input[name="track"][value="nightly"]')!;
-    addEventListener("load", () => import("../lib/night-sky").then(({ nightSky }) => nightSky(night, nightly)));
-  }
-
   for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-copy]")) {
     let reset: number | undefined;
     button.addEventListener("click", async () => {
@@ -201,40 +203,82 @@ const platforms: PlatformFiles[] = [
     height: 520px;
     translate: -50% 0;
     z-index: -1;
+    overflow: hidden;
     pointer-events: none;
     background: var(--night);
     mask-image: linear-gradient(to bottom, #000 45%, transparent);
     opacity: 0;
     transition: opacity 260ms ease;
   }
+  .night-nebula,
   .night-stars {
     position: absolute;
     inset: 0;
-    background: var(--stars) center top / 1024px;
     opacity: 0;
-    translate: 0 12px;
     transition:
       opacity 200ms ease,
       translate 200ms ease;
+  }
+  .night-nebula {
+    translate: -24px 0;
+  }
+  .night-nebula i {
+    position: absolute;
+    top: 0;
+    width: 1056px;
+    height: 100%;
+    animation: drift 36s ease-in-out infinite alternate paused;
+  }
+  .night-nebula i:first-child {
+    left: -96px;
+    background: var(--nebula-left) 0 0 / 100% 100%;
+  }
+  .night-nebula i:last-child {
+    right: -96px;
+    background: var(--nebula-right) 0 0 / 100% 100%;
+    animation-direction: alternate-reverse;
+    animation-duration: 46.8s;
+  }
+  .night-stars {
+    translate: 0 12px;
+  }
+  .night-stars i {
+    position: absolute;
+    inset: 0;
+    background: var(--set) center top / 1024px;
+    animation: twinkle 3s ease-in-out infinite alternate paused;
+  }
+  .night-stars i:nth-child(2) {
+    animation-duration: 4.35s;
+    animation-delay: -1.8s;
+  }
+  .night-stars i:nth-child(3) {
+    animation-duration: 6.3s;
+    animation-delay: -3.9s;
+  }
+  @keyframes drift {
+    from {
+      transform: translateX(-72px);
+    }
+    to {
+      transform: translateX(72px);
+    }
+  }
+  @keyframes twinkle {
+    to {
+      opacity: 0.08;
+    }
   }
   .download:has(input[value="nightly"]:checked) .night {
     opacity: 1;
     transition-duration: 700ms;
   }
-  .night[data-gpu] {
-    background: none;
-  }
-  .night[data-gpu] .night-stars {
-    display: none;
-  }
-  .download:has(input[value="nightly"]:checked) .night[data-gpu] {
-    transition: none;
-  }
-  .night :global(canvas) {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
+  .download:has(input[value="nightly"]:checked) .night-nebula {
+    opacity: 1;
+    translate: 0 0;
+    transition:
+      opacity 1200ms ease 100ms,
+      translate 1800ms var(--ease-out) 100ms;
   }
   .download:has(input[value="nightly"]:checked) .night-stars {
     opacity: 0.75;
@@ -242,6 +286,9 @@ const platforms: PlatformFiles[] = [
     transition:
       opacity 900ms ease 250ms,
       translate 1400ms var(--ease-out) 250ms;
+  }
+  .download:has(input[value="nightly"]:checked) .night i {
+    animation-play-state: running;
   }
   .download :global(.ai-body)::before {
     content: "";
@@ -257,11 +304,14 @@ const platforms: PlatformFiles[] = [
     transition-duration: 700ms;
   }
   @media (prefers-reduced-motion: reduce) {
+    .night-nebula,
     .night-stars {
       translate: none;
     }
-    .download:has(input[value="nightly"]:checked) .night,
-    .download:has(input[value="nightly"]:checked) .night-stars {
+    .night i {
+      animation: none;
+    }
+    .download:has(input[value="nightly"]:checked) :is(.night, .night-nebula, .night-stars) {
       transition: opacity 300ms ease;
     }
   }
