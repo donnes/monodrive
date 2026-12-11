@@ -229,7 +229,8 @@ fn extracting_refuses_paths_out_of_the_destination_and_never_writes_through_a_li
     assert!(!files.join("up.txt").exists());
 
     // A link already in the destination leads outside; the archive makes
-    // a link to it, then writes through that.
+    // a link to it, then writes through that. Refused before anything is
+    // written, so nothing unfinished goes to the Trash.
     let outside = dir.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, dest.join("x")).unwrap();
@@ -245,8 +246,10 @@ fn extracting_refuses_paths_out_of_the_destination_and_never_writes_through_a_li
     let Some(Done::Failed(why)) = &failed.tasks[0].done else {
         panic!("{failed:?}")
     };
-    assert!(why.contains("item/sub/l is a link that leads out"), "{why}");
-    untrash_unfinished(why, &files);
+    assert!(
+        why.contains("item/sub/l has entries inside but isn't a folder"),
+        "{why}"
+    );
     assert_eq!(names(&outside), Vec::<String>::new());
     assert_eq!(names(&dest), ["x"]);
     // A link that stays inside is made, but nothing is written through it.
@@ -263,8 +266,10 @@ fn extracting_refuses_paths_out_of_the_destination_and_never_writes_through_a_li
     let Some(Done::Failed(why)) = &failed.tasks[0].done else {
         panic!("{failed:?}")
     };
-    assert!(why.contains("item/l/evil.txt goes through a link"), "{why}");
-    untrash_unfinished(why, &files);
+    assert!(
+        why.contains("item/l has entries inside but isn't a folder"),
+        "{why}"
+    );
     assert_eq!(names(&dest), ["x"]);
 
     let away = files.join("away.zip");
