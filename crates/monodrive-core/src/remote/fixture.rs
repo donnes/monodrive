@@ -2,19 +2,50 @@
 //! with no ssh, network or keys, reaching only the paths a test names under its
 //! temp folder.
 
-#[cfg(unix)]
 use super::Transport;
-#[cfg(unix)]
-use std::io;
-use std::io::Read;
-#[cfg(unix)]
-pub(crate) use std::os::unix::net::UnixStream;
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 #[cfg(unix)]
 use std::process::{Child, Command, Stdio};
 #[cfg(unix)]
 use std::sync::{Arc, Mutex};
-#[cfg(windows)]
-pub(crate) use uds_windows::UnixStream;
+
+/// One end of the connection to a hand-written server: a pipe each way, as
+/// ssh's are. Not a socket pair, whose reader Windows now and then never
+/// tells that the other end closed.
+pub(crate) struct Pipes {
+    reader: PipeReader,
+    writer: PipeWriter,
+}
+
+impl Pipes {
+    /// The client's end and the server's.
+    pub(crate) fn pair() -> io::Result<(Self, Self)> {
+        let (from_server, to_client) = io::pipe()?;
+        let (from_client, to_server) = io::pipe()?;
+        let pipes = |reader, writer| Self { reader, writer };
+        Ok((pipes(from_server, to_server), pipes(from_client, to_client)))
+    }
+
+    pub(crate) fn transport(self) -> Transport {
+        Transport::new(self.reader, self.writer)
+    }
+}
+
+impl Read for Pipes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Write for Pipes {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
 
 #[cfg(unix)]
 /// Where macOS, Arch and Debian keep OpenSSH's server.
@@ -153,7 +184,7 @@ pub(crate) fn version() -> Vec<u8> {
 }
 
 /// Reads one request: its kind, id, and the rest of its body.
-pub(crate) fn packet(stream: &mut UnixStream) -> Option<(u8, u32, Vec<u8>)> {
+pub(crate) fn packet(stream: &mut impl Read) -> Option<(u8, u32, Vec<u8>)> {
     let mut length = [0; 4];
     stream.read_exact(&mut length).ok()?;
     let mut body = vec![0; u32::from_be_bytes(length) as usize];
@@ -166,6 +197,6 @@ pub(crate) fn packet(stream: &mut UnixStream) -> Option<(u8, u32, Vec<u8>)> {
 }
 
 /// Reads one request: its kind and id.
-pub(crate) fn request(stream: &mut UnixStream) -> Option<(u8, u32)> {
+pub(crate) fn request(stream: &mut impl Read) -> Option<(u8, u32)> {
     packet(stream).map(|(kind, id, _)| (kind, id))
 }

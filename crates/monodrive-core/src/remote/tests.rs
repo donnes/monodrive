@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(unix)]
 use crate::remote::fixture;
-use crate::remote::fixture::{UnixStream, frame, request, status, string, version};
+use crate::remote::fixture::{Pipes, frame, request, status, string, version};
 #[cfg(unix)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
@@ -40,18 +40,17 @@ fn names(page: &Page) -> Vec<String> {
 }
 
 /// A connection to a hand-written server, which has answered INIT.
-fn fake(serve: impl FnOnce(&mut UnixStream) + Send + 'static) -> Result<Connection, RemoteError> {
-    let (ours, mut theirs) = UnixStream::pair().unwrap();
+fn fake(serve: impl FnOnce(&mut Pipes) + Send + 'static) -> Result<Connection, RemoteError> {
+    let (ours, mut theirs) = Pipes::pair().unwrap();
     std::thread::spawn(move || {
         if request(&mut theirs).is_some() {
             let _ = theirs.write_all(&version());
             serve(&mut theirs);
         }
     });
-    let reader = ours.try_clone().unwrap();
     Connection::open(
         source(),
-        Transport::new(reader, ours),
+        ours.transport(),
         Limits {
             connect: Duration::from_secs(10),
             request: Duration::from_millis(200),
@@ -347,14 +346,13 @@ fn a_reply_for_nobody_is_ignored_and_more_data_than_asked_is_refused() {
 
 #[test]
 fn text_before_the_protocol_says_what_it_probably_is() {
-    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let (ours, mut theirs) = Pipes::pair().unwrap();
     std::thread::spawn(move || {
         let _ = request(&mut theirs);
         let _ = theirs.write_all(b"Welcome to my server\n");
         let _ = request(&mut theirs);
     });
-    let reader = ours.try_clone().unwrap();
-    let Err(error) = Connection::open(source(), Transport::new(reader, ours), limits()) else {
+    let Err(error) = Connection::open(source(), ours.transport(), limits()) else {
         panic!("that isn't SFTP");
     };
     assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
@@ -363,26 +361,24 @@ fn text_before_the_protocol_says_what_it_probably_is() {
 
 #[test]
 fn an_old_version_and_a_silent_start_are_refused() {
-    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let (ours, mut theirs) = Pipes::pair().unwrap();
     std::thread::spawn(move || {
         let _ = request(&mut theirs);
         let _ = theirs.write_all(&frame(2, None, &2u32.to_be_bytes()));
         let _ = request(&mut theirs);
     });
-    let reader = ours.try_clone().unwrap();
-    let Err(error) = Connection::open(source(), Transport::new(reader, ours), limits()) else {
+    let Err(error) = Connection::open(source(), ours.transport(), limits()) else {
         panic!("too old");
     };
     assert!(error.to_string().contains("SFTP 2"), "{error}");
 
-    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let (ours, mut theirs) = Pipes::pair().unwrap();
     std::thread::spawn(move || while request(&mut theirs).is_some() {});
-    let reader = ours.try_clone().unwrap();
     let quick = Limits {
         connect: Duration::from_millis(50),
         request: Duration::from_millis(50),
     };
-    let Err(error) = Connection::open(source(), Transport::new(reader, ours), quick) else {
+    let Err(error) = Connection::open(source(), ours.transport(), quick) else {
         panic!("it never answered");
     };
     assert!(matches!(error, RemoteError::Timeout(_)), "{error:?}");
