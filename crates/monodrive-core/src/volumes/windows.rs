@@ -70,6 +70,9 @@ fn drive(letter: char, system: Option<&Path>) -> Option<Volume> {
     })
 }
 
+/// Explorer ejects only drives that eject or unplug, and disconnects shares.
+pub(crate) const FIXED_DISKS_EJECT: bool = false;
+
 pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
     Err(format!(
         "{}: ejecting isn't available on Windows yet",
