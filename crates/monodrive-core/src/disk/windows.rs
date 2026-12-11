@@ -7,11 +7,11 @@ use super::{Lock, Meter};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, MoveFileExW,
+    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MoveFileExW,
 };
 
 fn unavailable(what: &str) -> io::Error {
@@ -105,10 +105,25 @@ fn user_sid() -> Option<&'static str> {
     .as_deref()
 }
 
-/// This user's folder in the Recycle Bin of the drive `path` is on.
+/// This user's folder in the Recycle Bin of the volume `path` is on, which
+/// may be mounted in a folder rather than at a drive letter.
 fn bin_for(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
-    let root = absolute.ancestors().last()?;
+    // The item may be gone already: ask about the nearest folder still there.
+    let existing = absolute.ancestors().find(|a| a.exists())?;
+    let mut root = [0u16; 1024];
+    let found = unsafe {
+        GetVolumePathNameW(
+            wide(existing).as_ptr(),
+            root.as_mut_ptr(),
+            root.len() as u32,
+        )
+    };
+    if found == 0 {
+        return None;
+    }
+    let len = root.iter().position(|&c| c == 0)?;
+    let root = PathBuf::from(std::ffi::OsString::from_wide(&root[..len]));
     Some(root.join("$Recycle.Bin").join(user_sid()?))
 }
 
@@ -439,14 +454,23 @@ fn volume_name(mount: &OsStr) -> Option<String> {
 }
 
 /// Copies `from` to the new path `to`, folders whole, never replacing `to`.
-/// Links aren't copied yet. A `meter` can stop it partway and sees the bytes
-/// copied so far.
+/// A link is copied as a link to the same target, as on macOS and Linux; a
+/// junction becomes a folder symlink. A `meter` can stop it partway and sees
+/// the bytes copied so far.
 pub fn copy(from: &Path, to: &Path, meter: Option<&Meter>) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meter.is_some_and(|m| m.cancel.load(Ordering::Relaxed)) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
-    if meta.is_dir() {
+    if meta.is_symlink() {
+        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+        let target = std::fs::read_link(from)?;
+        if meta.file_type().is_symlink_dir() {
+            symlink_dir(target, to)
+        } else {
+            symlink_file(target, to)
+        }
+    } else if meta.is_dir() {
         std::fs::create_dir(to)?;
         for item in std::fs::read_dir(from)? {
             let item = item?;
@@ -461,7 +485,7 @@ pub fn copy(from: &Path, to: &Path, meter: Option<&Meter>) -> io::Result<()> {
         }
         Ok(())
     } else {
-        Err(unavailable("Copying links"))
+        Err(unavailable("Copying this kind of item"))
     }
 }
 
@@ -702,6 +726,35 @@ mod tests {
             LocalFree(made);
             LocalFree(expected);
         }
+    }
+
+    /// A folder holding links, as a node_modules does, copies whole, its
+    /// links still links to the same targets.
+    #[test]
+    fn a_copied_folder_keeps_its_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("project");
+        std::fs::create_dir_all(from.join("lib")).unwrap();
+        std::fs::write(from.join("lib/index.js"), "x").unwrap();
+        std::os::windows::fs::symlink_file(r"lib\index.js", from.join("main.js")).unwrap();
+        std::os::windows::fs::symlink_dir("lib", from.join("dist")).unwrap();
+        let to = dir.path().join("copy");
+        copy(&from, &to, None).unwrap();
+        for (link, target) in [("main.js", r"lib\index.js"), ("dist", "lib")] {
+            assert!(
+                std::fs::symlink_metadata(to.join(link))
+                    .unwrap()
+                    .is_symlink()
+            );
+            assert_eq!(
+                std::fs::read_link(to.join(link)).unwrap(),
+                Path::new(target)
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(to.join("dist/index.js")).unwrap(),
+            "x"
+        );
     }
 
     #[test]
