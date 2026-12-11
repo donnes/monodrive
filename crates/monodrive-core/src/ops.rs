@@ -18,7 +18,6 @@ pub use trash::{TrashItem, trash_items, trashes};
 
 use crate::Origin;
 use crate::disk::{self, FileId, Stamp};
-use crate::os_ext::MetadataExt;
 use crate::places;
 use crate::remote::RemotePath;
 use crate::worktrees;
@@ -901,9 +900,7 @@ impl Engine {
     /// the journal's own volume a barrier orders the two at about a seventh
     /// of a full sync's cost; on another, only a full sync can.
     fn write_before(&mut self, record: &Record, changing: &Path) -> Result<(), String> {
-        let journal = self.journal.metadata().map(|meta| meta.dev());
-        let changed = std::fs::metadata(changing).map(|meta| meta.dev());
-        if journal.is_err() || journal.ok() != changed.ok() {
+        if !disk::same_volume(&self.journal, changing) {
             return self.write(record);
         }
         self.append(record)?;
