@@ -1057,7 +1057,18 @@ fn add_to_sidebar_takes_a_folder_and_remove_forgets_it(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_trash_opens_with_its_bar_and_back_returns(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let world = world(vec![startup()], cx);
+    // A drive's own Trash, named as this platform names it, shows too.
+    let drive = tempfile::tempdir().unwrap();
+    let drive = drive.path().canonicalize().unwrap();
+    let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&drive).unwrap());
+    let drive_trash = if cfg!(target_os = "macos") {
+        drive.join(format!(".Trashes/{uid}"))
+    } else {
+        drive.join(format!(".Trash-{uid}/files"))
+    };
+    std::fs::create_dir_all(&drive_trash).unwrap();
+    std::fs::write(drive_trash.join("on drive.txt"), "").unwrap();
+    let world = world(vec![startup(), volume("Data", &drive, "data", 100, 10)], cx);
     let mut owned = own(cx);
     // Empty Trash erases the owner's Trash, as it's the app's one in `run`.
     let trash = owned.paths.trash.clone();
@@ -1069,8 +1080,11 @@ fn the_trash_opens_with_its_bar_and_back_returns(cx: &mut TestAppContext) {
     let (browser, cx) = open(&world, &project, cx);
     assert!(!on_screen(cx, "put-back"));
     click(cx, "open-trash");
-    assert_eq!(shown(&browser, cx).0, ["old.txt", "older.txt"]);
-    assert_eq!(in_pane(&browser, cx, |b, _| b.trash_header.count), Some(2));
+    assert_eq!(
+        shown(&browser, cx).0,
+        ["old.txt", "older.txt", "on drive.txt"]
+    );
+    assert_eq!(in_pane(&browser, cx, |b, _| b.trash_header.count), Some(3));
     assert!(on_screen(cx, "put-back"));
     assert!(on_screen(cx, "empty-trash"));
     assert_eq!(in_pane(&browser, cx, |b, _| b.put_back().1), None);
@@ -1098,6 +1112,7 @@ fn the_trash_opens_with_its_bar_and_back_returns(cx: &mut TestAppContext) {
     cx.executor().advance_clock(crate::jobs::CHECK);
     cx.run_until_parked();
     assert_eq!(in_pane(&browser, cx, |b, _| b.trash_header.count), Some(0));
+    assert!(!drive_trash.join("on drive.txt").exists());
     click(cx, "empty-trash");
     assert!(browser.read_with(cx, |b, _| b.sheet.is_none()));
     release(owned, cx);

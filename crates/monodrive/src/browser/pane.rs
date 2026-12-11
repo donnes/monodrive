@@ -69,7 +69,7 @@ use monodrive_core::Origin;
 use monodrive_core::cloud::{self as icloud};
 use monodrive_core::entries::{self, Entry, Kind, Sort, SortBy};
 use monodrive_core::index::Index;
-use monodrive_core::ops::{Outcome, Request};
+use monodrive_core::ops::{self, Outcome, Request};
 use monodrive_core::places::Favorite;
 use monodrive_core::places::{self, Availability};
 use monodrive_core::search::{Looks, Query, Scope as SearchScope};
@@ -1550,6 +1550,7 @@ impl Pane {
         };
         let consented = std::mem::take(&mut self.consented);
         self.trash_here = self.in_trash(cx);
+        let trash_here = self.trash_here;
         let show_hidden = cx.global::<Preferences>().show_hidden;
         self.show_hidden = show_hidden;
         let sort = self.sort;
@@ -1714,13 +1715,28 @@ impl Pane {
                 verified = Some(folder.clone());
             }
             let hidden = |dir: &Path| lists_hidden(dir, show_hidden || peek, &tidy);
-            let root = entries::list_dir(&folder, hidden(&folder), sort)
+            let mut root = entries::list_dir(&folder, hidden(&folder), sort)
                 .map_err(|e| format!("{}: {e}", folder.display()))?;
+            // The Trash shows what each drive's Trash holds too.
+            let drive_trashes = match &drives {
+                Some(drives) if trash_here => ops::trashes(&folder, &drives.list()).split_off(1),
+                _ => Vec::new(),
+            };
+            for trash in &drive_trashes {
+                root.extend(entries::list_dir(trash, hidden(&folder), sort).unwrap_or_default());
+            }
+            if !drive_trashes.is_empty() {
+                entries::sort(&mut root, sort);
+            }
             let real_folder = real(&folder);
             let watch = Watch {
                 parent: real_folder.parent().map(Path::to_path_buf),
                 folders: std::iter::once((folder.clone(), real_folder))
-                    .chain(open.iter().map(|dir| (dir.clone(), real(dir))))
+                    .chain(
+                        open.iter()
+                            .chain(&drive_trashes)
+                            .map(|dir| (dir.clone(), real(dir))),
+                    )
                     .collect(),
             };
             // A folder that can't be read shows as empty, as in Finder.

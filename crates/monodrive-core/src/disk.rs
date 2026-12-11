@@ -180,6 +180,24 @@ pub fn trash(path: &Path) -> Result<PathBuf, String> {
     platform::trash(path)
 }
 
+/// The Trashes at the top of the volume mounted at `top` that hold the
+/// user's items, as the platform names them.
+pub(crate) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
+    #[cfg(test)]
+    if let Some(trash) = test_trashes(&top.join("item")).find(|trash| trash.starts_with(top)) {
+        return vec![trash];
+    }
+    platform::volume_trashes(top)
+}
+
+/// Whether `dir` is a Trash `volume_trashes` names at the top of its volume.
+pub(crate) fn in_volume_trash(dir: &Path) -> bool {
+    dir.ancestors()
+        .skip(1)
+        .take(3)
+        .any(|top| volume_trashes(top).iter().any(|trash| trash == dir))
+}
+
 /// Looks through the Trash of the volume `original` was on for the item
 /// `id`, passing over what `taken` says another item already is: after a
 /// crash, the only record of where it went. Hard links share an `id`.

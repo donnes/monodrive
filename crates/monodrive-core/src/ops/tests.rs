@@ -572,7 +572,7 @@ fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window(
     let keep = files.join("keep.txt");
     std::fs::write(&keep, "keep").unwrap();
     assert!(run(&mut engine, rename(&keep, "kept.txt")).is_ok());
-    let listed = trash_items(&trash).unwrap();
+    let listed = trash_items(std::slice::from_ref(&trash)).unwrap();
     let paths =
         |items: &[TrashItem]| -> Vec<PathBuf> { items.iter().map(|i| i.path.clone()).collect() };
     assert_eq!(
@@ -625,7 +625,7 @@ fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window(
     );
     assert!(!emptied.undoable);
     assert_eq!(
-        paths(&trash_items(&trash).unwrap()),
+        paths(&trash_items(std::slice::from_ref(&trash)).unwrap()),
         [trash.join("new.txt")]
     );
     assert!(trash.join(".DS_Store").exists() && files.join("kept.txt").exists());
@@ -634,13 +634,44 @@ fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window(
     assert!(keep.exists());
 }
 
+#[test]
+fn empty_trash_lists_and_erases_what_went_to_a_volume_s_trash_too() {
+    let (dir, files, engine) = engine();
+    let shared = jobs::Shared::new(engine, None);
+    let (on_volume, trashed) = trash_fixture(dir.path(), &files, 1);
+    assert!(run(&mut shared.lock(), trash(&trashed)).is_ok());
+    let home = dir.path().join("Trash");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("old.txt"), "old").unwrap();
+    let volume = crate::volumes::Volume {
+        name: "Data".into(),
+        mount: dir.path().into(),
+        disk: None,
+        id: None,
+        total: 0,
+        free: 0,
+        read_only: false,
+        network: false,
+        ejectable: false,
+        removable: false,
+        startup: false,
+        system: None,
+    };
+    let listed = trash_items(&trashes(&home, std::slice::from_ref(&volume))).unwrap();
+    let paths: Vec<&Path> = listed.iter().map(|item| item.path.as_path()).collect();
+    assert_eq!(paths, [on_volume.join("000.txt"), home.join("old.txt")]);
+    let emptied = job(&shared, Request::EmptyTrash { items: listed });
+    assert_eq!(emptied.state, State::Completed);
+    assert!(trash_items(&trashes(&home, &[volume])).unwrap().is_empty());
+}
+
 /// A temp Trash holding `old.txt` and `old folder/x.txt`, counted.
 pub(super) fn counted_trash(dir: &Path) -> (PathBuf, Vec<TrashItem>) {
     let trash = dir.join("Trash");
     std::fs::create_dir_all(trash.join("old folder")).unwrap();
     std::fs::write(trash.join("old folder/x.txt"), "x").unwrap();
     std::fs::write(trash.join("old.txt"), "old").unwrap();
-    let listed = trash_items(&trash).unwrap();
+    let listed = trash_items(std::slice::from_ref(&trash)).unwrap();
     (trash, listed)
 }
 
@@ -714,7 +745,7 @@ fn a_cancelled_or_interrupted_empty_trash_keeps_the_rest_until_a_person_continue
         job: op,
         conflict: None,
     };
-    let rest = trash_items(&trash).unwrap();
+    let rest = trash_items(std::slice::from_ref(&trash)).unwrap();
     let other = run(&mut shared.lock(), Request::EmptyTrash { items: rest })
         .unwrap()
         .op;
@@ -737,7 +768,11 @@ fn a_cancelled_or_interrupted_empty_trash_keeps_the_rest_until_a_person_continue
     let emptied = continued(&shared, op, None);
     assert_eq!(emptied.state, State::Completed);
     assert_eq!(emptied.tasks[1].done, Some(Done::Erased));
-    assert!(trash_items(&trash).unwrap().is_empty());
+    assert!(
+        trash_items(std::slice::from_ref(&trash))
+            .unwrap()
+            .is_empty()
+    );
     assert!(run(&mut shared.lock(), Request::Undo).is_err());
 }
 

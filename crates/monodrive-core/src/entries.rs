@@ -254,7 +254,8 @@ fn push_natural_key(name: &str, key: &mut Vec<u8>) {
 
 /// A folder's entries in `order`. Entries that vanish or can't be read
 /// mid-listing are skipped, so one bad item never hides the rest. macOS's own
-/// `.DS_Store` and `.localized` stay out even with `show_hidden`.
+/// `.DS_Store` and `.localized`, and the `.Trash-<uid>` folders Linux keeps a
+/// volume's Trash in, stay out even with `show_hidden`.
 pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<Vec<Entry>> {
     use std::os::unix::ffi::OsStrExt;
     let mut entries = Vec::new();
@@ -263,6 +264,7 @@ pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<V
         let name = item.name;
         if name == b".DS_Store"
             || name == b".localized"
+            || is_volume_trash(name)
             || (!show_hidden && name.first() == Some(&b'.'))
         {
             return Ok(());
@@ -284,6 +286,11 @@ pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<V
     })?;
     sort(&mut entries, order);
     Ok(entries)
+}
+
+fn is_volume_trash(name: &[u8]) -> bool {
+    name.strip_prefix(b".Trash-")
+        .is_some_and(|uid| !uid.is_empty() && uid.iter().all(u8::is_ascii_digit))
 }
 
 /// One item of a folder. Like `lstat`, it describes a link, not what it
@@ -369,13 +376,14 @@ mod tests {
     }
 
     #[test]
-    fn showing_hidden_files_leaves_out_the_ones_macos_keeps_for_itself() {
+    fn showing_hidden_files_leaves_out_the_ones_the_system_keeps_for_itself() {
         let dir = tempfile::tempdir().unwrap();
-        for name in [".DS_Store", ".localized", ".env", "a.txt"] {
+        for name in [".DS_Store", ".localized", ".env", ".Trash-old", "a.txt"] {
             std::fs::write(dir.path().join(name), "").unwrap();
         }
+        std::fs::create_dir(dir.path().join(".Trash-1000")).unwrap();
         let listed = |show_hidden| list_dir(dir.path(), show_hidden, Sort::default()).unwrap();
-        assert_eq!(names(&listed(true)), [".env", "a.txt"]);
+        assert_eq!(names(&listed(true)), [".env", ".Trash-old", "a.txt"]);
         assert_eq!(names(&listed(false)), ["a.txt"]);
     }
 
