@@ -117,16 +117,45 @@ pub fn completions(input: &str, show_hidden: bool, limit: usize) -> Vec<PathBuf>
         .collect()
 }
 
-/// `path` with the home folder as `~`, the way people type it.
+/// The startup disk's root: `/`, or the drive Windows started from.
+pub fn startup_disk() -> PathBuf {
+    if cfg!(windows) {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        return PathBuf::from(format!("{drive}\\"));
+    }
+    PathBuf::from("/")
+}
+
+/// `path` with every link resolved, as `std::fs::canonicalize` gives it,
+/// but written as Windows writes paths: `C:\Users`, not `\\?\C:\Users`,
+/// so it compares with and shows like every other path.
+pub fn canonical(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(plain) = real
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+    {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(real)
+}
+
 /// What `path` is called: its last part, or all of it when it has none, as
 /// `/` does.
 pub fn name(path: &Path) -> String {
+    #[cfg(windows)]
+    if crate::disk::in_recycle_bin(path) {
+        return "Recycle Bin".into();
+    }
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
 }
 
+/// `path` with the home folder as `~`, the way people type it.
 pub fn abbreviate(path: &Path) -> String {
     let shown = path.display().to_string();
     match std::env::var("HOME") {
@@ -173,6 +202,7 @@ mod tests {
         );
         let spaced = dir.path().join("My Folder");
         std::fs::create_dir(&spaced).unwrap();
+        #[cfg(unix)]
         assert_eq!(
             destination(&format!("{shown}/My\\ Folder"), elsewhere)
                 .unwrap()
@@ -203,7 +233,11 @@ mod tests {
                 .map(|p| p.display().to_string().replace(&base, ""))
                 .collect()
         };
-        assert_eq!(names(&format!("{base}/wo")), ["/Work/", "/worklog.txt"]);
+        let folder = format!("/Work{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            names(&format!("{base}/wo")),
+            [folder.as_str(), "/worklog.txt"]
+        );
         assert_eq!(names(&format!("{base}/.w")), ["/.wrc"]);
         assert_eq!(names("no-slash"), Vec::<String>::new());
     }

@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A tool's arguments, which run it.
 trait Call: DeserializeOwned + JsonSchema {
@@ -166,10 +166,11 @@ enum Where {
     },
 }
 
-/// Local paths start with `/` or `~`; anything else with a colon names a
-/// server. A local path that runs through an archive, such as a `.zip`, is inside it.
+/// Local paths start with `/` or `~`, or a drive on Windows (`C:\`);
+/// anything else with a colon names a server. A local path that runs
+/// through an archive, such as a `.zip`, is inside it.
 fn locate(path: &str) -> Where {
-    let local = path.starts_with('/') || path.starts_with('~');
+    let local = path.starts_with('/') || path.starts_with('~') || Path::new(path).is_absolute();
     if !local && path.contains(':') {
         return Where::Remote(path.to_owned());
     }
@@ -204,7 +205,14 @@ fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
             Where::Local(path) => Ok(path),
             Where::Remote(_) => Err(ToolError::new(
                 Code::UnsupportedOnSource,
-                format!("{tool} works on this Mac's files, not a server's: {path}"),
+                format!(
+                    concat!(
+                        "{} works on ",
+                        crate::this_computer!(),
+                        "'s files, not a server's: {}"
+                    ),
+                    tool, path
+                ),
             )
             .at(path.clone())),
             Where::Archive { .. } => Err(ToolError::new(

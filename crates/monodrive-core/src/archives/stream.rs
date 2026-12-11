@@ -7,15 +7,13 @@
 
 use super::{
     Archive, CHUNK, ENCRYPTED, Entry, Format, Held, MAX_ENTRIES, MAX_RATIO, Packing, Put, Run,
-    Writer, descend, unsupported,
+    Writer, descend, platform::Dir, unsupported,
 };
 use crate::entries::{Kind, mode};
 use sevenz_rust2::{EncoderMethod, EntryDecision, Password};
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -263,7 +261,7 @@ impl Read for Bounded {
 pub(super) fn write_in_order<'a>(
     archive: &Archive,
     runs: &'a [Run<'a>],
-    root: &'a OwnedFd,
+    root: &'a Dir,
     writer: &mut Writer,
 ) -> Result<(), String> {
     let mut wanted: HashMap<usize, (&[&str], &Put)> = HashMap::new();
@@ -279,8 +277,7 @@ pub(super) fn write_in_order<'a>(
     let mut folders = Folders { root, open: None };
     let mut put = |dirs: &'a [&'a str], put: &Put, data: &mut dyn Read| -> Result<(), String> {
         let dir = folders.at(dirs, &put.entry.name)?;
-        let name = CString::new(put.name).map_err(|e| e.to_string())?;
-        writer.write(put.entry, data, None, dir, &name, put.at)
+        writer.write(put.entry, data, None, dir, put.name, put.at)
     };
     match archive.format {
         Format::SevenZip => {
@@ -342,17 +339,17 @@ pub(super) fn write_in_order<'a>(
 /// The folder below `root` that entries go into, kept open while they come
 /// from the same one.
 struct Folders<'a> {
-    root: &'a OwnedFd,
-    open: Option<(&'a [&'a str], OwnedFd)>,
+    root: &'a Dir,
+    open: Option<(&'a [&'a str], Dir)>,
 }
 
 impl<'a> Folders<'a> {
-    fn at(&mut self, dirs: &'a [&'a str], entry: &str) -> Result<BorrowedFd<'_>, String> {
+    fn at(&mut self, dirs: &'a [&'a str], entry: &str) -> Result<&Dir, String> {
         let open = match self.open.take() {
             Some((at, dir)) if at == dirs => (at, dir),
             _ => (dirs, descend(self.root, dirs, entry)?),
         };
-        Ok(self.open.insert(open).1.as_fd())
+        Ok(&self.open.insert(open).1)
     }
 }
 

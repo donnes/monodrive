@@ -1,10 +1,8 @@
-use super::{Confirmed, WorktreeStep, worktree_items, worktree_ready};
+use super::Confirmed;
 use crate::ops::tests::{engine, moved, paths_of, run, status, submission, trash_fixture};
 use crate::ops::*;
 use crate::worktrees::tests::{fixture, real_tempdir, repo};
 use crate::worktrees::{self, Git, Risk};
-use std::fs;
-use std::os::unix::net::UnixListener;
 
 fn registration() -> (tempfile::TempDir, PathBuf, PathBuf, Confirmed) {
     let (dir, root) = real_tempdir();
@@ -24,8 +22,12 @@ fn registration() -> (tempfile::TempDir, PathBuf, PathBuf, Confirmed) {
     (dir, root.join("feature"), registration, confirmed)
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_fsmonitor_socket_may_disappear_before_the_registration_moves() {
+    use super::{WorktreeStep, worktree_items, worktree_ready};
+    use std::fs;
+    use std::os::unix::net::UnixListener;
     let (dir, path, admin, confirmed) = registration();
     let socket = admin.join("fsmonitor--daemon.ipc");
     let short = dir.path().join("ipc");
@@ -103,7 +105,8 @@ fn removing_a_worktree_is_a_job_that_trashes_it_and_its_registration_and_undo_br
     let done = removed(remove(seen, true));
     assert_eq!(
         (done.title.as_str(), done.state),
-        ("Remove Worktree", State::Completed)
+        ("Remove Worktree", State::Completed),
+        "{done:?}"
     );
     assert!(done.undoable);
     assert!(!feature.exists() && !registration.exists());

@@ -432,7 +432,7 @@ impl Step {
         let to = match self.spot(done) {
             Spot::Path(to) => {
                 disk::rename_new(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 if matches!(self.spot(!done), Spot::Trash(_)) {
                     disk::forget_trashed(from);
                 }
@@ -1934,8 +1934,7 @@ fn copy_name(path: &Path) -> Option<PathBuf> {
 /// Whether a copy of `from` into the folder `into` clones: both on one
 /// volume whose filesystem shares blocks instead of writing them.
 pub fn clones(from: &Path, into: &Path) -> bool {
-    use crate::os_ext::MetadataExt as _;
-    let device = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
+    let device = |path: &Path| disk::volume(&crate::paths::canonical(path).ok()?).ok();
     device(from).is_some() && device(from) == device(into) && disk::clones(from, into)
 }
 
@@ -1965,5 +1964,6 @@ mod tests;
 mod archive_tests;
 #[cfg(test)]
 mod rename_tests;
-#[cfg(test)]
+/// Over OpenSSH's `sftp-server`, which Windows doesn't have where they look.
+#[cfg(all(test, unix))]
 mod transfer_tests;

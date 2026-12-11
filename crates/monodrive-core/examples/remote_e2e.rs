@@ -116,11 +116,18 @@ fn start_sshd(dir: &Path, port: u16) -> Sshd {
     sshd
 }
 
+#[cfg(unix)]
 fn peak_rss_mb() -> f64 {
     // SAFETY: `usage` is a valid rusage for getrusage to fill.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
     usage.ru_maxrss as f64 / MB as f64
+}
+
+/// Not measured: Windows has no `getrusage`.
+#[cfg(windows)]
+fn peak_rss_mb() -> f64 {
+    f64::NAN
 }
 
 /// Starts an owner on `state` with `connector` and returns a client of it.

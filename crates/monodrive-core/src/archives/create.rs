@@ -6,11 +6,11 @@
 //! are stored, as is any small file deflate wouldn't shrink.
 
 use super::{CENTRAL, END, END64, LOCAL, LOCATOR, TIMESTAMP, ZIP64};
+use crate::os_ext::MetadataExt;
 use flate2::{Compress, Compression, FlushCompress, Status};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -315,7 +315,7 @@ fn pack(path: &Path, piece: &Piece) -> Result<Packed, Failed> {
     let fail = |e: io::Error| Failed::Source(path.to_path_buf(), e.to_string());
     let source = File::open(path).map_err(fail)?;
     let mut raw = vec![0; piece.len as usize];
-    source.read_exact_at(&mut raw, piece.at).map_err(|e| {
+    read_exact_at(&source, &mut raw, piece.at).map_err(|e| {
         if e.kind() == io::ErrorKind::UnexpectedEof {
             Failed::Source(
                 path.to_path_buf(),
@@ -338,7 +338,7 @@ fn pack(path: &Path, piece: &Piece) -> Result<Packed, Failed> {
     if piece.at > 0 {
         let start = piece.at.saturating_sub(WINDOW);
         let mut window = vec![0; (piece.at - start) as usize];
-        source.read_exact_at(&mut window, start).map_err(fail)?;
+        read_exact_at(&source, &mut window, start).map_err(fail)?;
         deflater
             .set_dictionary(&window)
             .map_err(|e| Failed::Source(path.to_path_buf(), e.to_string()))?;
@@ -506,18 +506,18 @@ impl Out {
     fn patch(&mut self, entry: &Written) -> io::Result<()> {
         self.file.flush()?;
         let file = self.file.get_ref();
-        file.write_all_at(&entry.crc.to_le_bytes(), entry.offset + 14)?;
+        write_all_at(file, &entry.crc.to_le_bytes(), entry.offset + 14)?;
         if entry.large {
             // The ZIP64 field follows the name and the timestamp's field.
             let at =
                 entry.offset + 30 + entry.name.len() as u64 + timestamp(entry.mtime).len() as u64;
             let mut sizes = entry.size.to_le_bytes().to_vec();
             sizes.extend(entry.compressed.to_le_bytes());
-            file.write_all_at(&sizes, at + 4)
+            write_all_at(file, &sizes, at + 4)
         } else {
             let mut sizes = (entry.compressed as u32).to_le_bytes().to_vec();
             sizes.extend((entry.size as u32).to_le_bytes());
-            file.write_all_at(&sizes, entry.offset + 18)
+            write_all_at(file, &sizes, entry.offset + 18)
         }
     }
 
@@ -630,8 +630,65 @@ fn timestamp(mtime: i64) -> Vec<u8> {
     }
 }
 
+/// Fills `buf` from `offset` in `file`, which threads read at once.
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_exact_at(file, buf, offset);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0;
+        while done < buf.len() {
+            match file.seek_read(&mut buf[done..], offset + done as u64)? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                n => done += n,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Writes `bytes` at `offset` in `file`, leaving where it writes next where
+/// it was: Windows' positioned write moves it, so it's put back there.
+fn write_all_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::write_all_at(file, bytes, offset);
+    #[cfg(windows)]
+    {
+        use std::io::{Seek, SeekFrom};
+        use std::os::windows::fs::FileExt;
+        let mut position = file;
+        let back = position.stream_position()?;
+        let mut done = 0;
+        while done < bytes.len() {
+            match file.seek_write(&bytes[done..], offset + done as u64)? {
+                0 => return Err(io::ErrorKind::WriteZero.into()),
+                n => done += n,
+            }
+        }
+        position.seek(SeekFrom::Start(back)).map(drop)
+    }
+}
+
 /// `seconds` as a DOS time and date in local time, which ZIP keeps; 1980
 /// for what it can't hold.
+#[cfg(windows)]
+fn to_dos(seconds: i64) -> (u16, u16) {
+    use chrono::{Datelike, Local, Timelike};
+    let Some(t) = chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|t| t.with_timezone(&Local))
+        .filter(|t| (1980..=2107).contains(&t.year()))
+    else {
+        return (0, 1 << 5 | 1);
+    };
+    let time = (t.hour() << 11) | (t.minute() << 5) | (t.second().min(59) / 2);
+    let date = ((t.year() as u32 - 1980) << 9) | (t.month() << 5) | t.day();
+    (time as u16, date as u16)
+}
+
+/// `seconds` as a DOS time and date in local time, which ZIP keeps; 1980
+/// for what it can't hold.
+#[cfg(unix)]
 fn to_dos(seconds: i64) -> (u16, u16) {
     // SAFETY: an all-zero tm is valid, and localtime_r writes only into it.
     let tm = unsafe {

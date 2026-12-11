@@ -211,7 +211,7 @@ fn a_file_changed_since_it_opened_refuses_the_save_and_only_prepared_files_move(
 #[test]
 fn organize_moves_as_one_undo_never_overwrites_and_refuses_a_stale_plan() {
     let (_dir, files, mut engine) = engine();
-    let folder = files.canonicalize().unwrap();
+    let folder = crate::paths::canonical(&files).unwrap();
     touch(&folder, &["a.png", "b.png", "c.pdf"]);
     std::fs::create_dir(folder.join("Documents")).unwrap();
     let plan = organize::propose(&folder).unwrap();
@@ -263,7 +263,7 @@ fn organize_moves_as_one_undo_never_overwrites_and_refuses_a_stale_plan() {
 #[test]
 fn a_group_cannot_reach_outside_its_folder() {
     let (_dir, files, mut engine) = engine();
-    let folder = files.canonicalize().unwrap();
+    let folder = crate::paths::canonical(&files).unwrap();
     touch(&folder, &["a.png"]);
     let mut groups = organize::propose(&folder).unwrap().groups;
     groups[0].folder = folder.parent().unwrap().join("Elsewhere");
@@ -426,7 +426,7 @@ fn a_batch_rename_shows_invalid_names_and_collisions_and_runs_only_when_asked_to
     assert!(invalid(replacing("x", "a/b", false), &x).contains("can't be a name"));
     assert!(invalid(replacing("x.txt", "", true), &x).contains("can't be a name"));
     assert!(invalid(numbered("x", 300), &x).contains("at most 255"));
-    assert!(invalid(numbered("x", 1), &files.join("gone")).contains("No such file"));
+    assert!(invalid(numbered("x", 1), &files.join("gone")).contains("(os error 2)"));
 
     let refused = run(
         &mut engine,
@@ -535,6 +535,7 @@ fn a_batch_rename_refuses_once_its_preview_is_out_of_date() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_batch_rename_reports_each_item_and_undoes_only_those_it_renamed() {
     use std::os::unix::fs::PermissionsExt;

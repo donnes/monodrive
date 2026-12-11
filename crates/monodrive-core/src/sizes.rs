@@ -120,7 +120,7 @@ pub(crate) fn gated() -> Vec<PathBuf> {
         return Vec::new();
     };
     // Real paths, as the walk guards them.
-    let real = std::fs::canonicalize(&home).ok();
+    let real = crate::paths::canonical(&home).ok();
     let home = real.as_deref().and_then(Path::to_str).unwrap_or(&home);
     paths(fsearch::gated(home))
 }
@@ -205,9 +205,7 @@ pub(crate) fn walk(
     stopped: &mut dyn FnMut() -> bool,
     met: &mut dyn FnMut(Met),
 ) -> Result<bool, String> {
-    let root = folder
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    let root = crate::paths::canonical(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let root_meta = std::fs::symlink_metadata(&root).ok();
     if root_meta
         .as_ref()
@@ -428,6 +426,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::os_ext::PermissionsExt;
 
     fn write(path: &Path, bytes: usize) {
@@ -442,35 +441,50 @@ mod tests {
         write(&root.join("a.txt"), 10);
         write(&root.join("sub/b.txt"), 20);
         write(&root.join("sub/deeper/c.txt"), 30);
-        std::fs::hard_link(root.join("a.txt"), root.join("sub/a-again.txt")).unwrap();
-        // A link to a big folder outside counts as one small link.
-        write(&dir.path().join("outside/big.bin"), 10_000);
-        std::os::unix::fs::symlink(dir.path().join("outside"), root.join("outside")).unwrap();
-        // One it can't list, and one it can list but not look inside.
-        let (locked, listed) = (root.join("locked"), root.join("listed"));
-        write(&locked.join("secret.txt"), 5_000);
-        write(&listed.join("hidden.txt"), 123);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        std::fs::set_permissions(&listed, std::fs::Permissions::from_mode(0o400)).unwrap();
+        #[cfg(unix)]
+        let (locked, listed) = {
+            std::fs::hard_link(root.join("a.txt"), root.join("sub/a-again.txt")).unwrap();
+            // A link to a big folder outside counts as one small link.
+            write(&dir.path().join("outside/big.bin"), 10_000);
+            std::os::unix::fs::symlink(dir.path().join("outside"), root.join("outside")).unwrap();
+            // One it can't list, and one it can list but not look inside.
+            let (locked, listed) = (root.join("locked"), root.join("listed"));
+            write(&locked.join("secret.txt"), 5_000);
+            write(&listed.join("hidden.txt"), 123);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(&listed, std::fs::Permissions::from_mode(0o400)).unwrap();
+            (locked, listed)
+        };
 
         let size = measure(&root, &AtomicBool::new(false), None);
+        #[cfg(unix)]
         for folder in [&locked, &listed] {
             std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let size = size.unwrap();
-        let link = std::fs::symlink_metadata(root.join("outside"))
-            .unwrap()
-            .len();
-        assert_eq!(size.bytes, 60 + link);
-        assert_eq!((size.files, size.folders, size.unreadable), (4, 4, 2));
+        #[cfg(unix)]
+        {
+            let link = std::fs::symlink_metadata(root.join("outside"))
+                .unwrap()
+                .len();
+            assert_eq!(size.bytes, 60 + link);
+            assert_eq!((size.files, size.folders, size.unreadable), (4, 4, 2));
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            (size.bytes, size.files, size.folders, size.unreadable),
+            (60, 3, 2, 0)
+        );
         assert!(size.on_disk > 0 && size.complete);
 
         let file = root.join("a.txt");
         let refused = measure(&file, &AtomicBool::new(false), None).unwrap_err();
+        #[cfg(unix)]
         assert_eq!(
             refused,
             format!("{}: Not a directory (os error 20)", file.display())
         );
+        assert!(refused.starts_with(&format!("{}: ", file.display())));
     }
 
     #[cfg(target_os = "macos")]

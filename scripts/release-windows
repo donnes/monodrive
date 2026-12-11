@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Builds a release Monodrive for Windows and packs it with its installer.
+# .github/workflows/release.yml runs this in Git Bash; running it here
+# publishes nothing.
+#
+#   scripts/release-windows <version>
+#     target/release/dist/Monodrive-<version>-windows-<arch>.zip and its .sha256
+#
+# The ZIP holds one folder with monodrive.exe and install.ps1, which puts it
+# in %LOCALAPPDATA%\Programs\Monodrive with a Start menu shortcut.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: scripts/release-windows <version>" >&2
+  exit 2
+fi
+version=$1
+
+MONODRIVE_VERSION=$version cargo build -p monodrive --release --locked
+binary=target/release/monodrive.exe
+
+# --version opens no window, so it doesn't start the index.
+reported=$("$binary" --version | tr -d '\r')
+if [[ "$reported" != "Monodrive $version" ]]; then
+  echo "the binary reports \"$reported\", expected \"Monodrive $version\"" >&2
+  exit 1
+fi
+
+dist=target/release/dist
+arch=$(rustc -vV | sed -n 's/^host: \([^-]*\)-.*/\1/p')
+name=Monodrive-$version-windows-$arch
+rm -rf "${dist:?}/$name" "$dist/$name.zip"
+mkdir -p "$dist/$name"
+cp "$binary" packaging/windows/install.ps1 "$dist/$name/"
+(cd "$dist" && powershell.exe -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'")
+rm -rf "${dist:?}/$name"
+(cd "$dist" && sha256sum "$name.zip" > "$name.zip.sha256")
+echo "$dist/$name.zip"

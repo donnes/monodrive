@@ -265,10 +265,18 @@ pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<V
         if name == b".DS_Store"
             || name == b".localized"
             || is_volume_trash(name)
-            || (!show_hidden && name.first() == Some(&b'.'))
+            || (!show_hidden && (name.first() == Some(&b'.') || hidden_by_flag(item.flags)))
         {
             return Ok(());
         }
+        // The Recycle Bin keeps each item's name in its `$I…` record.
+        #[cfg(windows)]
+        let trashed = {
+            if crate::disk::in_recycle_bin(dir) && !name.starts_with(b"$R") {
+                return Ok(());
+            }
+            crate::disk::trashed_name(&dir.join(std::ffi::OsStr::from_bytes(name)))
+        };
         // Sized once: `join` copies `dir` and then grows to fit the name.
         let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + name.len());
         path.push(dir);
@@ -276,7 +284,10 @@ pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<V
         path.push(std::ffi::OsStr::from_bytes(name));
         entries.push(Entry {
             path,
+            #[cfg(unix)]
             name: String::from_utf8_lossy(name).into_owned(),
+            #[cfg(windows)]
+            name: trashed.unwrap_or_else(|| String::from_utf8_lossy(name).into_owned()),
             kind: item.kind,
             size: item.size,
             modified: u64::try_from(item.modified.0).unwrap_or(0),
@@ -306,6 +317,16 @@ pub(crate) struct Item<'a> {
     /// `st_flags`, which only macOS has.
     pub flags: u32,
     pub inode: u64,
+}
+
+/// The flag that hides an item: Finder's `UF_HIDDEN`, which Windows' hidden
+/// attribute sets too.
+const UF_HIDDEN: u32 = 0x8000;
+
+/// Windows hides what its hidden attribute marks; Finder shows what only
+/// `UF_HIDDEN` hides in a listing, so macOS doesn't.
+fn hidden_by_flag(flags: u32) -> bool {
+    cfg!(windows) && flags & UF_HIDDEN != 0
 }
 
 #[cfg_attr(target_os = "macos", path = "entries/macos.rs")]
@@ -397,18 +418,21 @@ mod tests {
         }
         std::fs::create_dir(dir.path().join("folder")).unwrap();
         std::fs::write(dir.path().join("Ünïcødé ✓.md"), "hello").unwrap();
-        std::os::unix::fs::symlink("folder", dir.path().join("to folder")).unwrap();
-        std::os::unix::fs::symlink("nowhere", dir.path().join("broken")).unwrap();
-        let fifo = std::ffi::CString::new(
-            dir.path()
-                .join("pipe")
-                .into_os_string()
-                .into_encoded_bytes(),
-        );
-        // SAFETY: a NUL-terminated path that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(fifo.unwrap().as_ptr(), 0o644) }, 0);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("folder", dir.path().join("to folder")).unwrap();
+            std::os::unix::fs::symlink("nowhere", dir.path().join("broken")).unwrap();
+            let fifo = std::ffi::CString::new(
+                dir.path()
+                    .join("pipe")
+                    .into_os_string()
+                    .into_encoded_bytes(),
+            );
+            // SAFETY: a NUL-terminated path that outlives the call.
+            assert_eq!(unsafe { libc::mkfifo(fifo.unwrap().as_ptr(), 0o644) }, 0);
+        }
         let listed = list_dir(dir.path(), true, Sort::default()).unwrap();
-        assert_eq!(listed.len(), 4_005);
+        assert_eq!(listed.len(), if cfg!(unix) { 4_005 } else { 4_002 });
         for entry in &listed {
             let by_lstat = entry_at(&entry.path).unwrap();
             assert_eq!(entry.name, by_lstat.name);
@@ -424,9 +448,12 @@ mod tests {
         }
         let kind = |name: &str| listed.iter().find(|e| e.name == name).unwrap().kind;
         assert_eq!(kind("folder"), Kind::Dir);
-        assert_eq!(kind("to folder"), Kind::Link);
-        assert_eq!(kind("broken"), Kind::Link);
-        assert_eq!(kind("pipe"), Kind::Other);
+        #[cfg(unix)]
+        {
+            assert_eq!(kind("to folder"), Kind::Link);
+            assert_eq!(kind("broken"), Kind::Link);
+            assert_eq!(kind("pipe"), Kind::Other);
+        }
         // Outside the cloud, fileproviderd has nothing to say about a folder.
         assert_eq!(partly_downloaded(&listed), HashSet::new());
     }

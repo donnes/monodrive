@@ -58,6 +58,11 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 # builds it.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
+[target.'cfg(windows)'.dependencies]
+# Puts files on the clipboard as Explorer does, reads the ones it copies, and
+# draws Explorer's icons.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Pins the traffic lights to Monocode's spacing, sets the app's icon, draws Finder's icons, puts
 # files on the pasteboard, hands them to Finder and Terminal, previews

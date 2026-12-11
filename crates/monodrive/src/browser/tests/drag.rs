@@ -228,7 +228,9 @@ fn a_drop_on_the_other_panes_space_and_on_a_crumb_goes_to_that_folder(cx: &mut T
     let mut owned = own(cx);
     let (browser, cx) = browse(&project, cx);
     // The right pane in docs, the keys back on the left's a.txt.
-    press(cx, "cmd-alt-s alt-up cmd-down shift-tab");
+    press(cx, "cmd-alt-s");
+    press(cx, FIRST);
+    press(cx, "cmd-down shift-tab");
     draw(cx);
     let (left, right) = browser.read_with(cx, |b, _| {
         let tab = &b.tabs[b.active];
@@ -254,7 +256,7 @@ fn a_drop_on_the_other_panes_space_and_on_a_crumb_goes_to_that_folder(cx: &mut T
     assert!(project.join("docs/a.txt").exists());
 
     // Back up with a crumb, one level above the folder the left pane shows.
-    let crumb = project.components().count() - 2;
+    let crumb = project.ancestors().count() - 2;
     let at = cx
         .debug_bounds(format!("crumb-{crumb}").leak())
         .unwrap()

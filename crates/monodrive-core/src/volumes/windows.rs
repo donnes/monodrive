@@ -6,8 +6,6 @@ use super::{Volume, VolumeId};
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
@@ -79,21 +77,24 @@ pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
     ))
 }
 
-/// Calls `changed` on its own thread when a drive letter comes or goes.
-/// Dropping it stops the thread.
+/// Calls `changed` on its own thread when a drive letter comes or goes, by
+/// asking for the letters every couple of seconds. Dropping it stops the
+/// thread.
 pub struct Watch {
-    stop: Arc<AtomicBool>,
+    _stop: std::sync::mpsc::Sender<()>,
 }
 
 pub fn watch(changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
     std::thread::Builder::new()
         .name("monodrive-drives".into())
         .spawn(move || {
+            // SAFETY: GetLogicalDrives has no preconditions.
             let mut last = unsafe { GetLogicalDrives() };
-            while !stopped.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_secs(2));
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(std::time::Duration::from_secs(2))
+            {
+                // SAFETY: as above.
                 let now = unsafe { GetLogicalDrives() };
                 if now != last {
                     last = now;
@@ -101,11 +102,5 @@ pub fn watch(changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
                 }
             }
         })?;
-    Ok(Watch { stop })
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+    Ok(Watch { _stop: stop })
 }

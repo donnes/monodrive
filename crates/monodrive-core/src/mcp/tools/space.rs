@@ -899,7 +899,10 @@ fn preview(path: &str, trash: &[String], timeout: u64) -> Result<Cleanup, ToolEr
             let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
                 return Err(format!("{}: not a file.", path.display()));
             };
-            Ok((folder.canonicalize().map_err(fail)?.join(name), meta.len()))
+            Ok((
+                crate::paths::canonical(folder).map_err(fail)?.join(name),
+                meta.len(),
+            ))
         })
         .collect::<Result<Vec<_>, String>>()?
         .into_iter()

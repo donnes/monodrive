@@ -1361,7 +1361,10 @@ pub fn check_worktrees(
 
 /// A repository's own checkout: Git knows it, and it isn't a linked worktree.
 fn is_main_checkout(git: &Git, dir: &Path) -> bool {
-    let (Ok(common), Ok(real)) = (worktrees::common_dir(git, dir), dir.canonicalize()) else {
+    let (Ok(common), Ok(real)) = (
+        worktrees::common_dir(git, dir),
+        crate::paths::canonical(dir),
+    ) else {
         return false;
     };
     common == real.join(".git")

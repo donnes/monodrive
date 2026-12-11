@@ -4,7 +4,7 @@
 
 use super::inspector::Fake;
 use super::places::world;
-use super::{click, folder, in_pane, on_pane, press, shown, toast};
+use super::{FIRST, click, folder, in_pane, on_pane, press, shown, toast};
 use crate::browser::facts::READ_DELAY;
 use crate::browser::*;
 use crate::downloads;
@@ -155,7 +155,8 @@ fn a_download_that_fails_says_why_and_tries_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn download_and_remove_download_run_only_where_they_apply(cx: &mut TestAppContext) {
     let mut t = cloud(cx);
-    press(t.cx, "alt-up down down");
+    press(t.cx, FIRST);
+    press(t.cx, "down down");
     assert_eq!(shown(&t.browser, t.cx).1, ["a.txt"]);
     // Downloaded and in a cloud folder.
     assert!(!t.can(&Download));
@@ -175,7 +176,8 @@ fn download_and_remove_download_run_only_where_they_apply(cx: &mut TestAppContex
     t.check();
     // Not downloaded: the reverse.
     t.placeholder("a.txt");
-    press(t.cx, "alt-up down down");
+    press(t.cx, FIRST);
+    press(t.cx, "down down");
     assert!(t.can(&Download));
     assert!(!t.can(&RemoveDownload));
     // The cloud folder itself is never offered.
@@ -194,7 +196,8 @@ fn download_and_remove_download_run_only_where_they_apply(cx: &mut TestAppContex
 fn opening_what_isnt_downloaded_downloads_it_then_opens_it(cx: &mut TestAppContext) {
     let mut t = cloud(cx);
     let a = t.placeholder("a.txt");
-    press(t.cx, "alt-up down down cmd-i");
+    press(t.cx, FIRST);
+    press(t.cx, "down down cmd-i");
     t.cx.executor().advance_clock(READ_DELAY);
     t.cx.run_until_parked();
     t.draw();
@@ -227,7 +230,7 @@ fn opening_a_package_that_isnt_downloaded_downloads_it_first(cx: &mut TestAppCon
     on_pane(&t.browser, t.cx, |pane, cx| pane.reload(cx));
     t.cx.run_until_parked();
     let deck = t.placeholder("Deck.app");
-    press(t.cx, "alt-up");
+    press(t.cx, FIRST);
     assert_eq!(shown(&t.browser, t.cx).1, ["Deck.app"]);
     press(t.cx, "cmd-down");
     assert_eq!(t.asked(), std::slice::from_ref(&deck));

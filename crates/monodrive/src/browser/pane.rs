@@ -2118,13 +2118,20 @@ impl Pane {
 /// What a level of a path is called. The root is the startup disk, named as
 /// the platform names it unlabeled.
 pub(in crate::browser) fn level_name(path: &Path) -> String {
+    #[cfg(windows)]
+    if monodrive_core::disk::in_recycle_bin(path) {
+        return "Recycle Bin".into();
+    }
     let root = if cfg!(target_os = "macos") {
         "Macintosh HD"
     } else {
         "File System"
     };
     path.file_name().map_or_else(
-        || root.to_string(),
+        || match path.to_string_lossy().trim_end_matches('\\') {
+            drive if cfg!(windows) && !drive.is_empty() => drive.to_string(),
+            _ => root.to_string(),
+        },
         |name| name.to_string_lossy().into_owned(),
     )
 }

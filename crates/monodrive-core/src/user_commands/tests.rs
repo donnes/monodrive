@@ -1,10 +1,16 @@
 use super::*;
-use crate::{ops, places};
+#[cfg(unix)]
+use crate::ops;
+use crate::places;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 
 /// A temp folder and its real path, so `pwd -P` matches it.
 use crate::worktrees::tests::real_tempdir;
 
+#[cfg(unix)]
 /// A shell script fixture. Each is written for the test that runs it.
 pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
@@ -13,11 +19,13 @@ pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 /// A FIFO fixtures block on. Dropping it opens it both ways, which frees
 /// any fixture still waiting, so a failed test leaves no process behind that
 /// nothing can reach once its temp folder is gone.
 pub(crate) struct Fifo(PathBuf);
 
+#[cfg(unix)]
 impl std::ops::Deref for Fifo {
     type Target = Path;
     fn deref(&self) -> &Path {
@@ -25,12 +33,14 @@ impl std::ops::Deref for Fifo {
     }
 }
 
+#[cfg(unix)]
 impl AsRef<Path> for Fifo {
     fn as_ref(&self) -> &Path {
         &self.0
     }
 }
 
+#[cfg(unix)]
 impl Drop for Fifo {
     fn drop(&mut self) {
         let open = |read| {
@@ -44,6 +54,7 @@ impl Drop for Fifo {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn fifo(path: &Path) -> Fifo {
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: a valid C string.
@@ -51,6 +62,7 @@ pub(crate) fn fifo(path: &Path) -> Fifo {
     Fifo(path.into())
 }
 
+#[cfg(unix)]
 /// Whether anything has the FIFO open, or is waiting to, for reading. The
 /// fixtures block reading one nobody writes, so this says whether any of
 /// them is left.
@@ -75,6 +87,7 @@ fn definition(program: &Path, args: &[&str]) -> Definition {
     }
 }
 
+#[cfg(unix)]
 /// Starts `plan` as the owner does, returning the registry and the socket
 /// a run's end wakes.
 fn start(plan: Plan) -> (Arc<Runs>, UnixStream, u64) {
@@ -84,16 +97,19 @@ fn start(plan: Plan) -> (Arc<Runs>, UnixStream, u64) {
     (runs, woken, id)
 }
 
+#[cfg(unix)]
 fn ended(runs: &Runs, mut woken: UnixStream, id: u64) -> Run {
     woken.read_exact(&mut [0]).unwrap();
     runs.list().into_iter().find(|run| run.id == id).unwrap()
 }
 
+#[cfg(unix)]
 fn run(plan: Plan) -> Run {
     let (runs, woken, id) = start(plan);
     ended(&runs, woken, id)
 }
 
+#[cfg(unix)]
 /// Splits what an argv-printing fixture printed, an argument and a NUL
 /// each.
 fn printed(run: &Run) -> Vec<String> {
@@ -104,6 +120,7 @@ fn printed(run: &Run) -> Vec<String> {
     args
 }
 
+#[cfg(unix)]
 const ODD_NAMES: [&str; 10] = [
     "with space.txt",
     "new\nline.txt",
@@ -117,6 +134,7 @@ const ODD_NAMES: [&str; 10] = [
     "*glob?.txt",
 ];
 
+#[cfg(unix)]
 #[test]
 fn odd_names_reach_the_program_byte_for_byte_as_their_own_arguments() {
     let (_dir, dir) = real_tempdir();
@@ -160,6 +178,7 @@ fn odd_names_reach_the_program_byte_for_byte_as_their_own_arguments() {
     assert!(!dir.join("pwned").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn preview_finds_the_program_checks_the_selection_and_picks_the_folder() {
     let (_dir, dir) = real_tempdir();
@@ -258,9 +277,18 @@ fn preview_finds_the_program_checks_the_selection_and_picks_the_folder() {
     }
 }
 
+/// `path` made absolute where Windows needs a drive for that.
+fn absolute(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        format!("C:{path}").into()
+    } else {
+        path.into()
+    }
+}
+
 #[test]
 fn definitions_are_checked_when_saved() {
-    let sh = Path::new("/bin/sh");
+    let sh = &absolute("/bin/sh");
     let with = |change: &dyn Fn(&mut Definition)| {
         let mut definition = definition(sh, &[PATHS]);
         change(&mut definition);
@@ -300,7 +328,7 @@ fn definitions_are_checked_when_saved() {
         ),
         (
             &|d| {
-                d.program = "/usr/bin/osascript".into();
+                d.program = absolute("/usr/bin/osascript");
                 d.args = vec!["-e".into(), PATHS.into()];
             },
             code,
@@ -342,7 +370,7 @@ fn definitions_persist_in_places_json_and_concurrent_saves_all_survive() {
     assert_eq!(first.commands(), Ok(Vec::new()));
     let optimize = Definition {
         name: "Optimize".into(),
-        cwd: Cwd::Folder("/tmp".into()),
+        cwd: Cwd::Folder(absolute("/tmp")),
         sources: Sources::Files,
         ..definition("oxipng".as_ref(), &["-o", "4", PATHS])
     };
@@ -350,7 +378,7 @@ fn definitions_persist_in_places_json_and_concurrent_saves_all_survive() {
     first
         .save_command(Definition {
             name: "Open".into(),
-            ..definition("/usr/bin/open".as_ref(), &[PATHS])
+            ..definition(&absolute("/usr/bin/open"), &[PATHS])
         })
         .unwrap();
     // Saving under a name replaces that command where it is.
@@ -370,7 +398,8 @@ fn definitions_persist_in_places_json_and_concurrent_saves_all_survive() {
     assert_eq!(names(&first), ["Optimize", "Open"]);
     assert_eq!(first.command("Optimize"), Ok(edited));
     let json = std::fs::read_to_string(&first.places).unwrap();
-    assert!(json.contains("\"folder\": \"/tmp\""), "{json}");
+    let folder = serde_json::to_string(&absolute("/tmp")).unwrap();
+    assert!(json.contains(&format!("\"folder\": {folder}")), "{json}");
     assert!(json.contains("\"sources\": \"files\""), "{json}");
 
     let bad = definition("".as_ref(), &[]);
@@ -397,7 +426,7 @@ fn definitions_persist_in_places_json_and_concurrent_saves_all_survive() {
                 for n in 0..5 {
                     let command = Definition {
                         name: format!("c{t}-{n}"),
-                        ..definition("/bin/echo".as_ref(), &[PATHS])
+                        ..definition(&absolute("/bin/echo"), &[PATHS])
                     };
                     store.save_command(command).unwrap();
                     store.pin(dir, None, &[]).unwrap();
@@ -410,6 +439,7 @@ fn definitions_persist_in_places_json_and_concurrent_saves_all_survive() {
     assert!(favorites.iter().any(|place| place.favorite.path == dir));
 }
 
+#[cfg(unix)]
 #[test]
 fn cancel_stops_the_whole_group_after_the_grace_and_nothing_else() {
     let (_dir, dir) = real_tempdir();
@@ -470,6 +500,7 @@ fn cancel_stops_the_whole_group_after_the_grace_and_nothing_else() {
     assert_eq!(bystander.wait().unwrap().code(), Some(7));
 }
 
+#[cfg(unix)]
 #[test]
 fn what_a_command_leaves_running_in_its_group_stops_when_it_exits() {
     let (_dir, dir) = real_tempdir();
@@ -503,6 +534,7 @@ fn what_a_command_leaves_running_in_its_group_stops_when_it_exits() {
     assert!(!has_reader(&hold), "the grandchild is gone");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_timeout_stops_its_invocation_and_the_others_still_run() {
     let (_dir, dir) = real_tempdir();
@@ -542,6 +574,7 @@ fn a_timeout_stops_its_invocation_and_the_others_still_run() {
     assert!(!has_reader(&hold));
 }
 
+#[cfg(unix)]
 #[test]
 fn output_keeps_its_start_and_end_within_the_limit() {
     let (_dir, dir) = real_tempdir();
@@ -572,6 +605,7 @@ fn output_keeps_its_start_and_end_within_the_limit() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_that_cant_start_says_why_and_the_run_fails() {
     let (_dir, dir) = real_tempdir();
@@ -590,6 +624,7 @@ fn a_program_that_cant_start_says_why_and_the_run_fails() {
     assert!(why.starts_with("Couldn't run"), "{why}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_resent_request_returns_its_run_instead_of_starting_another() {
     let (_dir, dir) = real_tempdir();
@@ -610,6 +645,7 @@ fn a_resent_request_returns_its_run_instead_of_starting_another() {
     assert_eq!(runs.cancel(7), Err("No run 7.".into()));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_owner_runs_only_saved_commands_and_agents_only_when_allowed() {
     let (_dir, dir) = real_tempdir();

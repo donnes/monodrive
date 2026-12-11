@@ -1,6 +1,6 @@
 //! Finds newer releases on GitHub and installs one over the running app,
 //! each platform from its own download: the signed disk image on macOS, the
-//! tarball on Linux.
+//! tarball on Linux, the ZIP on Windows.
 
 #[cfg_attr(target_os = "macos", path = "updates/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "updates/linux.rs")]
@@ -10,13 +10,17 @@ mod platform;
 pub use platform::{install, installed_app, restart_into};
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
-#[cfg(unix)]
-use std::{
-    fs::File,
-    io::{Read, Write},
-    path::Path,
-    process::{Child, Stdio},
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+/// The curl the system ships: in /usr/bin on macOS and Linux, and in
+/// Windows' System32, which is on its PATH, since Windows 10.
+const CURL: &str = if cfg!(windows) {
+    "curl.exe"
+} else {
+    "/usr/bin/curl"
 };
 
 const RELEASES: &str = "https://api.github.com/repos/donnes/monodrive/releases?per_page=100";
@@ -98,7 +102,7 @@ struct Asset {
 /// The releases on `channel` newer than this build, newest first. Blocks on
 /// the network, so call it off the UI thread.
 pub fn pending(channel: Channel) -> Result<Vec<Release>, String> {
-    let listed = run(Command::new("/usr/bin/curl").args([
+    let listed = run(Command::new(CURL).args([
         "--fail",
         "--silent",
         "--show-error",
@@ -216,9 +220,8 @@ pub fn saved_channel() -> Channel {
 
 /// Saves the download to `to`. curl writes it to a pipe, so the bytes can be
 /// counted as they arrive.
-#[cfg(unix)]
 fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
-    let mut curl = Command::new("/usr/bin/curl")
+    let mut curl = Command::new(CURL)
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https"])
         .arg(&release.download)
@@ -251,7 +254,6 @@ fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Resu
 
 /// Writes what `child` prints to `to`, telling `arrived` the bytes so far
 /// after each read.
-#[cfg(unix)]
 fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<(), String> {
     let mut output = child.stdout.take().ok_or("curl printed nothing.")?;
     let mut file = File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -275,7 +277,6 @@ fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<()
     clippy::disallowed_methods,
     reason = "Only the updater's own downloads and the app it just replaced come here, none of them the user's files."
 )]
-#[cfg(unix)]
 fn clear(path: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

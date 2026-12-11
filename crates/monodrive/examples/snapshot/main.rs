@@ -1299,9 +1299,12 @@ fn fill(dir: &Path) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(root.join(folder))?;
     }
     // An empty bundle would draw as a broken app; a link draws the real one.
-    let app = root.join("Calculator.app");
-    if app.symlink_metadata().is_err() {
-        std::os::unix::fs::symlink("/System/Applications/Calculator.app", app)?;
+    #[cfg(unix)]
+    {
+        let app = root.join("Calculator.app");
+        if app.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink("/System/Applications/Calculator.app", app)?;
+        }
     }
     let project = root.join("monodrive");
     for folder in ["crates/monodrive", "crates/monodrive-core", "docs"] {

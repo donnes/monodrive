@@ -15,6 +15,9 @@ use std::sync::OnceLock;
 /// are part of the title bar's row.
 pub const REACH: f32 = 0.;
 
+/// Room between the title bar's last control and the window's edge.
+pub const TRAILING: f32 = 12.;
+
 pub fn pin(_window: &Window, _title_bar_height: f32) {}
 
 /// How far in from the window's edge a press resizes it.

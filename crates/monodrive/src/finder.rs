@@ -291,12 +291,15 @@ mod tests {
 
     #[test]
     fn the_share_extension_url_gives_back_its_paths_and_nothing_else_does() {
-        let url = "monodrive://localsend?path=/Users/me/a%20b%2Bc%26d.txt&path=/Users/me/relat%C3%B3rio&path=notes.txt";
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let url = format!(
+            "monodrive://localsend?path={root}/Users/me/a%20b%2Bc%26d.txt&path={root}/Users/me/relat%C3%B3rio&path=notes.txt"
+        );
         assert_eq!(
-            to_send(url),
+            to_send(&url),
             Some(vec![
-                PathBuf::from("/Users/me/a b+c&d.txt"),
-                PathBuf::from("/Users/me/relatório"),
+                PathBuf::from(format!("{root}/Users/me/a b+c&d.txt")),
+                PathBuf::from(format!("{root}/Users/me/relatório")),
             ])
         );
         assert_eq!(to_send("file:///Users/me/a.txt"), None);

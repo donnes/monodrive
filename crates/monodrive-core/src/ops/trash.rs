@@ -50,10 +50,16 @@ fn items_in(trash: &Path) -> Result<Vec<TrashItem>, String> {
         };
         format!("{}: {why}", trash.display())
     };
+    // A Recycle Bin's records sit beside its items.
+    #[cfg(windows)]
+    let records = disk::in_recycle_bin(trash);
+    #[cfg(not(windows))]
+    let records = false;
     Ok(std::fs::read_dir(trash)
         .map_err(fail)?
         .filter_map(Result::ok)
         .filter(|item| item.file_name() != ".DS_Store")
+        .filter(|item| !records || item.file_name().as_encoded_bytes().starts_with(b"$R"))
         .filter_map(|item| {
             let path = item.path();
             let id = disk::id(&path)?;

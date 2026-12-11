@@ -361,13 +361,9 @@ pub fn all() -> Vec<Command> {
         ),
         on(
             &[Scope::Selection, Scope::Sidebar],
-            separated(command(
-                "Open",
-                File,
-                &["cmd-down", "cmd-o"],
-                BROWSER,
-                || Box::new(OpenSelected),
-            )),
+            separated(command("Open", File, OPEN_KEYS, BROWSER, || {
+                Box::new(OpenSelected)
+            })),
         ),
         // In the window's own menu, since which apps depends on the selection.
         on(
@@ -510,10 +506,10 @@ pub fn all() -> Vec<Command> {
                 || Box::new(NewFolderWithSelection),
             )),
         ),
-        // Return renames, as in Finder; → and ⌘↓ still go in.
+        // Return renames, as in Finder (F2 on Windows); → and ⌘↓ still go in.
         on(
             SELECTION,
-            command("Rename", File, &["enter"], LIST, || Box::new(Rename)),
+            command("Rename", File, RENAME_KEYS, LIST, || Box::new(Rename)),
         ),
         on(
             SELECTION,
@@ -588,7 +584,7 @@ pub fn all() -> Vec<Command> {
             destructive(separated(command(
                 "Move to Trash",
                 File,
-                &["cmd-backspace"],
+                TRASH_KEYS,
                 LIST,
                 || Box::new(MoveToTrash),
             ))),
@@ -643,9 +639,9 @@ pub fn all() -> Vec<Command> {
                 Box::new(CopyPath)
             })),
         ),
-        command("Back", Go, &["cmd-["], BROWSER, || Box::new(Back)),
-        command("Forward", Go, &["cmd-]"], BROWSER, || Box::new(Forward)),
-        command("Enclosing Folder", Go, &["cmd-up"], BROWSER, || {
+        command("Back", Go, BACK_KEYS, BROWSER, || Box::new(Back)),
+        command("Forward", Go, FORWARD_KEYS, BROWSER, || Box::new(Forward)),
+        command("Enclosing Folder", Go, ENCLOSING_KEYS, BROWSER, || {
             Box::new(EnclosingFolder)
         }),
         separated(command("Overview", Go, &["cmd-alt-o"], BROWSER, || {
@@ -851,6 +847,7 @@ pub fn all() -> Vec<Command> {
         keys_only: true,
         ..command(title, Go, keys, BROWSER, action)
     }));
+
     let absent = if cfg!(target_os = "macos") {
         Vec::new()
     } else {
@@ -869,9 +866,37 @@ pub(crate) const QUICK_LOOK: &str = if cfg!(target_os = "macos") {
     "Preview"
 };
 
+/// Explorer's keys on Windows, as well as Finder's: Enter opens, F2
+/// renames, Delete moves to the Recycle Bin, Alt+arrows go back, forward
+/// and up.
+const OPEN_KEYS: &[&str] = &["cmd-down", "cmd-o"];
+const RENAME_KEYS: &[&str] = if cfg!(windows) { &["f2"] } else { &["enter"] };
+const TRASH_KEYS: &[&str] = if cfg!(windows) {
+    &["delete", "cmd-backspace"]
+} else {
+    &["cmd-backspace"]
+};
+const BACK_KEYS: &[&str] = if cfg!(windows) {
+    &["alt-left", "cmd-["]
+} else {
+    &["cmd-["]
+};
+const FORWARD_KEYS: &[&str] = if cfg!(windows) {
+    &["alt-right", "cmd-]"]
+} else {
+    &["cmd-]"]
+};
+const ENCLOSING_KEYS: &[&str] = if cfg!(windows) {
+    &["alt-up", "cmd-up"]
+} else {
+    &["cmd-up"]
+};
+
 /// Go's command for the startup disk, named as the platform names it.
 const COMPUTER: &str = if cfg!(target_os = "macos") {
     "Macintosh HD"
+} else if cfg!(windows) {
+    "Startup Disk"
 } else {
     "File System"
 };
@@ -1044,7 +1069,7 @@ fn linux_label(keys: &str) -> String {
                 (m.control, "Ctrl+"),
                 (m.alt, "Alt+"),
                 (m.shift, "Shift+"),
-                (m.platform, "Super+"),
+                (m.platform, if cfg!(windows) { "Win+" } else { "Super+" }),
             ] {
                 if on {
                     out.push_str(name);

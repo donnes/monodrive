@@ -125,7 +125,9 @@ impl Session {
     ) -> std::io::Result<(Vec<Entry>, Option<String>)> {
         let meta = std::fs::metadata(folder)?;
         let (id, modified) = (FileId::of(&meta), meta.modified()?);
-        let reuse = page.offset > 0
+        // NTFS moves a folder's time on only some while after its items change.
+        let reuse = cfg!(unix)
+            && page.offset > 0
             && matches!(order.by, entries::SortBy::Name | entries::SortBy::Kind)
             && self.listed.as_ref().is_some_and(|listed| {
                 listed.folder == folder

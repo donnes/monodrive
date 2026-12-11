@@ -2,7 +2,8 @@
 //! other apps paste what Monodrive copies, and the other way round. GPUI's
 //! clipboard reads paths but can't write them. On macOS that's one file URL
 //! an item on the pasteboard; on Linux a `text/uri-list` on the Wayland
-//! clipboard, through wl-clipboard. Windows keeps them in this process.
+//! clipboard, through wl-clipboard; on Windows a `CF_HDROP`, as Explorer
+//! puts them there.
 
 use gpui::{Image, ImageFormat};
 

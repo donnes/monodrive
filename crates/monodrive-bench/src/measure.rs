@@ -56,7 +56,7 @@ impl Usage {
 }
 
 #[cfg(target_os = "macos")]
-fn usage(pid: libc::pid_t) -> Option<Usage> {
+fn usage(pid: u32) -> Option<Usage> {
     use std::sync::OnceLock;
     // `ri_user_time` and `ri_system_time` are in Mach ticks, which aren't
     // nanoseconds on Apple silicon.
@@ -80,7 +80,7 @@ fn usage(pid: libc::pid_t) -> Option<Usage> {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let read = unsafe {
         libc::proc_pid_rusage(
-            pid,
+            pid as libc::pid_t,
             libc::RUSAGE_INFO_V4,
             (&raw mut info).cast::<libc::rusage_info_t>(),
         )
@@ -92,10 +92,10 @@ fn usage(pid: libc::pid_t) -> Option<Usage> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-fn usage(pid: libc::pid_t) -> Option<Usage> {
+#[cfg(target_os = "linux")]
+fn usage(pid: u32) -> Option<Usage> {
     // Linux has no counters without perf_event_open; CPU time only.
-    (pid == std::process::id() as libc::pid_t).then(|| {
+    (pid == std::process::id()).then(|| {
         // SAFETY: an all-zero rusage is valid, and the call writes only into it.
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
         unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
@@ -107,13 +107,18 @@ fn usage(pid: libc::pid_t) -> Option<Usage> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn usage(_pid: u32) -> Option<Usage> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn nanos(time: libc::timeval) -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1_000
 }
 
 fn own() -> Usage {
-    usage(std::process::id() as libc::pid_t).unwrap_or(Usage {
+    usage(std::process::id()).unwrap_or(Usage {
         cpu_ns: 0,
         instructions: 0,
         cycles: 0,
@@ -132,11 +137,11 @@ pub fn here<T>(work: impl FnOnce() -> T) -> (Sample, T) {
 /// Times `work`, which waits on the running process `pid`, such as a server
 /// answering a request, and counts what `pid` did meanwhile.
 pub fn served<T>(pid: u32, work: impl FnOnce() -> T) -> (Sample, T) {
-    let before = usage(pid as libc::pid_t);
+    let before = usage(pid);
     let started = Instant::now();
     let out = work();
     let wall_ms = started.elapsed().as_secs_f64() * 1e3;
-    let sample = match (before, usage(pid as libc::pid_t)) {
+    let sample = match (before, usage(pid)) {
         (Some(before), Some(after)) => after.since(before, wall_ms),
         _ => Sample {
             wall_ms,
@@ -171,15 +176,14 @@ pub fn child(command: &mut Command) -> Result<(Sample, Ran), String> {
         pipe.read_to_end(&mut stdout)
             .map_err(|error| format!("{command:?}: {error}"))?;
     }
-    let pid = process.id() as libc::pid_t;
-    wait_unreaped(pid)?;
+    wait_unreaped(&mut process)?;
     let wall_ms = started.elapsed().as_secs_f64() * 1e3;
     let zero = Usage {
         cpu_ns: 0,
         instructions: 0,
         cycles: 0,
     };
-    let sample = match usage(pid) {
+    let sample = match usage(process.id()) {
         Some(usage) => usage.since(zero, wall_ms),
         None => Sample {
             wall_ms,
@@ -200,8 +204,11 @@ pub fn child(command: &mut Command) -> Result<(Sample, Ran), String> {
     ))
 }
 
-/// Waits for `pid` to exit without reaping it, so its usage can still be read.
-fn wait_unreaped(pid: libc::pid_t) -> Result<(), String> {
+/// Waits for `process` to exit without reaping it, so its usage can still be
+/// read.
+#[cfg(unix)]
+fn wait_unreaped(process: &mut std::process::Child) -> Result<(), String> {
+    let pid = process.id();
     loop {
         // SAFETY: an all-zero siginfo is valid, and waitid writes only into it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -223,6 +230,14 @@ fn wait_unreaped(pid: libc::pid_t) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+fn wait_unreaped(process: &mut std::process::Child) -> Result<(), String> {
+    process
+        .wait()
+        .map(drop)
+        .map_err(|error| format!("waiting for {}: {error}", process.id()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_child_is_timed_and_its_output_kept() {
-        let (sample, ran) = child(Command::new("echo").arg("hi")).unwrap();
-        assert!(ran.success && ran.stdout == b"hi\n" && sample.wall_ms > 0.);
+        let (sample, ran) = child(Command::new("git").arg("--version")).unwrap();
+        assert!(ran.success && ran.stdout.starts_with(b"git version ") && sample.wall_ms > 0.);
     }
 }

@@ -1253,8 +1253,12 @@ impl RemotePath {
 fn local_error(path: &Path, e: &std::io::Error) -> RemoteError {
     if e.kind() == ErrorKind::AlreadyExists {
         return RemoteError::Failed(format!(
-            "{}: already exists. Names that differ only by case, or in another Unicode form, \
-            are one name on this Mac.",
+            concat!(
+                "{}: already exists. Names that differ only by case, or in another Unicode form, \
+                are one name on ",
+                crate::this_computer!(),
+                "."
+            ),
             path.display()
         ));
     }

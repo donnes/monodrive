@@ -6,8 +6,22 @@ pub(super) fn engine() -> (tempfile::TempDir, PathBuf, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path().join("files");
     std::fs::create_dir(&files).unwrap();
+    // Windows' temp folder shares the user's Recycle Bin (see `disk::trash`).
+    #[cfg(windows)]
+    std::fs::create_dir_all(crate::disk::test_trash_in(dir.path())).unwrap();
     let engine = Engine::open(paths(dir.path())).unwrap();
     (dir, files, engine)
+}
+
+/// Sets `path`'s permissions where they're Unix modes; Windows has none.
+pub(super) fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    let _ = (path, mode);
 }
 
 pub(super) fn paths(dir: &Path) -> Paths {
@@ -109,6 +123,7 @@ fn rename_undoes_and_redoes_and_refuses_once_the_item_changed() {
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "new");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_undo_that_moves_nothing_leaves_the_next_undo_on_the_same_operation() {
     use std::os::unix::fs::PermissionsExt;
@@ -189,7 +204,7 @@ pub(super) fn cleanup(files: &Path, trash: &[&str]) -> Request {
 /// Real paths, as a scan reports them, holding `names`, each with `text`.
 pub(super) fn copies(names: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Engine) {
     let (dir, files, engine) = engine();
-    let files = files.canonicalize().unwrap();
+    let files = crate::paths::canonical(&files).unwrap();
     for (name, text) in names {
         std::fs::write(files.join(name), text).unwrap();
     }
@@ -208,8 +223,10 @@ fn a_duplicate_cleanup_refuses_what_changed_since_the_scan_and_undoes_in_one_ste
     let plan = cleanup(&files, &["b.txt", "c.txt", "y.md"]);
     // Edited after the scan: c.txt itself, and x.md, the only copy kept
     // beside y.md, so neither c.txt nor y.md may go.
-    std::fs::write(files.join("c.txt"), "SAME").unwrap();
-    std::fs::write(files.join("x.md"), "OTHER").unwrap();
+    for (name, text) in [("c.txt", "SAME"), ("x.md", "OTHER")] {
+        std::fs::write(files.join(name), text).unwrap();
+        modified(&files.join(name), 1_000_000_000);
+    }
 
     let outcome = run(&mut engine, plan).unwrap();
     assert_eq!(outcome.title, "Trash Duplicates");
@@ -247,6 +264,7 @@ fn a_duplicate_cleanup_refuses_what_changed_since_the_scan_and_undoes_in_one_ste
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "same");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_duplicate_cleanup_keeps_every_copy_when_the_kept_one_can_no_longer_be_read() {
     use std::os::unix::fs::PermissionsExt;
@@ -392,6 +410,7 @@ fn undo_refuses_to_trash_a_new_file_or_copied_folder_once_it_was_edited() {
     .try_into()
     .unwrap();
     std::fs::write(copy.join("deep/inner.md"), "b").unwrap();
+    modified(&copy.join("deep/inner.md"), 1_000_000_000);
     let refused = run(&mut engine, Request::Undo).unwrap_err();
     assert!(refused.contains("changed since"), "{refused}");
     assert!(copy.join("deep/inner.md").exists());
@@ -565,9 +584,9 @@ fn a_folder_made_with_items_undoes_and_redoes_in_one_step() {
 fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window() {
     let (dir, files, mut engine) = engine();
     let trash = dir.path().join("Trash");
-    std::fs::create_dir_all(trash.join("old folder/inside")).unwrap();
-    std::fs::write(trash.join("old folder/inside/x.txt"), "x").unwrap();
-    std::fs::write(trash.join("old.txt"), "old").unwrap();
+    std::fs::create_dir_all(trash.join(trashed("old folder")).join("inside")).unwrap();
+    std::fs::write(trash.join(trashed("old folder")).join("inside/x.txt"), "x").unwrap();
+    std::fs::write(trash.join(trashed("old.txt")), "old").unwrap();
     std::fs::write(trash.join(".DS_Store"), "").unwrap();
     let keep = files.join("keep.txt");
     std::fs::write(&keep, "keep").unwrap();
@@ -577,10 +596,13 @@ fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window(
         |items: &[TrashItem]| -> Vec<PathBuf> { items.iter().map(|i| i.path.clone()).collect() };
     assert_eq!(
         paths(&listed),
-        [trash.join("old folder"), trash.join("old.txt")]
+        [
+            trash.join(trashed("old folder")),
+            trash.join(trashed("old.txt"))
+        ]
     );
     // Something that arrives after the count isn't erased with it.
-    std::fs::write(trash.join("new.txt"), "new").unwrap();
+    std::fs::write(trash.join(trashed("new.txt")), "new").unwrap();
     let empty = |items: Vec<TrashItem>| Request::EmptyTrash { items };
     let agent = || Origin::Agent { client: None };
     let refused = engine
@@ -597,7 +619,7 @@ fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window(
     // It's a job: accepted at once, and nothing is erased until it runs.
     let shared = jobs::Shared::new(engine, None);
     let op = run(&mut shared.lock(), empty(listed.clone())).unwrap().op;
-    assert!(trash.join("old.txt").exists());
+    assert!(trash.join(trashed("old.txt")).exists());
     // One at a time, and an agent can't continue what only a person starts.
     let again = run(&mut shared.lock(), empty(listed.clone())).unwrap_err();
     assert_eq!(again, "The Trash is already being emptied.");
@@ -626,7 +648,7 @@ fn empty_trash_erases_only_what_was_listed_in_the_trash_and_only_for_the_window(
     assert!(!emptied.undoable);
     assert_eq!(
         paths(&trash_items(std::slice::from_ref(&trash)).unwrap()),
-        [trash.join("new.txt")]
+        [trash.join(trashed("new.txt"))]
     );
     assert!(trash.join(".DS_Store").exists() && files.join("kept.txt").exists());
     // It joins no history: undo still reaches the rename before it.
@@ -665,12 +687,22 @@ fn empty_trash_lists_and_erases_what_went_to_a_volume_s_trash_too() {
     assert!(trash_items(&trashes(&home, &[volume])).unwrap().is_empty());
 }
 
+/// What an item called `name` is called in a temp Trash: a Recycle Bin
+/// lists only its `$R…` names.
+pub(super) fn trashed(name: &str) -> String {
+    if cfg!(windows) {
+        format!("$R{name}")
+    } else {
+        name.into()
+    }
+}
+
 /// A temp Trash holding `old.txt` and `old folder/x.txt`, counted.
 pub(super) fn counted_trash(dir: &Path) -> (PathBuf, Vec<TrashItem>) {
     let trash = dir.join("Trash");
-    std::fs::create_dir_all(trash.join("old folder")).unwrap();
-    std::fs::write(trash.join("old folder/x.txt"), "x").unwrap();
-    std::fs::write(trash.join("old.txt"), "old").unwrap();
+    std::fs::create_dir_all(trash.join(trashed("old folder"))).unwrap();
+    std::fs::write(trash.join(trashed("old folder")).join("x.txt"), "x").unwrap();
+    std::fs::write(trash.join(trashed("old.txt")), "old").unwrap();
     let listed = trash_items(std::slice::from_ref(&trash)).unwrap();
     (trash, listed)
 }
@@ -682,20 +714,21 @@ fn empty_trash_leaves_an_item_swapped_in_under_a_counted_name() {
     let (trash, listed) = counted_trash(dir.path());
     // While the person reads the count, old.txt is put back and another
     // file is trashed under its name.
-    std::fs::rename(trash.join("old.txt"), files.join("old.txt")).unwrap();
-    std::fs::write(trash.join("old.txt"), "newer").unwrap();
+    std::fs::rename(trash.join(trashed("old.txt")), files.join("old.txt")).unwrap();
+    std::fs::write(trash.join(trashed("old.txt")), "newer").unwrap();
     let emptied = job(&shared, Request::EmptyTrash { items: listed });
-    assert_eq!(read(&trash.join("old.txt")), "newer");
-    assert!(!trash.join("old folder").exists());
+    assert_eq!(read(&trash.join(trashed("old.txt"))), "newer");
+    assert!(!trash.join(trashed("old folder")).exists());
     assert_eq!(emptied.state, State::Completed);
     assert_eq!(emptied.tasks[0].done, Some(Done::Erased));
     assert!(
-        matches!(&emptied.tasks[1].done, Some(Done::Skipped(why)) if why.contains("old.txt")),
+        matches!(&emptied.tasks[1].done, Some(Done::Skipped(why)) if why.contains(&trashed("old.txt"))),
         "{:?}",
         emptied.tasks[1].done
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn empty_trash_refuses_a_trash_that_became_a_link() {
     let (dir, _files, engine) = engine();
@@ -720,7 +753,10 @@ fn empty_trash_refuses_a_trash_that_became_a_link() {
     );
     let refused = run(&mut shared.lock(), empty).unwrap_err();
     assert!(refused.contains("isn't the Trash folder"), "{refused}");
-    assert!(elsewhere.join("old.txt").exists() && elsewhere.join("old folder/x.txt").exists());
+    assert!(
+        elsewhere.join(trashed("old.txt")).exists()
+            && elsewhere.join(trashed("old folder")).join("x.txt").exists()
+    );
 }
 
 #[test]
@@ -738,7 +774,7 @@ fn a_cancelled_or_interrupted_empty_trash_keeps_the_rest_until_a_person_continue
     assert_eq!(cancelled.state, State::Cancelled);
     assert_eq!(cancelled.tasks[0].done, Some(Done::Erased));
     assert_eq!(cancelled.tasks[1].done, None);
-    assert!(!trash.join("old folder").exists() && trash.join("old.txt").exists());
+    assert!(!trash.join(trashed("old folder")).exists() && trash.join(trashed("old.txt")).exists());
 
     // One Empty Trash at a time, continued ones included.
     let retry = Request::Retry {
@@ -757,7 +793,7 @@ fn a_cancelled_or_interrupted_empty_trash_keeps_the_rest_until_a_person_continue
     // claimed under its hidden name, before it's erased.
     run(&mut shared.lock(), retry).unwrap();
     let claimed = trash.join(format!(".monodrive-{op}-1"));
-    std::fs::rename(trash.join("old.txt"), &claimed).unwrap();
+    std::fs::rename(trash.join(trashed("old.txt")), &claimed).unwrap();
     drop(shared);
     let shared = jobs::Shared::new(Engine::open(paths(dir.path())).unwrap(), None);
     let interrupted = status(&shared, op);
@@ -779,10 +815,7 @@ fn a_cancelled_or_interrupted_empty_trash_keeps_the_rest_until_a_person_continue
 /// `count` files in `files`, `000.txt` on, and a Trash of their own beside
 /// them (see `disk::trash`), so nothing reaches the user's.
 pub(super) fn trash_fixture(dir: &Path, files: &Path, count: usize) -> (PathBuf, Vec<PathBuf>) {
-    // SAFETY: geteuid has no preconditions.
-    let trash = dir
-        .join(".Trashes")
-        .join(unsafe { libc::geteuid() }.to_string());
+    let trash = crate::disk::test_trash_in(dir);
     std::fs::create_dir_all(&trash).unwrap();
     let paths = (0..count)
         .map(|i| {
@@ -1792,7 +1825,7 @@ pub(super) fn kept(root: &Path) -> Vec<(PathBuf, String)> {
 #[test]
 fn a_whole_folder_clone_keeps_what_copyfile_keeps() {
     let dir = tempfile::tempdir().unwrap();
-    let top = dir.path().canonicalize().unwrap().join("top");
+    let top = crate::paths::canonical(dir.path()).unwrap().join("top");
     let nested = top.join("nested");
     std::fs::create_dir_all(nested.join("deeper")).unwrap();
     std::fs::create_dir(top.join("empty")).unwrap();
@@ -1902,10 +1935,7 @@ pub(super) fn untrash_unfinished(why: &str, into: &Path) {
 
 /// Sets the modification time of the file or folder at `path`.
 pub(super) fn modified(path: &Path, seconds: u64) {
-    File::open(path)
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
-        .unwrap();
+    crate::disk::tests::set_modified(path, (seconds, 0));
 }
 
 /// What's in `folder`, by name, as the disk spells them.

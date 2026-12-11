@@ -15,7 +15,7 @@ fn a_mark_drawn_in_the_preview_saves_a_copy_that_undo_removes(cx: &mut TestAppCo
         .unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down");
+    press(cx, &format!("{LAST}"));
     assert_eq!(shown(&browser, cx).1, ["zz.png"]);
     press(cx, "space e");
     assert!(drawn(cx, "preview-tools"));
@@ -81,7 +81,7 @@ fn a_press_or_esc_closes_the_save_menu_and_nothing_else(cx: &mut TestAppContext)
         .unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "tool-pen");
     assert!(drawn(cx, "preview-edit-surface"));
     let center = cx.debug_bounds("preview-edit-surface").unwrap().center();
@@ -132,7 +132,7 @@ fn a_video_edited_in_the_preview_saves_and_replaces_through_the_owner(cx: &mut T
     let before = std::fs::read(&clip).unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down");
+    press(cx, &format!("{LAST}"));
     assert_eq!(shown(&browser, cx).1, ["zz.mp4"]);
     press(cx, "space e");
     assert!(drawn(cx, "tool-video-rotate"));
@@ -173,7 +173,7 @@ fn a_save_the_owner_refuses_keeps_the_edit_and_says_why(cx: &mut TestAppContext)
     image::RgbImage::new(50, 50).save(&photo).unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "tool-rotate");
     assert!(drawn(cx, "edit-save"));
     // The file changes underneath, as it opened the moment the tools did.
@@ -209,7 +209,7 @@ fn words_typed_with_the_text_tool_land_where_it_was_clicked(cx: &mut TestAppCont
         .unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "ink-black");
     click(cx, "tool-text");
     assert!(drawn(cx, "preview-edit-surface"));
@@ -248,7 +248,7 @@ fn marking(
     project: &std::path::Path,
     cx: &mut gpui::VisualTestContext,
 ) -> gpui::Point<gpui::Pixels> {
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "ink-black");
     assert!(drawn(cx, "preview-edit-surface"));
     let center = cx.debug_bounds("preview-edit-surface").unwrap().center();
@@ -457,7 +457,7 @@ fn the_text_card_keeps_written_words_until_cancelled(cx: &mut TestAppContext) {
         .unwrap();
     let owned = own(cx);
     let (_browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "tool-text");
     let at = cx.debug_bounds("preview-edit-surface").unwrap().origin + gpui::point(px(4.), px(4.));
     let pick = |cx: &mut gpui::VisualTestContext| {
@@ -497,7 +497,7 @@ fn the_crop_starts_whole_and_its_edges_drag_in(cx: &mut TestAppContext) {
         .unwrap();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "tool-crop");
     assert!(drawn(cx, "edit-crop-apply"));
     // The picture is centered and not enlarged, so its right edge is 100 points
@@ -534,7 +534,7 @@ fn a_save_that_fails_partway_keeps_the_edit(cx: &mut TestAppContext) {
     flags("uchg");
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space e");
+    press(cx, &format!("{LAST} space e"));
     click(cx, "tool-rotate");
     click(cx, "edit-more");
     assert!(drawn(cx, "edit-replace"));
@@ -557,7 +557,7 @@ fn unsaved_edits_hold_the_preview_until_discarded(cx: &mut TestAppContext) {
             .unwrap();
     }
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down");
+    press(cx, &format!("{LAST}"));
     assert_eq!(shown(&browser, cx).1, ["xb.png"]);
     press(cx, "space e");
     click(cx, "tool-rotate");
@@ -581,14 +581,14 @@ fn unsaved_edits_hold_the_preview_until_discarded(cx: &mut TestAppContext) {
     assert!(shown(&browser, cx).1.is_empty());
     assert!(drawn(cx, "edit-save"));
     assert_eq!(name(cx), Some(project.join("xb.png")));
-    press(cx, "alt-down up");
+    press(cx, &format!("{LAST} up"));
     assert_eq!(shown(&browser, cx).1, ["xa.png"]);
     // Discarding lands on what's selected now.
     press(cx, "escape");
     click(cx, "edit-discard");
     assert_eq!(name(cx), Some(project.join("xa.png")));
     // So does undoing the only change, with nothing left to lose.
-    press(cx, "alt-down e");
+    press(cx, &format!("{LAST} e"));
     assert_eq!(shown(&browser, cx).1, ["xb.png"]);
     click(cx, "tool-rotate");
     assert!(drawn(cx, "edit-save"));

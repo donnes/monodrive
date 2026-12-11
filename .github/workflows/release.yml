@@ -243,6 +243,37 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  build-windows:
+    name: Build for Windows
+    needs: [prepare, check, deny]
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    # localsend's Flutter submodule has paths longer than MAX_PATH, which
+    # only the git CLI, told to, checks out.
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MONODRIVE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          MONODRIVE_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+        run: scripts/release-windows "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: target/release/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   smoke:
     name: Smoke test on ${{ matrix.image }} (${{ matrix.arch }})
     needs: build-linux
@@ -278,7 +309,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [prepare, build, build-linux, smoke]
+    needs: [prepare, build, build-linux, build-windows, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write

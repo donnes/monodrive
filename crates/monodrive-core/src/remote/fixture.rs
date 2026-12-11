@@ -2,12 +2,21 @@
 //! with no ssh, network or keys, reaching only the paths a test names under its
 //! temp folder.
 
+#[cfg(unix)]
 use super::Transport;
-use std::io::{self, Read};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::io;
+use std::io::Read;
+#[cfg(unix)]
+pub(crate) use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+pub(crate) use uds_windows::UnixStream;
 
+#[cfg(unix)]
 /// Where macOS, Arch and Debian keep OpenSSH's server.
 const SERVERS: [&str; 3] = [
     "/usr/libexec/sftp-server",
@@ -15,12 +24,14 @@ const SERVERS: [&str; 3] = [
     "/usr/lib/openssh/sftp-server",
 ];
 
+#[cfg(unix)]
 /// Calls `then` once, as soon as this many bytes have come from the server.
 pub(crate) struct Trip {
     pub(crate) after: usize,
     pub(crate) then: Box<dyn FnOnce() + Send>,
 }
 
+#[cfg(unix)]
 /// The server's stdout. It stops the server by its handle when dropped, which
 /// the connection's reader does at the end of the stream.
 struct Stream {
@@ -30,6 +41,7 @@ struct Stream {
     trip: Option<Trip>,
 }
 
+#[cfg(unix)]
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.out.read(buf)?;
@@ -46,6 +58,7 @@ impl Read for Stream {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Stream {
     fn drop(&mut self) {
         let mut child = self.child.lock().unwrap();
@@ -54,11 +67,13 @@ impl Drop for Stream {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct Server {
     pub(crate) transport: Transport,
     pub(crate) child: Arc<Mutex<Child>>,
 }
 
+#[cfg(unix)]
 pub(crate) fn start(trip: Option<Trip>) -> Server {
     let server = SERVERS
         .into_iter()
@@ -85,11 +100,13 @@ pub(crate) fn start(trip: Option<Trip>) -> Server {
     }
 }
 
+#[cfg(unix)]
 /// A connection to a new server for each caller.
 pub(crate) fn transport() -> Transport {
     start(None).transport
 }
 
+#[cfg(unix)]
 /// A trip that kills the server by the handle it was spawned with.
 pub(crate) fn killed_after(after: usize) -> Server {
     let slot: Arc<Mutex<Option<Arc<Mutex<Child>>>>> = Arc::default();

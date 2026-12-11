@@ -3,6 +3,7 @@
 //! whichever build is being measured. A fixture's layout is the contract
 //! between builds of different commits, so change it only with `format::ROUND`.
 
+#[cfg(unix)]
 pub mod archives;
 #[cfg(target_os = "macos")]
 pub mod compare;
@@ -14,7 +15,9 @@ pub mod frames;
 pub mod launch;
 #[cfg(target_os = "macos")]
 pub mod mcp;
+#[cfg(unix)]
 pub mod owner;
+#[cfg(unix)]
 pub mod platform;
 #[cfg(target_os = "macos")]
 pub mod search;
@@ -27,6 +30,7 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
+    #[cfg(unix)]
     Platform,
     #[cfg(target_os = "macos")]
     Core,
@@ -37,6 +41,7 @@ pub enum Suite {
     #[cfg(target_os = "macos")]
     Mcp,
     Workload,
+    #[cfg(unix)]
     Archives,
     #[cfg(target_os = "macos")]
     Compare,
@@ -62,12 +67,15 @@ impl Suite {
             Suite::Frames,
             Suite::Launch,
         ];
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         return vec![Suite::Platform, Suite::Workload, Suite::Archives];
+        #[cfg(windows)]
+        return vec![Suite::Workload];
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            #[cfg(unix)]
             Suite::Platform => "platform",
             #[cfg(target_os = "macos")]
             Suite::Core => "core",
@@ -78,6 +86,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             Suite::Mcp => "mcp",
             Suite::Workload => "workload",
+            #[cfg(unix)]
             Suite::Archives => "archives",
             #[cfg(target_os = "macos")]
             Suite::Compare => "compare",
@@ -90,6 +99,7 @@ impl Suite {
 
     pub fn parse(name: &str) -> Result<Suite, String> {
         match name {
+            #[cfg(unix)]
             "platform" => Ok(Suite::Platform),
             #[cfg(target_os = "macos")]
             "core" => Ok(Suite::Core),
@@ -100,6 +110,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             "mcp" => Ok(Suite::Mcp),
             "workload" => Ok(Suite::Workload),
+            #[cfg(unix)]
             "archives" => Ok(Suite::Archives),
             #[cfg(target_os = "macos")]
             "compare" => Ok(Suite::Compare),
@@ -125,7 +136,7 @@ impl Suite {
                 let tree = fixture.join(platform::TREE);
                 crate::tree::write(&tree, &nodes).map_err(|e| format!("{}: {e}", tree.display()))
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(all(unix, not(target_os = "macos")))]
             Suite::Platform => Ok(()),
             #[cfg(target_os = "macos")]
             Suite::Core => core::prepare(fixture, seed, made.tree),
@@ -136,6 +147,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             Suite::Mcp => mcp::prepare(fixture, seed),
             Suite::Workload => workload::prepare(fixture, seed),
+            #[cfg(unix)]
             Suite::Archives => archives::prepare(fixture, seed, made.tree),
             #[cfg(target_os = "macos")]
             Suite::Compare => compare::prepare(fixture, seed, made.tree),
@@ -149,6 +161,7 @@ impl Suite {
     /// One round, as `run-one` measures it.
     pub fn round(self, fixture: &Path) -> Result<Vec<Measured>, String> {
         match self {
+            #[cfg(unix)]
             Suite::Platform => platform::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Core => core::round(fixture),
@@ -159,6 +172,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             Suite::Mcp => mcp::round(fixture),
             Suite::Workload => workload::round(fixture),
+            #[cfg(unix)]
             Suite::Archives => archives::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Compare => compare::round(fixture),
@@ -220,8 +234,10 @@ pub fn walk_count(dir: &Path) -> std::io::Result<usize> {
 /// socket's path can't pass 103 bytes, and the owner's socket sits deep in
 /// the fixture, or under `HOME` for the MCP server. Only the link is in /tmp;
 /// the files stay in the fixture. Dropping it removes the link.
+#[cfg(unix)]
 pub struct ShortPath(std::path::PathBuf);
 
+#[cfg(unix)]
 impl ShortPath {
     pub fn to(target: &Path, name: &str) -> Result<Self, String> {
         let link = std::path::PathBuf::from(format!("/tmp/mdb-{}-{name}", std::process::id()));
@@ -235,6 +251,7 @@ impl ShortPath {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ShortPath {
     fn drop(&mut self) {
         #[expect(

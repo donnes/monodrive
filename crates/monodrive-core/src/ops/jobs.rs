@@ -19,7 +19,7 @@ use crate::Origin;
 use crate::archives::{self, Archive, Make};
 use crate::cloud;
 use crate::disk::{self, FileId, Stamp};
-use crate::os_ext::{FileTypeExt, MetadataExt};
+use crate::os_ext::FileTypeExt;
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
 use crate::worktrees;
 use serde::{Deserialize, Serialize};
@@ -1013,7 +1013,9 @@ pub(super) fn run(shared: &Shared, op: u64) {
         return;
     };
     let tally = |path: &Path| disk::tally(path).map_or(0, |(_, bytes)| bytes);
-    let into_volume = std::fs::metadata(&spec.into).map(|meta| meta.dev()).ok();
+    let into_volume = crate::paths::canonical(&spec.into)
+        .and_then(|into| disk::volume(&into))
+        .ok();
     let archive = match spec.kind {
         Kind::Extract => opened(shared, op, &spec).ok(),
         _ => None,
@@ -1126,10 +1128,10 @@ fn opened(shared: &Shared, op: u64, spec: &Spec) -> Result<Arc<Archive>, String>
 /// what it leads to, the folders holding that included. `None` when they
 /// can't be found.
 fn holders(path: &Path) -> Option<Vec<FileId>> {
-    let folder = path.parent()?.canonicalize().ok()?;
+    let folder = crate::paths::canonical(path.parent()?).ok()?;
     let mut held = vec![disk::id(path)?];
     held.extend(folder.ancestors().filter_map(disk::id));
-    if let Ok(resolved) = path.canonicalize() {
+    if let Ok(resolved) = crate::paths::canonical(path) {
         held.extend(resolved.ancestors().filter_map(disk::id));
     }
     Some(held)
@@ -1244,7 +1246,7 @@ impl Item<'_> {
             Err(kept) => kept,
             Ok(hidden) => match super::erase(&hidden) {
                 Ok(()) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     disk::forget_trashed(&item.path);
                     Done::Erased
                 }
@@ -1279,7 +1281,10 @@ impl Item<'_> {
             return fail(format!("{}: has no name to copy.", source.display()));
         };
         if source.is_dir()
-            && let (Ok(inside), Ok(folder)) = (into.canonicalize(), source.canonicalize())
+            && let (Ok(inside), Ok(folder)) = (
+                crate::paths::canonical(into),
+                crate::paths::canonical(&source),
+            )
             && inside.starts_with(&folder)
         {
             return fail(format!(
@@ -1301,7 +1306,7 @@ impl Item<'_> {
         };
         self.work.to = Some(to.clone());
         // The destination folder may be a link to another volume.
-        let into_volume = std::fs::metadata(into).map(|meta| meta.dev());
+        let into_volume = crate::paths::canonical(into).and_then(|into| disk::volume(&into));
         let same_volume = disk::volume(&source).ok() == into_volume.ok();
         let result = if self.spec.kind == Kind::Move && same_volume {
             self.move_here(id, stamp, &to, replacing)

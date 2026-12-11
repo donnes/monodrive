@@ -73,7 +73,7 @@ fn open_state<'a>(
 #[gpui::test]
 fn tabs_and_panes_come_back_as_they_were(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     let world = world(vec![startup()], cx);
     let (browser, cx) = open(&world, &project, cx);
     // The first tab went into docs; the second is on the project, in the grid,
@@ -113,7 +113,7 @@ fn tabs_and_panes_come_back_as_they_were(cx: &mut TestAppContext) {
 fn a_missing_drive_is_unavailable_and_never_another_drive_at_its_path(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let drive = tempfile::tempdir().unwrap();
-    let mount = drive.path().canonicalize().unwrap();
+    let mount = paths::canonical(drive.path()).unwrap();
     std::fs::create_dir(mount.join("work")).unwrap();
     std::fs::write(mount.join("work/theirs.txt"), "").unwrap();
     // Another drive is mounted where Backup was.
@@ -151,7 +151,7 @@ fn a_missing_drive_is_unavailable_and_never_another_drive_at_its_path(cx: &mut T
     assert!(in_pane(&browser, cx, |pane, _| pane.unavailable.is_some()));
     // Backup comes back mounted somewhere else, and that's where it opens.
     let elsewhere = tempfile::tempdir().unwrap();
-    let elsewhere = elsewhere.path().canonicalize().unwrap();
+    let elsewhere = paths::canonical(elsewhere.path()).unwrap();
     std::fs::create_dir(elsewhere.join("work")).unwrap();
     std::fs::write(elsewhere.join("work/ours.txt"), "").unwrap();
     *world.fake.volumes.lock().unwrap() =
@@ -166,12 +166,13 @@ fn a_missing_drive_is_unavailable_and_never_another_drive_at_its_path(cx: &mut T
     assert_eq!(here(&browser, cx), elsewhere.join("work"));
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_restored_folder_that_would_ask_for_permission_waits_for_a_person(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let docs = project.join("docs");
     let world = world(vec![startup()], cx);
-    let real = docs.canonicalize().unwrap();
+    let real = paths::canonical(&docs).unwrap();
     world.fake.gated.lock().unwrap().push(real);
     let (browser, cx) = reopen(&world, saved_pane(vec![plain(&docs)]), cx);
     let why = in_pane(&browser, cx, |pane, _| pane.unavailable.clone());
@@ -225,11 +226,12 @@ fn saved_state(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> WindowS
     kept.take().unwrap()
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_link_into_a_drive_is_saved_with_that_drive(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let drive = tempfile::tempdir().unwrap();
-    let mount = drive.path().canonicalize().unwrap();
+    let mount = paths::canonical(drive.path()).unwrap();
     std::fs::create_dir(mount.join("work")).unwrap();
     let link = project.join("to-drive");
     std::os::unix::fs::symlink(mount.join("work"), &link).unwrap();
@@ -260,10 +262,10 @@ fn going_to_a_dotfile_does_not_open_the_trash_or_applications_to_hidden_files(
 ) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let root = world.dir.path().canonicalize().unwrap();
+    let root = paths::canonical(world.dir.path()).unwrap();
     let (trash, applications) = (root.join("Trash"), root.join("Applications"));
-    with_a_dotfile(&trash);
-    with_a_dotfile(&applications);
+    with_a_dotfile(&trash, "app.app");
+    with_a_dotfile(&applications, "app.app");
     std::fs::write(root.join(".named"), "").unwrap();
     let (browser, cx) = open(&world, &project, cx);
     let go_to = |folder: &Path, file: &str, cx: &mut VisualTestContext| {
@@ -364,6 +366,7 @@ fn close_window_closes_from_the_keys_and_the_menu_and_forgets_that_window(cx: &m
     assert_eq!(session::load(&saved).unwrap().windows.len(), 1);
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_restored_place_on_a_drive_is_checked_for_consent_before_it_is_touched(
     cx: &mut TestAppContext,
@@ -372,13 +375,13 @@ fn a_restored_place_on_a_drive_is_checked_for_consent_before_it_is_touched(
     // A temp home whose Documents is gated, and locked so a stat inside it
     // fails another way than asking.
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
+    let home = paths::canonical(home.path()).unwrap();
     let documents = home.join("Documents");
     std::fs::create_dir_all(documents.join("deep")).unwrap();
     std::fs::write(documents.join("deep/mine.txt"), "").unwrap();
     // The drive now mounts somewhere other than where it was saved.
     let drive = tempfile::tempdir().unwrap();
-    let mount = drive.path().canonicalize().unwrap();
+    let mount = paths::canonical(drive.path()).unwrap();
     std::os::unix::fs::symlink(documents.join("deep"), mount.join("link")).unwrap();
     let world = world(
         vec![startup(), volume("Backup", &mount, "B", 1000, 500)],

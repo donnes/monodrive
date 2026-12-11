@@ -1,5 +1,6 @@
 use super::*;
 use crate::places::Availability;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 /// Runs the fixture's own git in `dir` and returns what it printed.
@@ -17,11 +18,20 @@ pub(crate) fn fixture(dir: &Path, args: &[&str]) -> String {
 /// environment, such as `GIT_DIR`, that could reach another repository.
 fn fixture_output(dir: &Path, args: &[&str]) -> std::process::Output {
     let date = "2026-01-01T00:00:00Z";
-    Command::new(Git::find().unwrap().program)
+    let mut command = Command::new(Git::find().unwrap().program);
+    command.env_clear();
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    // Git for Windows finds its own tools on PATH.
+    #[cfg(windows)]
+    command.envs(
+        ["PATH", "SYSTEMROOT"]
+            .into_iter()
+            .filter_map(|key| Some((key, std::env::var_os(key)?))),
+    );
+    command
         .current_dir(dir)
         .args(args)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
@@ -52,10 +62,11 @@ pub(crate) fn commit(dir: &Path, file: &str, text: &str) {
 
 pub(crate) fn real_tempdir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().canonicalize().unwrap();
+    let real = crate::paths::canonical(dir.path()).unwrap();
     (dir, real)
 }
 
+#[cfg(unix)]
 fn chmod(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -64,6 +75,7 @@ fn found() -> Git {
     Git::find().unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn every_way_into_a_repository_lists_its_worktrees_once_with_their_states() {
     let (_dir, root) = real_tempdir();
@@ -239,6 +251,7 @@ fn a_bare_repository_comes_first_and_its_worktrees_list_it_the_same_way() {
     assert_eq!(checkout.state, State::Ok);
 }
 
+#[cfg(unix)]
 #[test]
 fn folders_git_cant_answer_for_are_errors_that_say_why() {
     let (_dir, root) = real_tempdir();
@@ -274,6 +287,7 @@ fn folders_git_cant_answer_for_are_errors_that_say_why() {
     assert_eq!(status(&git, &root.join("new")).unwrap().head, None);
 }
 
+#[cfg(unix)]
 fn git_init_only(dir: &Path) {
     std::fs::create_dir(dir).unwrap();
     fixture(dir, &["init", "-q", "-b", "main"]);
@@ -374,6 +388,7 @@ fn status_counts_changes_and_known_ahead_behind_without_writing_the_index() {
 }
 
 /// A fake git at `dir/name` running `script`.
+#[cfg(unix)]
 fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -381,6 +396,7 @@ fn fake(dir: &Path, name: &str, script: &str) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 #[test]
 fn a_git_that_hangs_or_floods_is_stopped_and_reaped() {
     let (_dir, root) = real_tempdir();
@@ -430,6 +446,7 @@ fn a_git_that_hangs_or_floods_is_stopped_and_reaped() {
     assert_eq!(failed, Err("git failed: exit status: 1".into()));
 }
 
+#[cfg(unix)]
 #[test]
 fn status_runs_no_command_the_repository_configures() {
     let (_dir, root) = real_tempdir();
@@ -512,6 +529,7 @@ fn registering_keeps_one_bookmark_per_repository_and_forgetting_only_removes_it(
         &main,
         &["worktree", "add", "-q", "-b", "feature", "../feature"],
     );
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&main, root.join("alias")).unwrap();
     fixture(&root, &["clone", "-q", "--bare", "repo", "bare.git"]);
 
@@ -520,12 +538,11 @@ fn registering_keeps_one_bookmark_per_repository_and_forgetting_only_removes_it(
         common_dir: main.join(".git"),
         path: main.clone(),
     };
-    for input in [
-        root.join("feature"),
-        main.join("src"),
-        root.join("alias"),
-        main.clone(),
-    ] {
+    let alias = cfg!(unix).then(|| root.join("alias"));
+    for input in [root.join("feature"), main.join("src"), main.clone()]
+        .into_iter()
+        .chain(alias.clone())
+    {
         assert_eq!(register(&git, &store, &input), Ok(repo.clone()));
     }
     let bare = register(&git, &store, &root.join("bare.git")).unwrap();
@@ -543,7 +560,7 @@ fn registering_keeps_one_bookmark_per_repository_and_forgetting_only_removes_it(
 
     assert_eq!(store.forget_repository(&bare.path), Ok(bare.clone()));
     assert_eq!(
-        store.forget_repository(&root.join("alias")),
+        store.forget_repository(&alias.unwrap_or(main.clone())),
         Ok(repo.clone())
     );
     assert!(
@@ -755,10 +772,13 @@ fn removal_refuses_what_it_cant_take_whole_and_counts_a_missing_worktrees_commit
     assert!(nested.contains("holds another worktree"), "{nested}");
 
     // A link where the worktree was: trashing it would leave the checkout.
-    add(&["-b", "linked", "../linked"]);
-    std::fs::rename(root.join("linked"), root.join("real")).unwrap();
-    std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
-    assert!(refused(&root.join("linked")).contains("is a link"));
+    #[cfg(unix)]
+    {
+        add(&["-b", "linked", "../linked"]);
+        std::fs::rename(root.join("linked"), root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+        assert!(refused(&root.join("linked")).contains("is a link"));
+    }
 
     // A submodule checked out in it, whose repository Git keeps in the
     // registration.

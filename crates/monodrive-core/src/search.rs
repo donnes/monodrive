@@ -979,12 +979,27 @@ mod tests {
             day: 1,
         };
         let start = jan1.start(now, 0);
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe { libc::localtime_r(&start, &mut tm) };
-        assert_eq!(
-            (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min),
-            (126, 0, 1, 0, 0)
-        );
+        #[cfg(unix)]
+        let local = {
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            unsafe { libc::localtime_r(&start, &mut tm) };
+            (
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+            )
+        };
+        #[cfg(windows)]
+        let local = {
+            use chrono::{Datelike, Timelike};
+            let t = chrono::DateTime::from_timestamp(start, 0)
+                .unwrap()
+                .with_timezone(&chrono::Local);
+            (t.year(), t.month(), t.day(), t.hour(), t.minute())
+        };
+        assert_eq!(local, (2026, 1, 1, 0, 0));
         assert_eq!(
             seconds("modified:2026-01-01..2026-01-31", now),
             (start, start + 31 * 86_400 - 1)

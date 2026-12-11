@@ -34,10 +34,16 @@ pub(crate) use platform::{barrier, clones, lock, set_xattr, unshared, xattr};
 pub(crate) const LOCK_EX: i32 = 2;
 #[cfg(windows)]
 pub(crate) const LOCK_NB: i32 = 4;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use platform::forget_trashed;
+#[cfg(windows)]
+pub use platform::in_recycle_bin;
+#[cfg(target_os = "linux")]
+pub(crate) use platform::percent_encode;
+#[cfg(windows)]
+pub(crate) use platform::trashed_name;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
-#[cfg(target_os = "linux")]
-pub(crate) use platform::{forget_trashed, percent_encode};
 
 /// Which item a path holds. Renames, including into the Trash, keep it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -47,12 +53,24 @@ pub struct FileId {
 }
 
 impl FileId {
-    /// The item `meta` describes.
+    #[cfg(windows)]
+    pub(crate) fn from_parts(dev: u64, ino: u64) -> Self {
+        Self { dev, ino }
+    }
+
+    /// The item `meta` describes. On Windows metadata holds no file index,
+    /// so the ids it gives only tell apart what its size and dates do too:
+    /// `lookup` reads the real one.
     pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
         Self {
             dev: meta.dev(),
             ino: meta.ino(),
         }
+    }
+
+    /// Whether it tells items apart, which one from `of` doesn't on Windows.
+    pub(crate) fn known(self) -> bool {
+        self.ino != 0
     }
 }
 
@@ -94,8 +112,16 @@ pub fn id(path: &Path) -> Option<FileId> {
 }
 
 /// Like `id`, keeping the OS's reason when there's no item.
+#[cfg(unix)]
 pub fn lookup(path: &Path) -> io::Result<FileId> {
     std::fs::symlink_metadata(path).map(|meta| FileId::of(&meta))
+}
+
+/// Like `id`, keeping the OS's reason when there's no item. Windows gives
+/// a file's index only through an open handle.
+#[cfg(windows)]
+pub fn lookup(path: &Path) -> io::Result<FileId> {
+    platform::file_id(path)
 }
 
 /// The item at `path` and its stamp. A folder is walked whole, without
@@ -103,7 +129,10 @@ pub fn lookup(path: &Path) -> io::Result<FileId> {
 /// does a cloud placeholder folder, which listing would download.
 pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
     let meta = std::fs::symlink_metadata(path)?;
+    #[cfg(unix)]
     let id = FileId::of(&meta);
+    #[cfg(windows)]
+    let id = lookup(path)?;
     let mut stamp = Stamp {
         entries: 0,
         size: meta.size(),
@@ -158,7 +187,11 @@ pub fn stamp_open(file: &std::fs::File) -> io::Result<(FileId, Stamp)> {
         size: meta.size(),
         digest: mix(&meta),
     };
-    Ok((FileId::of(&meta), stamp))
+    #[cfg(unix)]
+    let id = FileId::of(&meta);
+    #[cfg(windows)]
+    let id = platform::open_file_id(file)?;
+    Ok((id, stamp))
 }
 
 /// One item's share of a stamp's digest. Summed, so the order a folder lists
@@ -342,15 +375,24 @@ pub fn name_key(name: &str, ignores_case: bool) -> String {
     }
 }
 
+/// Where a test's own Trash goes in `dir`, as a volume's `.Trashes/<uid>`.
+#[cfg(test)]
+pub(crate) fn test_trash_in(dir: &Path) -> PathBuf {
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    #[cfg(windows)]
+    let uid = 0;
+    dir.join(".Trashes").join(uid.to_string())
+}
+
 /// The test Trashes above `path`, nearest first.
 #[cfg(test)]
 fn test_trashes(path: &Path) -> impl Iterator<Item = PathBuf> {
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
     path.ancestors()
         .skip(1)
         .filter(|dir| dir.parent().is_some())
-        .map(move |dir| dir.join(".Trashes").join(uid.to_string()))
+        .map(test_trash_in)
         .filter(|trash| trash.is_dir())
         .collect::<Vec<_>>()
         .into_iter()
@@ -358,10 +400,18 @@ fn test_trashes(path: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// In tests, a temp folder holding `.Trashes/<uid>` is a volume with a
 /// Trash of its own: what's in it goes there instead of the user's Trash,
-/// numbered when its name is taken.
+/// numbered when its name is taken. On Windows the temp folder shares its
+/// drive's Recycle Bin with the user's files, so a test without one fails.
 #[cfg(test)]
 fn test_trash(path: &Path) -> Option<Result<PathBuf, String>> {
-    let trash = test_trashes(path).next()?;
+    let Some(trash) = test_trashes(path).next() else {
+        return cfg!(windows).then(|| {
+            Err(format!(
+                "{}: a test trashes only into a Trash of its own.",
+                path.display()
+            ))
+        });
+    };
     let name = path.file_name()?;
     let landed = free_name(&trash.join(name));
     Some(
@@ -477,18 +527,18 @@ pub(crate) fn executable(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
     fn a_lock_is_free_once_dropped_though_a_copy_of_its_file_is_still_open() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("owner.lock");
-        let held = lock(&path, libc::LOCK_EX | libc::LOCK_NB).unwrap();
+        let held = lock(&path, LOCK_EX | LOCK_NB).unwrap();
         // What a process being spawned meanwhile holds until it starts.
         let copy = held.0.try_clone().unwrap();
         drop(held);
-        assert!(lock(&path, libc::LOCK_EX | libc::LOCK_NB).is_ok());
+        assert!(lock(&path, LOCK_EX | LOCK_NB).is_ok());
         drop(copy);
     }
 
@@ -527,7 +577,7 @@ mod tests {
     #[test]
     fn the_bulk_walk_stamps_and_tallies_as_lstat_did() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("tree");
+        let root = crate::paths::canonical(dir.path()).unwrap().join("tree");
         for folder in ["a/b/c", "a/empty", "d"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
@@ -543,11 +593,14 @@ mod tests {
         {
             std::fs::write(root.join(file), vec![7u8; 1_000 * i + 3]).unwrap();
         }
-        std::os::unix::fs::symlink("one.txt", root.join("a/link")).unwrap();
-        std::os::unix::fs::symlink("a long way to nowhere", root.join("dangling")).unwrap();
-        let fifo = c_path(&root.join("d/pipe")).unwrap();
-        // SAFETY: a NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("one.txt", root.join("a/link")).unwrap();
+            std::os::unix::fs::symlink("a long way to nowhere", root.join("dangling")).unwrap();
+            let fifo = c_path(&root.join("d/pipe")).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        }
         // Enough items in one folder for more than one bulk call's buffer.
         for i in 0..3_000 {
             std::fs::write(
@@ -558,9 +611,12 @@ mod tests {
         }
         let (stamp_before, tally_before) = by_lstat(&root);
         let (_, now) = stamp(&root).unwrap();
+        // Journals kept stamps made by `lstat` only on Unix.
+        #[cfg(unix)]
         assert_eq!(now, stamp_before);
+        assert_eq!(now.entries, stamp_before.entries);
         assert_eq!(tally(&root).unwrap(), tally_before);
-        assert_eq!(now.entries, 3_013);
+        assert_eq!(now.entries, if cfg!(unix) { 3_013 } else { 3_010 });
     }
 
     /// One change made inside a stamped folder.
@@ -592,9 +648,24 @@ mod tests {
         ]
     }
 
-    fn set_modified(path: &Path, (seconds, nanoseconds): (u64, u32)) {
+    /// Sets the modification time of the file or folder at `path`.
+    pub(crate) fn set_modified(path: &Path, (seconds, nanoseconds): (u64, u32)) {
         let at = std::time::UNIX_EPOCH + std::time::Duration::new(seconds, nanoseconds);
-        File::open(path).unwrap().set_modified(at).unwrap();
+        #[cfg(unix)]
+        let file = File::open(path).unwrap();
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap()
+        };
+        file.set_modified(at).unwrap();
     }
 
     proptest::proptest! {
@@ -604,6 +675,7 @@ mod tests {
         /// then, and a stamp carried through a move of the folder itself
         /// is the one it would be stamped with afresh.
         #[test]
+        #[cfg_attr(windows, ignore = "NTFS moves a folder's time on only some while after a change inside")]
         fn a_folder_stamp_sees_any_change_inside_and_survives_a_move(
             tree in proptest::collection::vec(
                 (

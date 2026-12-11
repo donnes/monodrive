@@ -1,7 +1,7 @@
 //! Connect to Server: what an address may be, and mounting a share through
-//! the system: macOS's NetFS, or GVfs on Linux, each of which finds
-//! credentials itself, in the Keychain or the keyring. Monodrive never sees a
-//! password. Connecting only mounts; listing the share is a separate step.
+//! the system: macOS's NetFS, GVfs on Linux, or Windows' own SMB client,
+//! each of which finds credentials itself, in the Keychain, the keyring or
+//! Credential Manager. Monodrive never sees a password. Connecting only mounts; listing the share is a separate step.
 
 use crate::places::Store;
 use crate::volumes::{Volume, VolumeId};
@@ -160,7 +160,7 @@ pub struct Cancel(Mutex<Attempt>);
 struct Attempt {
     cancelled: bool,
     /// The system's handle on the mount while it's in flight: NetFS's
-    /// request on macOS, `gio`'s process on Linux.
+    /// request on macOS, `gio`'s process on Linux; none on Windows.
     request: Option<usize>,
     /// Whoever waits for the mount, until it has ended.
     waiting: Option<Sender<Ended>>,
@@ -172,11 +172,8 @@ struct Attempt {
 enum Ended {
     Cancelled,
     #[cfg_attr(
-        not(target_os = "macos"),
-        expect(
-            dead_code,
-            reason = "only NetFS reports a mount; GVfs's process is waited on"
-        )
+        target_os = "linux",
+        expect(dead_code, reason = "GVfs's process is waited on, not reported")
     )]
     Reported {
         status: i32,

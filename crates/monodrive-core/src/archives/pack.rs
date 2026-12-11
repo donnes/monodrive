@@ -3,9 +3,9 @@
 //! across every core: LZMA2 in chunks, Zstandard in jobs.
 
 use super::create::{Body, Item};
+use crate::os_ext::OsStrExt;
 use std::fs::File;
 use std::io::{self, BufWriter, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};

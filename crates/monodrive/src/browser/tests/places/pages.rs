@@ -63,7 +63,7 @@ fn the_sidebars_keys_reach_the_overview_above_recents(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_row_opens_its_folder_and_back_returns_to_the_page(cx: &mut TestAppContext) {
     let world = world(vec![disk(900_000)], cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = paths::canonical(world.dir.path()).unwrap();
     let documents = home.join("Documents");
     std::fs::create_dir(&documents).unwrap();
     std::fs::write(documents.join("a.txt"), vec![1; 64 * 1024]).unwrap();
@@ -88,9 +88,11 @@ fn a_row_opens_its_folder_and_back_returns_to_the_page(cx: &mut TestAppContext) 
 fn suggestions_show_when_the_disk_is_low_and_their_button_can_be_undone(cx: &mut TestAppContext) {
     let world = world(vec![disk(100_000)], cx);
     let owned = own(cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = paths::canonical(world.dir.path()).unwrap();
     let cache = home.join(if cfg!(target_os = "macos") {
         "Library/Caches/pip"
+    } else if cfg!(windows) {
+        "AppData/Local/pip/cache"
     } else {
         ".cache/pip"
     });
@@ -105,9 +107,10 @@ fn suggestions_show_when_the_disk_is_low_and_their_button_can_be_undone(cx: &mut
     // ends.
     press_on(cx, "overview-clean");
     assert!(!cache.exists());
+    let name = cache.file_name().unwrap().to_string_lossy();
     assert_eq!(
         toast(&browser, cx),
-        Some(("Moved \"pip\" to the Trash".into(), false, true))
+        Some((format!("Moved \"{name}\" to the Trash"), false, true))
     );
     assert!(!on_screen(cx, "overview-clean"), "its proof is gone");
     click(cx, "toast-offer");
@@ -118,7 +121,7 @@ fn suggestions_show_when_the_disk_is_low_and_their_button_can_be_undone(cx: &mut
 #[gpui::test]
 fn a_low_disk_leads_with_what_can_be_freed_while_nothing_can_yet(cx: &mut TestAppContext) {
     let world = world(vec![disk(100_000)], cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = paths::canonical(world.dir.path()).unwrap();
     std::fs::create_dir(home.join("Documents")).unwrap();
     let (_browser, cx) = open(&world, &home, cx);
     press(cx, "cmd-alt-o");
@@ -129,7 +132,7 @@ fn a_low_disk_leads_with_what_can_be_freed_while_nothing_can_yet(cx: &mut TestAp
 #[gpui::test]
 fn a_drive_shows_nothing_until_someone_asks_for_a_scan(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let mount = dir.path().canonicalize().unwrap();
+    let mount = paths::canonical(dir.path()).unwrap();
     std::fs::create_dir(mount.join("Photos")).unwrap();
     std::fs::write(mount.join("Photos/a.jpg"), vec![1; 64 * 1024]).unwrap();
     let backup = Volume {
@@ -140,7 +143,7 @@ fn a_drive_shows_nothing_until_someone_asks_for_a_scan(cx: &mut TestAppContext) 
         ..disk(900_000)
     };
     let world = world(vec![disk(900_000), backup], cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = paths::canonical(world.dir.path()).unwrap();
     let (browser, cx) = open(&world, &home, cx);
     press(cx, "cmd-alt-o");
     assert!(!on_screen(cx, "overview-scan"));
@@ -177,7 +180,7 @@ fn the_worktrees_page_opens_a_worktree_and_moves_one_to_the_trash_once_asked(
 ) {
     let world = world(vec![disk(900_000)], cx);
     let mut owned = own(cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = resolved(world.dir.path());
     let (app, feature) = (home.join("app"), home.join("app-feature"));
     std::fs::create_dir(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);
@@ -246,7 +249,7 @@ fn clean_worktrees_are_one_suggestion_whose_review_opens_the_worktrees_page(
     cx: &mut TestAppContext,
 ) {
     let world = world(vec![disk(100_000)], cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = resolved(world.dir.path());
     let app = home.join("app");
     std::fs::create_dir(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);
@@ -302,7 +305,7 @@ fn clean_worktrees_are_one_suggestion_whose_review_opens_the_worktrees_page(
 fn removing_a_worktree_keeps_the_list_where_it_was_scrolled(cx: &mut TestAppContext) {
     let world = world(vec![disk(900_000)], cx);
     let mut owned = own(cx);
-    let home = world.dir.path().canonicalize().unwrap();
+    let home = resolved(world.dir.path());
     let app = home.join("app");
     std::fs::create_dir(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);
@@ -393,10 +396,11 @@ fn worktrees_has_a_sidebar_row_only_once_settings_shows_it(cx: &mut TestAppConte
     ));
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn column_view_lists_a_folder_behind_a_privacy_prompt_only_when_asked(cx: &mut TestAppContext) {
     let world = world(vec![startup()], cx);
-    let project = world.dir.path().canonicalize().unwrap().join("project");
+    let project = paths::canonical(world.dir.path()).unwrap().join("project");
     let private = project.join("Private");
     std::fs::create_dir_all(&private).unwrap();
     std::fs::write(private.join("secret.txt"), "").unwrap();

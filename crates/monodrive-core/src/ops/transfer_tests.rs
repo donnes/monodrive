@@ -33,7 +33,7 @@ enum Next {
 
 fn bench() -> Bench {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::paths::canonical(dir.path()).unwrap();
     let (server, local) = (root.join("server"), root.join("local"));
     std::fs::create_dir(&server).unwrap();
     std::fs::create_dir(&local).unwrap();

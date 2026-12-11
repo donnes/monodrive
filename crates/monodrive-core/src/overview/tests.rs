@@ -6,7 +6,7 @@ const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
 const NOW: u64 = 1_000_000;
 
 fn env(dir: &TempDir) -> Env {
-    let at = dir.path().canonicalize().unwrap();
+    let at = crate::paths::canonical(dir.path()).unwrap();
     let home = at.join("home");
     std::fs::create_dir(&home).unwrap();
     Env {
@@ -95,7 +95,7 @@ fn cargo_project(home: &Path, name: &str) -> PathBuf {
 fn a_low_disk_ranks_at_most_three_suggestions_by_what_they_free() {
     let dir = TempDir::new().unwrap();
     let env = env(&dir);
-    let brew = cache(&env, "Homebrew");
+    let brew = cache(&env, if cfg!(windows) { "Go" } else { "Homebrew" });
     let pip = cache(&env, "pip");
     let yarn = cache(&env, "Yarn");
     let pods = cache(&env, "Cargo");
@@ -175,16 +175,14 @@ fn cleaning_refuses_while_cargo_holds_a_profile_lock() {
     assert!(check(&env, &target).is_ok(), "a lock nobody holds");
 
     let held = std::fs::File::open(&lock).unwrap();
-    // SAFETY: the descriptor stays open for the call.
-    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+    held.lock().unwrap();
     assert_eq!(
         check(&env, &target),
         Err("Cargo is building in monodrive. Try again when it finishes.".to_string())
     );
     // Unlocked first: a process another test spawns meanwhile holds a copy
     // of every open file until it starts, and the lock with it.
-    // SAFETY: the descriptor stays open for the call.
-    unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) };
+    held.unlock().unwrap();
     drop(held);
     assert!(check(&env, &target).is_ok(), "the build ended");
 
@@ -193,8 +191,7 @@ fn cleaning_refuses_while_cargo_holds_a_profile_lock() {
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join(".cargo-lock"), "").unwrap();
     let held = std::fs::File::open(nested.join(".cargo-lock")).unwrap();
-    // SAFETY: the descriptor stays open for the call.
-    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+    held.lock().unwrap();
     assert!(check(&env, &target).is_err());
 }
 

@@ -51,7 +51,7 @@ fn each_tab_has_its_own_folder_history_selection_view_and_sort(cx: &mut TestAppC
     assert_eq!(in_pane(&browser, cx, |pane, _| pane.history.len()), 1);
     press(cx, "cmd-up");
     assert_eq!(location(&browser, cx), project);
-    press(cx, "alt-down cmd-alt-2 ctrl-alt-cmd-3");
+    press(cx, &format!("{LAST} cmd-alt-2 ctrl-alt-cmd-3"));
     let in_tab =
         |cx: &mut VisualTestContext| in_pane(&browser, cx, |pane, _| (pane.view, pane.sort.by));
     assert_eq!(in_tab(cx), (View::Grid, SortBy::Size));
@@ -187,7 +187,7 @@ fn two_panes_keep_their_own_folder_history_and_selection(cx: &mut TestAppContext
     );
     assert!(shown(&browser, cx).1.is_empty());
     // Commands act on it alone.
-    press(cx, "alt-down cmd-up");
+    press(cx, &format!("{LAST} cmd-up"));
     let parent = project.parent().unwrap().to_path_buf();
     assert_eq!(split(&browser, cx).0, [project.clone(), parent.clone()]);
     // A press in the other pane takes the commands there, its selection intact.
@@ -216,7 +216,7 @@ fn two_panes_keep_their_own_folder_history_and_selection(cx: &mut TestAppContext
     // Closing a pane gives the keys to its sibling.
     press(cx, "cmd-alt-s");
     assert_eq!(split(&browser, cx), (vec![project.clone()], false));
-    press(cx, "alt-down");
+    press(cx, LAST);
     assert_eq!(shown(&browser, cx).1, ["a.txt"]);
 }
 
@@ -284,7 +284,9 @@ fn copy_and_move_to_the_other_pane_are_jobs_with_undo(cx: &mut TestAppContext) {
     };
     assert!(!offered(cx));
     // Right into docs, then back left, whose a.txt the commands take.
-    press(cx, "cmd-alt-s alt-up cmd-down shift-tab");
+    press(cx, "cmd-alt-s");
+    press(cx, FIRST);
+    press(cx, "cmd-down shift-tab");
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(!split(&browser, cx).1);
@@ -321,10 +323,12 @@ fn closing_the_tab_that_started_a_job_leaves_the_job_running(cx: &mut TestAppCon
     let mut owned = own(cx);
     let (browser, cx) = browse(&project, cx);
     let docs = project.join("docs");
-    press(cx, "cmd-t cmd-alt-s alt-up cmd-down shift-tab");
+    press(cx, "cmd-t cmd-alt-s");
+    press(cx, FIRST);
+    press(cx, "cmd-down shift-tab");
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    press(cx, "alt-down alt-f5 cmd-w");
+    press(cx, &format!("{LAST} alt-f5 cmd-w"));
     assert_eq!(tabs(&browser, cx), (1, 0));
     restart(&mut owned, cx);
     cx.executor().advance_clock(jobs::CHECK);
@@ -393,7 +397,7 @@ fn a_rename_that_fails_in_a_hidden_tab_leaves_the_keys_alone(cx: &mut TestAppCon
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
     // The second tab is the one edited; ⌃Tab comes round to the first.
-    press(cx, "cmd-t down down down enter");
+    press(cx, &format!("cmd-t down down down {RENAME}"));
     let edited = pane_of(&browser, cx);
     retype(cx, "zeta");
     press(cx, "ctrl-tab");
@@ -515,7 +519,8 @@ fn a_thumbnail_survives_leaving_its_folder_and_opening_a_preview(cx: &mut TestAp
     assert_eq!(drawn_thumbs(&browser, cx), thumbs);
     assert!(Arc::ptr_eq(&before, &image(cx)));
 
-    press(cx, "alt-up space");
+    press(cx, FIRST);
+    press(cx, "space");
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(!held(&thumbs[0], cx));
