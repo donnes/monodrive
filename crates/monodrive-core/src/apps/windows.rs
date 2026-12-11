@@ -48,6 +48,7 @@ impl Registration {
 
     /// The app, unless the shell can't name it or its program is gone.
     fn app(&self) -> Option<App> {
+        let _apartment = Apartment::enter();
         let name = String::from_utf16_lossy(&self.query(ASSOCSTR_FRIENDLYAPPNAME)?);
         let path = match self.query(ASSOCSTR_EXECUTABLE) {
             Some(program) => {
@@ -65,6 +66,32 @@ impl Registration {
             bundle_id: Some(self.id().to_string()),
             path,
         })
+    }
+}
+
+/// The shell names programs and runs handlers through COM, which needs the
+/// thread in an apartment.
+struct Apartment(bool);
+
+impl Apartment {
+    fn enter() -> Self {
+        // SAFETY: undone on drop when it succeeded.
+        let result = unsafe {
+            CoInitializeEx(
+                null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        Self(result >= 0)
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the CoInitializeEx in `enter`.
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -342,21 +369,10 @@ fn shell_open(file: &Path, class: &str) -> std::io::Result<()> {
     info.lpFile = file.as_ptr();
     info.lpClass = class.as_ptr();
     info.nShow = SW_SHOWNORMAL;
-    // Handlers may be COM objects, which need the thread in an apartment.
-    // SAFETY: initialized on this thread and undone below when it was.
-    let initialized = unsafe {
-        CoInitializeEx(
-            null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        )
-    } >= 0;
+    let _apartment = Apartment::enter();
     // SAFETY: `info` and the strings it points to outlive the call.
     let opened = unsafe { ShellExecuteExW(&mut info) } != 0;
     let error = std::io::Error::last_os_error();
-    if initialized {
-        // SAFETY: balances the CoInitializeEx above.
-        unsafe { CoUninitialize() };
-    }
     if opened { Ok(()) } else { Err(error) }
 }
 
