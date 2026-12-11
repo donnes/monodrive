@@ -176,10 +176,28 @@ pub fn plan(shape: &Shape, seed: u64, entries: usize) -> Vec<Node> {
 
 /// Writes `nodes` under `root`, which must not exist yet.
 pub fn write(root: &Path, nodes: &[Node]) -> io::Result<()> {
-    std::fs::create_dir(root)?;
     let pattern: Vec<u8> = (0..65_536u32)
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
         .collect();
+    write_filled(root, nodes, |_, file, size| {
+        let mut left = size as usize;
+        while left > 0 {
+            let n = left.min(pattern.len());
+            io::Write::write_all(file, &pattern[..n])?;
+            left -= n;
+        }
+        Ok(())
+    })
+}
+
+/// Writes `nodes` under `root`, which must not exist yet, each file's
+/// `size` bytes from `fill`, which gets its path too.
+pub fn write_filled(
+    root: &Path,
+    nodes: &[Node],
+    mut fill: impl FnMut(&Path, &mut std::fs::File, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    std::fs::create_dir(root)?;
     let mut first_file: std::collections::HashMap<PathBuf, PathBuf> = Default::default();
     for node in nodes {
         let path = root.join(&node.path);
@@ -192,12 +210,7 @@ pub fn write(root: &Path, nodes: &[Node]) -> io::Result<()> {
             Kind::Folder => std::fs::create_dir(&path)?,
             Kind::File(size) => {
                 let mut file = std::fs::File::create_new(&path)?;
-                let mut left = size as usize;
-                while left > 0 {
-                    let n = left.min(pattern.len());
-                    io::Write::write_all(&mut file, &pattern[..n])?;
-                    left -= n;
-                }
+                fill(&path, &mut file, size)?;
                 first_file
                     .entry(folder)
                     .or_insert_with(|| PathBuf::from(path.file_name().unwrap_or_default()));

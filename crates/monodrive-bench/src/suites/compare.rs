@@ -7,7 +7,8 @@
 
 use crate::format::Measured;
 use crate::measure::{self, Sample};
-use crate::suites::core::{Jobs, clone_into, hdiutil};
+use crate::suites::core::{clone_into, hdiutil};
+use crate::suites::owner::Jobs;
 use crate::suites::{delete_fixture, walk_count};
 use monodrive_core::entries::{Sort, list_dir};
 use monodrive_core::ops::Request;
