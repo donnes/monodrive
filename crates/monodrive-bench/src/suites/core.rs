@@ -2,9 +2,10 @@
 //! `list_dir`, `sort`, Suggest Names, and whole copy, duplicate, move and
 //! trash jobs through an owner. The owner runs in this process on its own
 //! `ops::Paths` of its own, so it never joins the user's owner or journal.
-//! Trashing happens only on a disk image the suite attaches, a sparse APFS
-//! image on macOS and a VHDX on Windows, because trashing on the startup
-//! disk would fill the user's Trash or Recycle Bin.
+//! Trashing would fill the user's Trash or Recycle Bin, so it happens only on
+//! a disk image the suite attaches, a sparse APFS image on macOS and a VHDX
+//! on Windows, and on Linux in a home Trash inside the fixture, as
+//! `XDG_DATA_HOME` places it.
 
 use crate::format::Measured;
 use crate::measure::{self, Sample};
@@ -18,6 +19,7 @@ use std::ffi::CString;
 #[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", windows))]
 use std::process::Command;
 
 const LISTS: [usize; 3] = [1_000, 10_000, 100_000];
@@ -29,6 +31,10 @@ const IMAGE: &str = "trash.sparseimage";
 #[cfg(windows)]
 const IMAGE: &str = "trash.vhdx";
 const VOLUME: &str = "trash-volume";
+#[cfg(any(target_os = "macos", windows))]
+const TRASH_GROUP: &str = "Move to Trash, on a disk image";
+#[cfg(target_os = "linux")]
+const TRASH_GROUP: &str = "Move to Trash, in the home Trash";
 
 fn list_folder(fixture: &Path, count: usize) -> PathBuf {
     fixture.join(format!("list-{count}"))
@@ -116,7 +122,7 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
     }
 
     let volume = fixture.join(VOLUME);
-    attach(&fixture.join(IMAGE), &volume)?;
+    attach(fixture, &volume)?;
     let masters = volume.join("masters");
     std::fs::create_dir(&masters).map_err(io(&masters))?;
     crate::tree::write(&masters.join("node_modules"), &nodes).map_err(io(&masters))?;
@@ -132,7 +138,8 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
 /// The Trash's own volume: a sparse APFS image, kept out of Finder's sidebar
 /// and Spotlight, attached at `volume`.
 #[cfg(target_os = "macos")]
-fn attach(image: &Path, volume: &Path) -> Result<(), String> {
+fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
+    let image = fixture.join(IMAGE);
     let (image_text, volume_text) = (image.to_string_lossy(), volume.to_string_lossy());
     hdiutil(&[
         "create",
@@ -163,16 +170,24 @@ fn attach(image: &Path, volume: &Path) -> Result<(), String> {
 /// mounted in the folder `volume` and at no drive letter, so Explorer
 /// doesn't list it. Making one takes an administrator, as `diskpart` does.
 #[cfg(windows)]
-fn attach(image: &Path, volume: &Path) -> Result<(), String> {
+fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
     std::fs::create_dir(volume).map_err(io(volume))?;
+    let image = fixture.join(IMAGE);
     diskpart(
-        image,
+        &image,
         &format!(
             "create vdisk file=\"{}\" maximum=4096 type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick label=MDBenchTrash\nremove all noerr\nassign mount=\"{}\"\n",
             image.display(),
             volume.display()
         ),
     )
+}
+
+/// The home Trash's filesystem is the fixture's, in a folder `round` points
+/// `XDG_DATA_HOME` into.
+#[cfg(target_os = "linux")]
+fn attach(_fixture: &Path, volume: &Path) -> Result<(), String> {
+    std::fs::create_dir(volume).map_err(io(volume))
 }
 
 /// Runs `script` through `diskpart`, from a file beside `image`.
@@ -321,14 +336,14 @@ fn naming(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
 }
 
 /// How much of `tree` a copy shares with its source: on APFS, which reports
-/// it per file, the bytes not shared, 0 for a whole clone. NTFS has no
-/// clones, so on Windows a copy shares nothing and this says nothing.
+/// it per file, the bytes not shared, 0 for a whole clone. Elsewhere this
+/// says nothing: NTFS has no clones, and ext4 neither.
 #[cfg(target_os = "macos")]
 fn sharing(tree: &Path) -> Result<String, String> {
     Ok(format!(", {} bytes not shared", private_bytes(tree)?))
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 fn sharing(_tree: &Path) -> Result<String, String> {
     Ok(String::new())
 }
@@ -517,8 +532,9 @@ pub(super) fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
-/// NTFS has no clones: a copy, links as links, outside what's measured.
-#[cfg(windows)]
+/// Monodrive's own copy, links as links, outside what's measured: NTFS has
+/// no clones, and on Linux it clones where the filesystem can.
+#[cfg(not(target_os = "macos"))]
 fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
     monodrive_core::disk::copy(from, to, None).map_err(io(to))
 }
@@ -532,7 +548,7 @@ fn trash(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<(),
     clone_into(&volume.join("masters/node_modules"), &tree)?;
     clone_into(&volume.join("masters/files"), &files)?;
     let entries = walk_count(&tree).map_err(io(&tree))?;
-    let group = "Move to Trash, on a disk image";
+    let group = TRASH_GROUP;
 
     let (sample, done) = measure::here(|| {
         jobs.run(Request::Trash {
@@ -589,6 +605,12 @@ fn trash(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<(),
 }
 
 pub fn round(fixture: &Path) -> Result<Vec<Measured>, String> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: a round runs alone in its `run-one` process, before it starts
+    // a thread.
+    unsafe {
+        std::env::set_var("XDG_DATA_HOME", fixture.join(VOLUME).join("data"));
+    }
     let mut out = Vec::new();
     listing(fixture, &mut out)?;
     sorting(fixture, &mut out)?;

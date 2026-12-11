@@ -5,8 +5,8 @@
 #                                                results.json and report.html to target/bench/<time>
 #   scripts/bench --against <commit> [suite...]  the same, alternating with a build of <commit>
 #   scripts/bench report <results.json> [saved]  rewrites a run's report, beside a saved run's medians
-#   scripts/bench linux [results.json]           the platform and workload suites on donnes-pc, merged into a run
-#   scripts/bench windows [results.json]         the platform and core suites on $BENCH_WINDOWS_HOST, merged into a run
+#   scripts/bench linux [results.json]           the suites Linux runs, on donnes-pc, merged into a run
+#   scripts/bench windows [results.json]         the suites Windows runs, on $BENCH_WINDOWS_HOST, merged into a run
 #   scripts/bench search-real                    name search on a copy of this Mac's real index
 #   scripts/bench spotlight prepare [entries] [seed] | wait | run [rounds] | clean
 #                                                name search against Spotlight, find and fd
@@ -131,7 +131,7 @@ linux() {
     ssh "$host" "mkdir -p $remote && find $remote -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +"
     git archive HEAD | ssh "$host" "tar -x -C $remote"
     ssh "$host" "cd $remote && echo \"Load: \$(cat /proc/loadavg)\" && cargo build --release --locked -p monodrive-bench >&2 && \
-        target/release/monodrive-bench run platform workload --rounds $rounds --out target/bench/linux-$stamp >&2"
+        target/release/monodrive-bench run --rounds $rounds --out target/bench/linux-$stamp >&2"
     out=$(out_dir)-linux
     mkdir -p "$out"
     scp -q "$host:$remote/target/bench/linux-$stamp/results.json" "$out/results.json"
@@ -143,7 +143,7 @@ linux() {
     fi
 }
 
-# The platform and core suites on a Windows PC, as an administrator, which
+# The suites Windows runs, on a Windows PC, as an administrator, which
 # the core suite's VHDX needs and an ssh login to an administrator's account
 # is. The remote shell may be cmd or PowerShell, so the script goes to
 # PowerShell on stdin.
@@ -181,7 +181,7 @@ Remove-Item (Join-Path \$cache 'checkout.tar')
 Set-Location \$remote
 cargo build --release --locked -p monodrive-bench 2>&1 | Out-Host
 if (\$LASTEXITCODE) { exit 1 }
-target\\release\\monodrive-bench.exe run platform core --rounds $rounds --out target\\bench\\windows-$stamp 2>&1 | Out-Host
+target\\release\\monodrive-bench.exe run --rounds $rounds --out target\\bench\\windows-$stamp 2>&1 | Out-Host
 if (\$LASTEXITCODE) { exit 1 }
 POWERSHELL
     "${scp[@]}" "$host:.cache/monodrive-bench/checkout/target/bench/windows-$stamp/results.json" "$out/results.json"

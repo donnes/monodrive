@@ -5,10 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The platform and workload suites build everywhere, the archives suite on
-# Linux too and the core suite on Windows too; the other Monodrive suites are
-# macOS only. A signed-off exception to the no-cfg rule (2026-10-30), for this
-# crate alone.
+# The platform, core and workload suites build everywhere, and the archives
+# suite on Linux too; the other Monodrive suites are macOS only. A signed-off
+# exception to the no-cfg rule (2026-10-30), for this crate alone.
 [dependencies]
 monodrive-core.workspace = true
 serde.workspace = true

@@ -81,7 +81,11 @@ fn windows(dir: &Path, conditions: &mut Conditions) {
     .lines()
     .find_map(|line| line.split_once("REG_SZ"))
     .map_or_else(|| "unknown".into(), |(_, name)| name.trim().to_string());
-    conditions.macos_build = output("cmd", &["/d", "/c", "ver"]);
+    let ver = output("cmd", &["/d", "/c", "ver"]);
+    conditions.macos_build = ver
+        .split_once("Version ")
+        .map_or(ver.as_str(), |(_, number)| number.trim_end_matches(']'))
+        .to_string();
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let (mut root, mut format) = ([0u16; 1024], [0u16; 64]);
     // SAFETY: NUL-terminated input and buffers of the lengths passed.

@@ -811,8 +811,12 @@ pub fn markdown(results: &Results) -> String {
         let c = &run.conditions;
         let _ = writeln!(
             out,
-            "Medians of {} rounds a build, the builds taking turns on one {}, {} cores, macOS {}. A change counts only when a 95% bootstrap interval on the ratio of medians clears even, so among this many results one or two can come out faster or slower by chance; a real change repeats on the next push. The budgets in `benchmarks/budgets.toml` are for an M3 Pro-class Mac, so this table doesn't judge them.",
-            run.rounds, c.model, c.cores, c.macos_build
+            "Medians of {} rounds a build, the builds taking turns on one {}, {} cores, {} {}. A change counts only when a 95% bootstrap interval on the ratio of medians clears even, so among this many results one or two can come out faster or slower by chance; a real change repeats on the next push. The budgets in `benchmarks/budgets.toml` are for an M3 Pro-class Mac, so this table doesn't judge them.",
+            run.rounds,
+            c.model,
+            c.cores,
+            os_name(&c.os),
+            c.macos_build
         );
     }
     out

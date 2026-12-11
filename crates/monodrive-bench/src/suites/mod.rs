@@ -7,7 +7,6 @@
 pub mod archives;
 #[cfg(target_os = "macos")]
 pub mod compare;
-#[cfg(any(target_os = "macos", windows))]
 pub mod core;
 #[cfg(target_os = "macos")]
 pub mod frames;
@@ -29,7 +28,6 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
     Platform,
-    #[cfg(any(target_os = "macos", windows))]
     Core,
     #[cfg(target_os = "macos")]
     Search,
@@ -65,7 +63,12 @@ impl Suite {
             Suite::Launch,
         ];
         #[cfg(all(unix, not(target_os = "macos")))]
-        return vec![Suite::Platform, Suite::Workload, Suite::Archives];
+        return vec![
+            Suite::Platform,
+            Suite::Core,
+            Suite::Workload,
+            Suite::Archives,
+        ];
         #[cfg(windows)]
         return vec![Suite::Platform, Suite::Core, Suite::Workload];
     }
@@ -73,7 +76,6 @@ impl Suite {
     pub fn name(self) -> &'static str {
         match self {
             Suite::Platform => "platform",
-            #[cfg(any(target_os = "macos", windows))]
             Suite::Core => "core",
             #[cfg(target_os = "macos")]
             Suite::Search => "search",
@@ -96,7 +98,6 @@ impl Suite {
     pub fn parse(name: &str) -> Result<Suite, String> {
         match name {
             "platform" => Ok(Suite::Platform),
-            #[cfg(any(target_os = "macos", windows))]
             "core" => Ok(Suite::Core),
             #[cfg(target_os = "macos")]
             "search" => Ok(Suite::Search),
@@ -133,7 +134,6 @@ impl Suite {
             }
             #[cfg(not(target_os = "macos"))]
             Suite::Platform => Ok(()),
-            #[cfg(any(target_os = "macos", windows))]
             Suite::Core => core::prepare(fixture, seed, made.tree),
             #[cfg(target_os = "macos")]
             Suite::Search => search::prepare(fixture, seed),
@@ -157,7 +157,6 @@ impl Suite {
     pub fn round(self, fixture: &Path) -> Result<Vec<Measured>, String> {
         match self {
             Suite::Platform => platform::round(fixture),
-            #[cfg(any(target_os = "macos", windows))]
             Suite::Core => core::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Search => search::round(fixture),
