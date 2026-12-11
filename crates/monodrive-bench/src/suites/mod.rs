@@ -3,6 +3,7 @@
 //! whichever build is being measured. A fixture's layout is the contract
 //! between builds of different commits, so change it only with `format::ROUND`.
 
+pub mod archives;
 #[cfg(target_os = "macos")]
 pub mod compare;
 #[cfg(target_os = "macos")]
@@ -13,6 +14,7 @@ pub mod frames;
 pub mod launch;
 #[cfg(target_os = "macos")]
 pub mod mcp;
+pub mod owner;
 pub mod platform;
 #[cfg(target_os = "macos")]
 pub mod search;
@@ -35,6 +37,7 @@ pub enum Suite {
     #[cfg(target_os = "macos")]
     Mcp,
     Workload,
+    Archives,
     #[cfg(target_os = "macos")]
     Compare,
     #[cfg(target_os = "macos")]
@@ -54,12 +57,13 @@ impl Suite {
             Suite::Storage,
             Suite::Mcp,
             Suite::Workload,
+            Suite::Archives,
             Suite::Compare,
             Suite::Frames,
             Suite::Launch,
         ];
         #[cfg(not(target_os = "macos"))]
-        return vec![Suite::Platform, Suite::Workload];
+        return vec![Suite::Platform, Suite::Workload, Suite::Archives];
     }
 
     pub fn name(self) -> &'static str {
@@ -74,6 +78,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             Suite::Mcp => "mcp",
             Suite::Workload => "workload",
+            Suite::Archives => "archives",
             #[cfg(target_os = "macos")]
             Suite::Compare => "compare",
             #[cfg(target_os = "macos")]
@@ -95,6 +100,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             "mcp" => Ok(Suite::Mcp),
             "workload" => Ok(Suite::Workload),
+            "archives" => Ok(Suite::Archives),
             #[cfg(target_os = "macos")]
             "compare" => Ok(Suite::Compare),
             #[cfg(target_os = "macos")]
@@ -130,6 +136,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             Suite::Mcp => mcp::prepare(fixture, seed),
             Suite::Workload => workload::prepare(fixture, seed),
+            Suite::Archives => archives::prepare(fixture, seed, made.tree),
             #[cfg(target_os = "macos")]
             Suite::Compare => compare::prepare(fixture, seed, made.tree),
             #[cfg(target_os = "macos")]
@@ -152,6 +159,7 @@ impl Suite {
             #[cfg(target_os = "macos")]
             Suite::Mcp => mcp::round(fixture),
             Suite::Workload => workload::round(fixture),
+            Suite::Archives => archives::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Compare => compare::round(fixture),
             #[cfg(target_os = "macos")]
@@ -212,10 +220,8 @@ pub fn walk_count(dir: &Path) -> std::io::Result<usize> {
 /// socket's path can't pass 103 bytes, and the owner's socket sits deep in
 /// the fixture, or under `HOME` for the MCP server. Only the link is in /tmp;
 /// the files stay in the fixture. Dropping it removes the link.
-#[cfg(target_os = "macos")]
 pub struct ShortPath(std::path::PathBuf);
 
-#[cfg(target_os = "macos")]
 impl ShortPath {
     pub fn to(target: &Path, name: &str) -> Result<Self, String> {
         let link = std::path::PathBuf::from(format!("/tmp/mdb-{}-{name}", std::process::id()));
@@ -229,7 +235,6 @@ impl ShortPath {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Drop for ShortPath {
     fn drop(&mut self) {
         #[expect(
