@@ -154,7 +154,7 @@ fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
         "MonodriveBenchTrash",
         &image_text,
     ])?;
-    std::fs::create_dir(&volume).map_err(io(&volume))?;
+    std::fs::create_dir(volume).map_err(io(volume))?;
     hdiutil(&[
         "attach",
         "-quiet",
