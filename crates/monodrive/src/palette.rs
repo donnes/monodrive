@@ -1333,7 +1333,7 @@ fn drive_row(volume: &Volume) -> Row {
         row
     };
     Row {
-        eject: (!volume.startup).then(|| volume.mount.clone()),
+        eject: volume.ejects().then(|| volume.mount.clone()),
         ..row
     }
 }

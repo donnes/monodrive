@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[cfg_attr(target_os = "macos", path = "volumes/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "volumes/linux.rs")]
 mod platform;
+use platform::FIXED_DISKS_EJECT;
 pub use platform::{Watch, watch};
 pub(crate) use platform::{mounted, unmount};
 
@@ -43,6 +44,14 @@ pub struct Volume {
     pub startup: bool,
     /// What macOS's own volumes beside it take, for the startup disk.
     pub system: Option<u64>,
+}
+
+impl Volume {
+    /// Whether Eject is offered for it: never for the startup disk, and a
+    /// fixed disk's volume only where the platform ejects those.
+    pub fn ejects(&self) -> bool {
+        !self.startup && (FIXED_DISKS_EJECT || self.network || self.ejectable || self.removable)
+    }
 }
 
 /// The volumes Finder shows, the startup disk first. Each read can wait on

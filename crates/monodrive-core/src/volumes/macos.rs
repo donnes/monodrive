@@ -226,6 +226,9 @@ fn space_used(mount: &str) -> Option<u64> {
     (got == 0).then(|| u64::try_from(used).ok()).flatten()
 }
 
+/// Finder ejects any volume but the startup disk's.
+pub(crate) const FIXED_DISKS_EJECT: bool = true;
+
 /// Unmounts `volume`, with its whole disk when `ejected_with` says so.
 /// Never forces, and waits for macOS.
 pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
