@@ -20,7 +20,8 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod create;
@@ -35,6 +36,13 @@ const MAX_RATIO: u64 = 1_100;
 /// macOS's PATH_MAX: no link target is longer.
 const MAX_LINK: u64 = 1024;
 const CHUNK: usize = 64 * 1024;
+/// Threads that write an extraction's files, the most file work takes (see
+/// docs/performance.md).
+const WRITERS: usize = 4;
+/// A run ends at whichever comes first, so a big folder spreads across
+/// threads and one big file doesn't hold others back.
+const RUN_ENTRIES: usize = 64;
+const RUN_BYTES: u64 = 8 << 20;
 
 const END: &[u8] = b"PK\x05\x06";
 const END64: &[u8] = b"PK\x06\x06";
@@ -492,6 +500,32 @@ impl Archive {
                 printable(item)
             ));
         }
+        // Folders are made before any file or link, so a file or link that
+        // entries sit inside has to be refused here.
+        let folders: HashSet<&[String]> = keys
+            .iter()
+            .flat_map(|key| (1..key.len()).map(|n| &key[..n]))
+            .collect();
+        let holding: Vec<String> = taken
+            .iter()
+            .zip(&keys)
+            .filter(|((entry, _), key)| entry.kind != Kind::Dir && folders.contains(key.as_slice()))
+            .map(|((entry, _), _)| printable(&entry.name).into_owned())
+            .take(5)
+            .collect();
+        if !holding.is_empty() {
+            return Err(format!(
+                "{} {} entries inside but {} a folder, so nothing of {} was extracted.",
+                holding.join(", "),
+                if holding.len() == 1 { "has" } else { "have" },
+                if holding.len() == 1 {
+                    "isn't"
+                } else {
+                    "aren't"
+                },
+                printable(item)
+            ));
+        }
         let own = taken
             .iter()
             .find(|(_, rest)| rest.is_empty())
@@ -503,16 +537,7 @@ impl Archive {
         };
         let folder = open_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let base = CString::new(base.as_bytes()).map_err(|e| e.to_string())?;
-        let mut writer = Writer {
-            archive: self,
-            file: {
-                crate::cloud::refuse_placeholder(&self.path)?;
-                File::open(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?
-            },
-            buffer: vec![0; CHUNK],
-            cancel,
-            done,
-        };
+        crate::cloud::refuse_placeholder(&self.path)?;
         let shown = printable(item);
         if inside.is_empty() {
             let entry = own.ok_or_else(|| format!("{shown} isn't in the archive."))?;
@@ -521,7 +546,7 @@ impl Archive {
                     make_dir(folder.as_fd(), &base, true).map_err(|e| format!("{shown}: {e}"))?;
                 return finish(dir.as_fd(), entry).map_err(|e| format!("{shown}: {e}"));
             }
-            return writer.write(entry, folder.as_fd(), &base, &[]);
+            return Writer::open(self, cancel, done)?.write(entry, folder.as_fd(), &base, &[]);
         }
         if own.is_some_and(|entry| entry.kind != Kind::Dir) {
             return Err(format!(
@@ -529,10 +554,12 @@ impl Archive {
             ));
         }
         let root = make_dir(folder.as_fd(), &base, true).map_err(|e| format!("{shown}: {e}"))?;
-        // Entries come grouped by folder, so the last folder opened is
-        // usually the next one's too.
+        // Every folder first, on this thread, so files can go into them on
+        // several. Entries come grouped by folder, so the last folder opened
+        // is usually the next one's too.
         let mut here: (Vec<&str>, OwnedFd) = (Vec::new(), dup(&root)?);
         let mut folders = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         for (entry, rest) in inside {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled.".into());
@@ -541,15 +568,30 @@ impl Archive {
             if here.0 != dirs {
                 here = (dirs.to_vec(), descend(&root, dirs, &entry.name)?);
             }
-            let name = CString::new(name[0]).map_err(|e| e.to_string())?;
             if entry.kind == Kind::Dir {
+                let name = CString::new(name[0]).map_err(|e| e.to_string())?;
                 make_dir(here.1.as_fd(), &name, false)
                     .map_err(|e| format!("{} {}", printable(&entry.name), blocked(&e)))?;
                 folders.push((rest, *entry));
-            } else {
-                writer.write(entry, here.1.as_fd(), &name, rest)?;
+                continue;
+            }
+            match runs.last_mut() {
+                Some(run)
+                    if run.dirs == dirs
+                        && run.entries.len() < RUN_ENTRIES
+                        && run.bytes < RUN_BYTES =>
+                {
+                    run.entries.push((entry, rest));
+                    run.bytes += entry.size;
+                }
+                _ => runs.push(Run {
+                    dirs,
+                    entries: vec![(entry, rest)],
+                    bytes: entry.size,
+                }),
             }
         }
+        self.write_runs(&runs, &root, cancel, done)?;
         // Folders last, deepest first: writing inside one changes its time,
         // and one that's read-only can't be written into.
         folders.sort_by_key(|(rest, _)| std::cmp::Reverse(rest.len()));
@@ -562,6 +604,69 @@ impl Archive {
             None => Ok(()),
         }
     }
+
+    /// Writes the files and links of `runs` into their folders below `root`,
+    /// which exist by now, on up to `WRITERS` threads. The earliest run that
+    /// failed says why, as it would have written in order.
+    fn write_runs(
+        &self,
+        runs: &[Run],
+        root: &OwnedFd,
+        cancel: &AtomicBool,
+        done: &AtomicU64,
+    ) -> Result<(), String> {
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let failed: Mutex<Option<(usize, String)>> = Mutex::new(None);
+        let work = || -> Result<(), (usize, String)> {
+            let mut writer = Writer::open(self, cancel, done).map_err(|why| (0, why))?;
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(run) = runs.get(index) else {
+                    return Ok(());
+                };
+                let dir =
+                    descend(root, run.dirs, &run.entries[0].0.name).map_err(|why| (index, why))?;
+                for (entry, rest) in &run.entries {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let name =
+                        CString::new(rest[rest.len() - 1]).map_err(|e| (index, e.to_string()))?;
+                    writer
+                        .write(entry, dir.as_fd(), &name, rest)
+                        .map_err(|why| (index, why))?;
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS.min(runs.len()) {
+                scope.spawn(|| {
+                    if let Err((index, why)) = work() {
+                        stop.store(true, Ordering::Relaxed);
+                        let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+                        if failed
+                            .as_ref()
+                            .is_none_or(|(earliest, _)| index < *earliest)
+                        {
+                            *failed = Some((index, why));
+                        }
+                    }
+                });
+            }
+        });
+        match failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some((_, why)) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Files and links in one folder that one thread writes in turn.
+struct Run<'a> {
+    dirs: &'a [&'a str],
+    entries: Vec<(&'a Entry, &'a [&'a str])>,
+    bytes: u64,
 }
 
 /// Where the central directory is, and how many entries it lists.
@@ -760,7 +865,22 @@ struct Writer<'a> {
     done: &'a AtomicU64,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    fn open(
+        archive: &'a Archive,
+        cancel: &'a AtomicBool,
+        done: &'a AtomicU64,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            archive,
+            file: File::open(&archive.path)
+                .map_err(|e| format!("{}: {e}", archive.path.display()))?,
+            buffer: vec![0; CHUNK],
+            cancel,
+            done,
+        })
+    }
+
     /// Writes the file or link `entry` as `name` in `dir`, at the parts `at`
     /// inside the item, never replacing or following anything there.
     fn write(
