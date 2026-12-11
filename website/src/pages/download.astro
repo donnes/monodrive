@@ -4,6 +4,10 @@ import AppIcon from "../components/AppIcon.astro";
 import { RELEASES_URL, trackReleases, type Platform, type Release, type Track } from "../lib/github";
 import { markSvg } from "../lib/icons";
 import { APPLE, LINUX } from "../lib/logos";
+import starsArt from "../../../assets/nightly/app-icon.icon/Assets/stars.svg?raw";
+
+const dots = starsArt.replace(/<path[^>]*\/>/g, "");
+const stars = `--stars: url("data:image/svg+xml,${encodeURIComponent(dots)}")`;
 
 const releases = await trackReleases();
 const tracks: { id: Track; name: string; release: Release | null; install: string }[] = [
@@ -69,6 +73,9 @@ const platforms: PlatformFiles[] = [
 
 <Base title="Download Monodrive">
   <main class="wrap download">
+    <div class="night" aria-hidden="true">
+      <div class="night-stars" style={stars} />
+    </div>
     <header class="head">
       <div class="title">
         <AppIcon size={56} />
@@ -156,6 +163,12 @@ const platforms: PlatformFiles[] = [
     });
   }
 
+  if ("gpu" in navigator) {
+    const night = document.querySelector<HTMLElement>(".night")!;
+    const nightly = document.querySelector<HTMLInputElement>('input[name="track"][value="nightly"]')!;
+    addEventListener("load", () => import("../lib/night-sky").then(({ nightSky }) => nightSky(night, nightly)));
+  }
+
   for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-copy]")) {
     let reset: number | undefined;
     button.addEventListener("click", async () => {
@@ -169,8 +182,88 @@ const platforms: PlatformFiles[] = [
 
 <style>
   .download {
+    /* assets/nightly's sky.svg: navy to violet, a blue glow up right, a violet one down left. */
+    --night:
+      radial-gradient(120% 90% at 80% 10%, rgb(91 123 255 / 0.5), rgb(59 63 181 / 0.18) 50%, transparent 75%),
+      radial-gradient(110% 100% at 20% 100%, rgb(177 79 224 / 0.42), rgb(106 43 168 / 0.15) 55%, transparent 80%),
+      linear-gradient(140deg, #050b24, #14124a 45%, #3a1668);
+    position: relative;
+    isolation: isolate;
     width: min(800px, 100% - 32px);
     padding-block: 140px 96px;
+  }
+
+  .night {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 100vw;
+    height: 520px;
+    translate: -50% 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--night);
+    mask-image: linear-gradient(to bottom, #000 45%, transparent);
+    opacity: 0;
+    transition: opacity 260ms ease;
+  }
+  .night-stars {
+    position: absolute;
+    inset: 0;
+    background: var(--stars) center top / 1024px;
+    opacity: 0;
+    translate: 0 12px;
+    transition:
+      opacity 200ms ease,
+      translate 200ms ease;
+  }
+  .download:has(input[value="nightly"]:checked) .night {
+    opacity: 1;
+    transition-duration: 700ms;
+  }
+  .night[data-gpu] {
+    background: none;
+  }
+  .night[data-gpu] .night-stars {
+    display: none;
+  }
+  .download:has(input[value="nightly"]:checked) .night[data-gpu] {
+    transition: none;
+  }
+  .night :global(canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .download:has(input[value="nightly"]:checked) .night-stars {
+    opacity: 0.75;
+    translate: 0 0;
+    transition:
+      opacity 900ms ease 250ms,
+      translate 1400ms var(--ease-out) 250ms;
+  }
+  .download :global(.ai-body)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--night);
+    opacity: 0;
+    transition: opacity 260ms ease;
+  }
+  .download:has(input[value="nightly"]:checked) :global(.ai-body)::before {
+    opacity: 1;
+    transition-duration: 700ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .night-stars {
+      translate: none;
+    }
+    .download:has(input[value="nightly"]:checked) .night,
+    .download:has(input[value="nightly"]:checked) .night-stars {
+      transition: opacity 300ms ease;
+    }
   }
   .head {
     display: grid;
@@ -214,6 +307,8 @@ const platforms: PlatformFiles[] = [
     cursor: pointer;
   }
   .track-picker span {
+    position: relative;
+    isolation: isolate;
     display: grid;
     place-items: center;
     height: 30px;
@@ -229,6 +324,28 @@ const platforms: PlatformFiles[] = [
   .track-picker input:checked + span {
     background: var(--ink-14);
     color: var(--ink-1);
+  }
+  .track-picker input[value="nightly"] + span::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background:
+      radial-gradient(1px 1px at 22% 30%, rgb(255 255 255 / 0.7), transparent),
+      radial-gradient(1px 1px at 48% 78%, rgb(255 255 255 / 0.45), transparent),
+      radial-gradient(1.5px 1.5px at 82% 26%, rgb(255 255 255 / 0.6), transparent),
+      var(--night);
+    box-shadow: inset 0 0 0 1px rgb(143 166 255 / 0.22);
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+  .track-picker input[value="nightly"]:checked + span {
+    background: none;
+    color: #fff;
+  }
+  .track-picker input[value="nightly"]:checked + span::before {
+    opacity: 1;
   }
   .track-picker input:focus-visible + span {
     outline: 2px solid var(--accent);
@@ -343,6 +460,17 @@ const platforms: PlatformFiles[] = [
     background: #000;
     box-shadow: inset 0 0 0 1px var(--ink-12);
   }
+  [data-track="nightly"] .file {
+    background: rgb(91 123 255 / 0.035);
+    box-shadow: inset 0 0 0 1px rgb(143 166 255 / 0.16);
+  }
+  [data-track="nightly"] .command {
+    box-shadow: inset 0 0 0 1px rgb(143 166 255 / 0.16);
+  }
+  [data-track="nightly"] .mark {
+    background: var(--night);
+    box-shadow: inset 0 0 0 1px rgb(143 166 255 / 0.24);
+  }
   .name,
   .kind {
     display: block;
@@ -365,6 +493,9 @@ const platforms: PlatformFiles[] = [
   @media (hover: hover) and (pointer: fine) {
     .file:hover {
       background: var(--ink-03);
+    }
+    [data-track="nightly"] .file:hover {
+      background: rgb(91 123 255 / 0.08);
     }
     .version:hover,
     .track-picker label:hover span,
