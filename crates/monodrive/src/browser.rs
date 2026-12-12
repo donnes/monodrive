@@ -409,8 +409,7 @@ impl Browser {
             folders
                 .into_iter()
                 .map(|folder| {
-                    let real = monodrive_core::paths::canonical(&folder)
-                        .unwrap_or_else(|_| folder.clone());
+                    let real = pane::real(&folder);
                     let place = Favorite::of(&real, &volumes);
                     (folder, place)
                 })

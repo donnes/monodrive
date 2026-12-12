@@ -1,6 +1,6 @@
 //! Find Duplicates from the keys, over a temp folder, through a real owner.
 
-use super::{browse, in_pane, own, press, release, resolved, toast};
+use super::{browse, in_pane, own, press, release, toast};
 use crate::browser::*;
 use gpui::{TestAppContext, VisualTestContext};
 
@@ -20,7 +20,9 @@ fn reviewing(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> bool {
 fn find_duplicates_moves_only_the_chosen_copies_and_always_keeps_one(cx: &mut TestAppContext) {
     let owned = own(cx);
     let dir = tempfile::tempdir().unwrap();
-    let folder = resolved(dir.path()).join("Downloads");
+    let folder = monodrive_core::paths::canonical(dir.path())
+        .unwrap()
+        .join("Downloads");
     std::fs::create_dir_all(folder.join("Old")).unwrap();
     let big = vec![7u8; 1_200_000];
     std::fs::write(folder.join("a.iso"), &big).unwrap();

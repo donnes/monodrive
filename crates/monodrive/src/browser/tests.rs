@@ -712,16 +712,6 @@ fn serve(paths: &ops::Paths) -> (std::thread::JoinHandle<std::io::Result<()>>, O
     (serving, Operations(Arc::new(Mutex::new(client))))
 }
 
-/// Where `path` really leads, as the app names it: without the `\\?\` that
-/// `canonicalize` adds on Windows.
-pub(super) fn resolved(path: &Path) -> PathBuf {
-    let real = path.canonicalize().unwrap();
-    match real.to_str().and_then(|real| real.strip_prefix(r"\\?\")) {
-        Some(plain) => plain.into(),
-        None => real,
-    }
-}
-
 /// The name the Trash holds `name` under: the Recycle Bin's start with `$R`.
 pub(super) fn trashed(name: &str) -> String {
     if cfg!(windows) {

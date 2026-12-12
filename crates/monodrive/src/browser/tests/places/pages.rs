@@ -180,7 +180,7 @@ fn the_worktrees_page_opens_a_worktree_and_moves_one_to_the_trash_once_asked(
 ) {
     let world = world(vec![disk(900_000)], cx);
     let mut owned = own(cx);
-    let home = resolved(world.dir.path());
+    let home = paths::canonical(world.dir.path()).unwrap();
     let (app, feature) = (home.join("app"), home.join("app-feature"));
     std::fs::create_dir(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);
@@ -249,7 +249,7 @@ fn clean_worktrees_are_one_suggestion_whose_review_opens_the_worktrees_page(
     cx: &mut TestAppContext,
 ) {
     let world = world(vec![disk(100_000)], cx);
-    let home = resolved(world.dir.path());
+    let home = paths::canonical(world.dir.path()).unwrap();
     let app = home.join("app");
     std::fs::create_dir(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);
@@ -305,7 +305,7 @@ fn clean_worktrees_are_one_suggestion_whose_review_opens_the_worktrees_page(
 fn removing_a_worktree_keeps_the_list_where_it_was_scrolled(cx: &mut TestAppContext) {
     let world = world(vec![disk(900_000)], cx);
     let mut owned = own(cx);
-    let home = resolved(world.dir.path());
+    let home = paths::canonical(world.dir.path()).unwrap();
     let app = home.join("app");
     std::fs::create_dir(&app).unwrap();
     git(&app, &["init", "-q", "-b", "main"]);

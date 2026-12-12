@@ -3,7 +3,6 @@
 //! floating cards to cut holes in.
 
 #[cfg_attr(target_os = "macos", path = "native_view/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "native_view/linux.rs")]
-#[cfg_attr(windows, path = "native_view/windows.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "native_view/linux.rs")]
 mod platform;
 pub use platform::*;

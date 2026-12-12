@@ -6,7 +6,7 @@
 pub use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(unix)]
 pub use std::os::unix::fs::{
-    DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
 };
 
 #[cfg(windows)]
@@ -185,6 +185,26 @@ mod windows {
     impl OpenOptionsExt for std::fs::OpenOptions {
         fn mode(&mut self, _mode: u32) -> &mut Self {
             self
+        }
+    }
+
+    pub trait FileExt {
+        fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()>;
+    }
+
+    impl FileExt for std::fs::File {
+        fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+            use std::os::windows::fs::FileExt as _;
+            while !buf.is_empty() {
+                match self.seek_read(buf, offset)? {
+                    0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                    n => {
+                        buf = &mut buf[n..];
+                        offset += n as u64;
+                    }
+                }
+            }
+            Ok(())
         }
     }
 }

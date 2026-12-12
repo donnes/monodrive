@@ -5,7 +5,7 @@
 use super::jobs::{self, Shared};
 use super::{Engine, JOURNAL, Job, Outcome, Paths, Request, Submission};
 use crate::Origin;
-use crate::disk::{Watch, lock};
+use crate::disk::{Watch, lock, try_lock};
 use crate::os_ext::CommandExt as _;
 #[cfg(unix)]
 use crate::os_ext::{MetadataExt, PermissionsExt};
@@ -88,14 +88,13 @@ impl Owner {
     pub fn bind_with(paths: Paths, connector: Connector) -> Result<Self, String> {
         let dir = paths.state.clone();
         private_dir(&dir)?;
-        let lock =
-            lock(&dir.join(LOCK), crate::disk::LOCK_EX | crate::disk::LOCK_NB).map_err(|e| {
-                if e.kind() == io::ErrorKind::WouldBlock {
-                    format!("Another Monodrive owner is running for {}.", dir.display())
-                } else {
-                    format!("{}: {e}", dir.join(LOCK).display())
-                }
-            })?;
+        let lock = try_lock(&dir.join(LOCK)).map_err(|e| {
+            if e.kind() == io::ErrorKind::WouldBlock {
+                format!("Another Monodrive owner is running for {}.", dir.display())
+            } else {
+                format!("{}: {e}", dir.join(LOCK).display())
+            }
+        })?;
         let engine = Engine::open(paths.clone())?;
         let socket = dir.join(SOCKET);
         let fail = |e: io::Error| format!("{}: {e}", socket.display());
@@ -521,7 +520,7 @@ fn connect(paths: &Paths, exe: Option<&Path>) -> io::Result<UnixStream> {
         ));
     };
     private_dir(&paths.state).map_err(io::Error::other)?;
-    let _starting = lock(&paths.state.join(STARTING), crate::disk::LOCK_EX)?;
+    let _starting = lock(&paths.state.join(STARTING))?;
     // Another client may have started one while this one waited.
     if let Ok(stream) = UnixStream::connect(&socket) {
         return Ok(stream);

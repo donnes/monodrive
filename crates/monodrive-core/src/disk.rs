@@ -21,27 +21,20 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg_attr(target_os = "linux", path = "disk/linux.rs")]
 #[cfg_attr(windows, path = "disk/windows.rs")]
 mod platform;
-#[cfg(unix)]
-pub(crate) use libc::{LOCK_EX, LOCK_NB};
-#[cfg(unix)]
-pub(crate) use platform::peer_uid;
-#[cfg(target_os = "macos")]
-pub(crate) use platform::swap;
-pub use platform::{Watch, copy, free, home_trash, ignores_case};
-pub(crate) use platform::{barrier, clones, lock, set_xattr, unshared, xattr};
-/// `flock`'s operations, which `lock` takes everywhere.
-#[cfg(windows)]
-pub(crate) const LOCK_EX: i32 = 2;
-#[cfg(windows)]
-pub(crate) const LOCK_NB: i32 = 4;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use platform::forget_trashed;
 #[cfg(windows)]
 pub use platform::in_recycle_bin;
+#[cfg(unix)]
+pub(crate) use platform::peer_uid;
 #[cfg(target_os = "linux")]
 pub(crate) use platform::percent_encode;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::swap;
 #[cfg(windows)]
 pub(crate) use platform::trashed_name;
+pub use platform::{Watch, copy, free, home_trash, ignores_case};
+pub(crate) use platform::{barrier, clones, set_xattr, unshared, xattr};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
 
@@ -53,11 +46,6 @@ pub struct FileId {
 }
 
 impl FileId {
-    #[cfg(windows)]
-    pub(crate) fn from_parts(dev: u64, ino: u64) -> Self {
-        Self { dev, ino }
-    }
-
     /// The item `meta` describes. On Windows metadata holds no file index,
     /// so the ids it gives only tell apart what its size and dates do too:
     /// `lookup` reads the real one.
@@ -452,6 +440,16 @@ fn c_path(path: &Path) -> io::Result<CString> {
 /// A flock held on a file, let go when dropped.
 pub(crate) struct Lock(File);
 
+/// Waits for the lock on the file at `path`, making the file if it's missing.
+pub(crate) fn lock(path: &Path) -> io::Result<Lock> {
+    platform::lock(path, true)
+}
+
+/// The lock on the file at `path`, or `WouldBlock` while someone holds it.
+pub(crate) fn try_lock(path: &Path) -> io::Result<Lock> {
+    platform::lock(path, false)
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
         // Closing the file isn't enough: a process being spawned holds a
@@ -553,11 +551,11 @@ pub(crate) mod tests {
     fn a_lock_is_free_once_dropped_though_a_copy_of_its_file_is_still_open() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("owner.lock");
-        let held = lock(&path, LOCK_EX | LOCK_NB).unwrap();
+        let held = try_lock(&path).unwrap();
         // What a process being spawned meanwhile holds until it starts.
         let copy = held.0.try_clone().unwrap();
         drop(held);
-        assert!(lock(&path, LOCK_EX | LOCK_NB).is_ok());
+        assert!(try_lock(&path).is_ok());
         drop(copy);
     }
 

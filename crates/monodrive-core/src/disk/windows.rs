@@ -3,7 +3,7 @@
 //! `LockFileEx` through std's file locks. Extended attributes and clones
 //! aren't available on Windows.
 
-use super::{LOCK_NB, Lock, Meter};
+use super::{Lock, Meter};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
@@ -54,11 +54,10 @@ pub(crate) fn open_file_id(file: &File) -> io::Result<super::FileId> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Ok(super::FileId::from_parts(
-        u64::from(info.dwVolumeSerialNumber),
-        index,
-    ))
+    Ok(super::FileId {
+        dev: u64::from(info.dwVolumeSerialNumber),
+        ino: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
 }
 
 /// The current user's security identifier, as `S-1-5-21-…`: the name of
@@ -343,19 +342,19 @@ pub fn ignores_case(_folder: &Path) -> bool {
 
 /// Opens `path` and locks it whole, until the `Lock` is dropped; with
 /// `LOCK_NB` in `operation`, fails at once when it's held.
-pub(crate) fn lock(path: &Path, operation: i32) -> io::Result<Lock> {
+pub(super) fn lock(path: &Path, wait: bool) -> io::Result<Lock> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(path)?;
-    if operation & LOCK_NB != 0 {
+    if wait {
+        file.lock()?;
+    } else {
         file.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
             std::fs::TryLockError::Error(e) => e,
         })?;
-    } else {
-        file.lock()?;
     }
     Ok(Lock(file))
 }

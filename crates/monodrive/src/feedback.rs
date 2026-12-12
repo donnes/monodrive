@@ -11,8 +11,7 @@
 //! draw the same views without it, stay still and silent.
 
 #[cfg_attr(target_os = "macos", path = "feedback/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "feedback/linux.rs")]
-#[cfg_attr(windows, path = "feedback/windows.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "feedback/linux.rs")]
 mod platform;
 pub use platform::{Feedback, haptic, sound};
 

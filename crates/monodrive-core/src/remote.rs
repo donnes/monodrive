@@ -1384,7 +1384,7 @@ impl Previews {
             .map_or(0, |since| since.as_nanos());
         let dir = root.join(format!("{}-{started}", process_id()));
         let lock = dir.with_extension("lock");
-        let held = disk::lock(&lock, disk::LOCK_EX | disk::LOCK_NB).map_err(fail)?;
+        let held = disk::try_lock(&lock).map_err(fail)?;
         std::fs::create_dir(&dir).map_err(fail)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -1483,9 +1483,7 @@ fn sweep(root: &Path) {
         return;
     };
     for lock in items.flatten().map(|item| item.path()) {
-        if lock.extension().is_none_or(|ext| ext != "lock")
-            || disk::lock(&lock, disk::LOCK_EX | disk::LOCK_NB).is_err()
-        {
+        if lock.extension().is_none_or(|ext| ext != "lock") || disk::try_lock(&lock).is_err() {
             continue;
         }
         #[expect(

@@ -7,8 +7,7 @@
 use gpui::Global;
 
 #[cfg_attr(target_os = "macos", path = "sharing/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "sharing/linux.rs")]
-#[cfg_attr(windows, path = "sharing/windows.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "sharing/linux.rs")]
 mod platform;
 pub use platform::*;
 

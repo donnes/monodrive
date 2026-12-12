@@ -463,7 +463,9 @@ fn selecting_back_keeps_what_is_shown_without_asking_again(cx: &mut TestAppConte
 #[gpui::test]
 fn selecting_back_catches_up_on_what_changed_or_stopped_meanwhile(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let docs = project.canonicalize().unwrap().join("docs");
+    let docs = monodrive_core::paths::canonical(&project)
+        .unwrap()
+        .join("docs");
     let (browser, cx, fake) = set_up(&project, cx);
     press(cx, "cmd-i");
     press(cx, "down");
@@ -549,7 +551,7 @@ fn arrowing_past_rows_asks_nothing_about_them_and_late_answers_are_dropped(
 #[gpui::test]
 fn a_folders_total_comes_in_the_background_and_goes_with_the_selection(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let real = project.canonicalize().unwrap();
+    let real = monodrive_core::paths::canonical(&project).unwrap();
     let (browser, cx, fake) = set_up(&project, cx);
     press(cx, "cmd-i");
     press(cx, "down");
@@ -583,7 +585,9 @@ fn a_folders_total_comes_in_the_background_and_goes_with_the_selection(cx: &mut 
 #[gpui::test]
 fn a_change_in_the_folder_measures_it_again(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let docs = project.canonicalize().unwrap().join("docs");
+    let docs = monodrive_core::paths::canonical(&project)
+        .unwrap()
+        .join("docs");
     let (browser, cx, fake) = set_up(&project, cx);
     press(cx, "cmd-i");
     press(cx, "down");

@@ -87,7 +87,7 @@ fn a_drag_carries_what_was_pressed_though_a_relist_moved_its_row(cx: &mut TestAp
     cx.simulate_mouse_down(file, MouseButton::Left, with(""));
     // A file that sorts above it lands before the drag starts.
     std::fs::write(project.join("0.txt"), "").unwrap();
-    let changed = [(project.canonicalize().unwrap(), false)];
+    let changed = [(monodrive_core::paths::canonical(&project).unwrap(), false)];
     browser.update(cx, |b, cx| b.disk_changed(&changed, cx));
     cx.executor().advance_clock(pane::REFRESH_DELAY);
     cx.run_until_parked();

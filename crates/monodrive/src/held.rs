@@ -4,7 +4,6 @@
 //! there is.
 
 #[cfg_attr(target_os = "macos", path = "held/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "held/linux.rs")]
-#[cfg_attr(windows, path = "held/windows.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "held/linux.rs")]
 mod platform;
 pub use platform::*;

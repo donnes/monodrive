@@ -6,7 +6,7 @@
 //! are stored, as is any small file deflate wouldn't shrink.
 
 use super::{CENTRAL, END, END64, LOCAL, LOCATOR, TIMESTAMP, ZIP64};
-use crate::os_ext::MetadataExt;
+use crate::os_ext::{FileExt, MetadataExt};
 use flate2::{Compress, Compression, FlushCompress, Status};
 use std::collections::HashMap;
 use std::fs::File;
@@ -315,7 +315,7 @@ fn pack(path: &Path, piece: &Piece) -> Result<Packed, Failed> {
     let fail = |e: io::Error| Failed::Source(path.to_path_buf(), e.to_string());
     let source = File::open(path).map_err(fail)?;
     let mut raw = vec![0; piece.len as usize];
-    read_exact_at(&source, &mut raw, piece.at).map_err(|e| {
+    source.read_exact_at(&mut raw, piece.at).map_err(|e| {
         if e.kind() == io::ErrorKind::UnexpectedEof {
             Failed::Source(
                 path.to_path_buf(),
@@ -338,7 +338,7 @@ fn pack(path: &Path, piece: &Piece) -> Result<Packed, Failed> {
     if piece.at > 0 {
         let start = piece.at.saturating_sub(WINDOW);
         let mut window = vec![0; (piece.at - start) as usize];
-        read_exact_at(&source, &mut window, start).map_err(fail)?;
+        source.read_exact_at(&mut window, start).map_err(fail)?;
         deflater
             .set_dictionary(&window)
             .map_err(|e| Failed::Source(path.to_path_buf(), e.to_string()))?;
@@ -627,24 +627,6 @@ fn timestamp(mtime: i64) -> Vec<u8> {
             bytes
         }
         Err(_) => Vec::new(),
-    }
-}
-
-/// Fills `buf` from `offset` in `file`, which threads read at once.
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    #[cfg(unix)]
-    return std::os::unix::fs::FileExt::read_exact_at(file, buf, offset);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut done = 0;
-        while done < buf.len() {
-            match file.seek_read(&mut buf[done..], offset + done as u64)? {
-                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-                n => done += n,
-            }
-        }
-        Ok(())
     }
 }
 

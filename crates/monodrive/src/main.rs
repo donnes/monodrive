@@ -43,15 +43,8 @@ fn main() {
     }
 }
 
-#[cfg(unix)]
 fn resolve(folder: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    std::fs::canonicalize(folder).or_else(|_| std::path::absolute(folder))
-}
-
-/// `canonicalize` gives `\\?\C:\…` on Windows, which the path bar would show.
-#[cfg(windows)]
-fn resolve(folder: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    std::path::absolute(folder)
+    monodrive_core::paths::canonical(folder).or_else(|_| std::path::absolute(folder))
 }
 
 fn usage() -> ! {

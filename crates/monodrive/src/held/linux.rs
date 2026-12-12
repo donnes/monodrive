@@ -1,6 +1,6 @@
 use gpui::{Modifiers, Window};
 
-/// GPUI hears every mouse-up on Linux, so a drag ends with its events.
+/// GPUI hears every mouse-up off macOS, so a drag ends with its events.
 pub fn left_button(_window: &Window) -> Option<bool> {
     None
 }

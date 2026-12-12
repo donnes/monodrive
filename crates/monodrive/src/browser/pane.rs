@@ -1326,7 +1326,7 @@ pub(super) fn lists_hidden(dir: &Path, wanted: bool, tidy: &[PathBuf]) -> bool {
 }
 
 pub(super) fn real(dir: &Path) -> PathBuf {
-    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+    monodrive_core::paths::canonical(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 /// More files than this at once ask before opening.

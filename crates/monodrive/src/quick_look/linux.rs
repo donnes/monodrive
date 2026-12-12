@@ -1,6 +1,6 @@
 use super::Preview;
 
-/// Linux has no system panel, so none is ever made.
+/// Only macOS has a system panel, so none is ever made here.
 pub enum Panel {}
 
 impl Panel {

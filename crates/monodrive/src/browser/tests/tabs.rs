@@ -384,7 +384,7 @@ fn a_change_on_disk_reaches_both_panes_on_screen(cx: &mut TestAppContext) {
     let left = browser.read_with(cx, |b, _| b.tabs[b.active].pane.clone());
     assert_eq!(left.read_with(cx, |pane, _| pane.entries.len()), 3);
     std::fs::write(project.join("new.txt"), "").unwrap();
-    let changed = vec![(project.canonicalize().unwrap(), false)];
+    let changed = vec![(monodrive_core::paths::canonical(&project).unwrap(), false)];
     browser.update(cx, |b, cx| b.disk_changed(&changed, cx));
     cx.executor().advance_clock(REFRESH_DELAY);
     cx.run_until_parked();

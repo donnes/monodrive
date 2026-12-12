@@ -82,7 +82,7 @@ impl Drives for Fake {
     /// Which made-up volume holds where `path` really leads.
     fn device(&self, path: &Path) -> Option<u64> {
         self.devices_asked.lock().unwrap().push(path.into());
-        let real = path.exists().then(|| resolved(path))?;
+        let real = monodrive_core::paths::canonical(path).ok()?;
         let volumes = self.volumes.lock().unwrap();
         let holder = monodrive_core::volumes::holding(&volumes, &real)?;
         let ix = volumes.iter().position(|v| v.mount == holder.mount)?;
@@ -1718,7 +1718,7 @@ fn a_drive_takes_a_copy_as_another_volume_and_a_read_only_one_takes_nothing(
 ) {
     let (_dir, project) = folder();
     let (ext, locked) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let drive = resolved(ext.path());
+    let drive = monodrive_core::paths::canonical(ext.path()).unwrap();
     let world = world(
         vec![
             startup(),

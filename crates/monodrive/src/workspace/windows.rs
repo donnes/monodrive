@@ -20,7 +20,7 @@ pub fn open_in_terminal(folders: &[PathBuf], terminal: &Terminal) -> Result<(), 
         return Err(format!("{} isn't offered on Windows.", terminal.name()));
     }
     for folder in folders {
-        let mut child = Command::new("cmd.exe")
+        Command::new("cmd.exe")
             .args(["/c", "start", "", "/d"])
             .arg(folder)
             .arg("cmd.exe")
@@ -30,7 +30,6 @@ pub fn open_in_terminal(folders: &[PathBuf], terminal: &Terminal) -> Result<(), 
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("{} couldn't start: {e}", terminal.name()))?;
-        std::thread::spawn(move || child.wait());
     }
     Ok(())
 }
