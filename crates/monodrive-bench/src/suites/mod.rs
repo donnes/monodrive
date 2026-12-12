@@ -5,7 +5,7 @@
 
 #[cfg(unix)]
 pub mod archives;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod compare;
 pub mod core;
 #[cfg(target_os = "macos")]
@@ -38,7 +38,7 @@ pub enum Suite {
     Workload,
     #[cfg(unix)]
     Archives,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Compare,
     #[cfg(target_os = "macos")]
     Frames,
@@ -70,7 +70,12 @@ impl Suite {
             Suite::Archives,
         ];
         #[cfg(windows)]
-        return vec![Suite::Platform, Suite::Core, Suite::Workload];
+        return vec![
+            Suite::Platform,
+            Suite::Core,
+            Suite::Workload,
+            Suite::Compare,
+        ];
     }
 
     pub fn name(self) -> &'static str {
@@ -86,7 +91,7 @@ impl Suite {
             Suite::Workload => "workload",
             #[cfg(unix)]
             Suite::Archives => "archives",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Suite::Compare => "compare",
             #[cfg(target_os = "macos")]
             Suite::Frames => "frames",
@@ -108,7 +113,7 @@ impl Suite {
             "workload" => Ok(Suite::Workload),
             #[cfg(unix)]
             "archives" => Ok(Suite::Archives),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             "compare" => Ok(Suite::Compare),
             #[cfg(target_os = "macos")]
             "frames" => Ok(Suite::Frames),
@@ -144,7 +149,7 @@ impl Suite {
             Suite::Workload => workload::prepare(fixture, seed),
             #[cfg(unix)]
             Suite::Archives => archives::prepare(fixture, seed, made.tree),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Suite::Compare => compare::prepare(fixture, seed, made.tree),
             #[cfg(target_os = "macos")]
             Suite::Frames => Ok(()),
@@ -167,7 +172,7 @@ impl Suite {
             Suite::Workload => workload::round(fixture),
             #[cfg(unix)]
             Suite::Archives => archives::round(fixture),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Suite::Compare => compare::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Frames => frames::round(fixture),
@@ -182,7 +187,7 @@ impl Suite {
         match self {
             #[cfg(any(target_os = "macos", windows))]
             Suite::Core => core::finish(fixture),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Suite::Compare => compare::finish(fixture),
             _ => Ok(()),
         }

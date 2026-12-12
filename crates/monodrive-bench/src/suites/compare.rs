@@ -1,13 +1,18 @@
 //! Monodrive against what someone would use instead, each with its fastest
-//! documented flags: a copy against `cp -c`, `ditto` and `rsync -a`, a
-//! listing against `find`, and Move to Trash against `rm -rf`. Losses stay in
-//! the report. Each row's Monodrive variant is called the way the window and
-//! MCP call it; the others run as processes, as a person or agent runs them,
-//! so their rows include starting a process, which `platform` measures alone.
+//! documented flags: a copy, a listing and Move to Trash, beside the tools
+//! `rivals` names for the platform. Losses stay in the report. Each row's
+//! Monodrive variant is called the way the window and MCP call it. The
+//! others run as processes, as a person or agent runs them, so their rows
+//! include starting a process, which `platform` measures alone; Explorer's
+//! run in this process, since its engine is a library.
+
+#[cfg_attr(target_os = "macos", path = "compare/macos.rs")]
+#[cfg_attr(windows, path = "compare/windows.rs")]
+mod rivals;
 
 use crate::format::Measured;
 use crate::measure::{self, Sample};
-use crate::suites::core::{clone_into, hdiutil};
+use crate::suites::core::clone_into;
 use crate::suites::owner::Jobs;
 use crate::suites::{delete_fixture, walk_count};
 use monodrive_core::entries::{Sort, list_dir};
@@ -16,8 +21,15 @@ use std::path::Path;
 use std::process::Command;
 
 const LISTED: usize = 100_000;
-const IMAGE: &str = "trash.sparseimage";
+/// Where the suite's disk image is mounted, in the fixture.
 const VOLUME: &str = "trash-volume";
+
+/// Copies the folder `tree` into the folder `into`, under its own name.
+type Copy = fn(tree: &Path, into: &Path) -> Result<Sample, String>;
+/// Lists a folder, and says how many items it found.
+type List = fn(dir: &Path) -> Result<(Sample, usize), String>;
+/// Gets a folder out of the way, and says what became of it.
+type Remove = fn(folder: &Path) -> Result<(Sample, String), String>;
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
@@ -32,39 +44,18 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
     }
     let shape = crate::tree::load(&crate::suites::shapes(), "node_modules")?;
     let nodes = crate::tree::plan(&shape, seed, tree_entries);
+    #[cfg(windows)]
+    let nodes = rivals::followable(nodes);
     let tree = fixture.join("node_modules");
     crate::tree::write(&tree, &nodes).map_err(io(&tree))?;
     std::fs::create_dir(fixture.join("into")).map_err(io(fixture))?;
-    let (image, volume) = (fixture.join(IMAGE), fixture.join(VOLUME));
-    let (image_text, volume_text) = (image.to_string_lossy(), volume.to_string_lossy());
-    hdiutil(&[
-        "create",
-        "-quiet",
-        "-size",
-        "4g",
-        "-fs",
-        "APFS",
-        "-type",
-        "SPARSE",
-        "-volname",
-        "MonodriveBenchCompare",
-        &image_text,
-    ])?;
-    std::fs::create_dir(&volume).map_err(io(&volume))?;
-    hdiutil(&[
-        "attach",
-        "-quiet",
-        "-nobrowse",
-        "-noautoopen",
-        "-mountpoint",
-        &volume_text,
-        &image_text,
-    ])?;
+    rivals::attach(fixture)?;
+    let volume = fixture.join(VOLUME);
     crate::tree::write(&volume.join("master"), &nodes).map_err(io(&volume))
 }
 
 pub fn finish(fixture: &Path) -> Result<(), String> {
-    crate::suites::core::detach(&fixture.join(VOLUME))
+    rivals::detach(fixture)
 }
 
 fn measured(
@@ -83,11 +74,19 @@ fn measured(
 
 fn process(command: &mut Command) -> Result<(Sample, Vec<u8>), String> {
     let (sample, ran) = measure::child(command)?;
-    if ran.success {
+    if ran.success() {
         Ok((sample, ran.stdout))
     } else {
         Err(format!("{command:?} failed"))
     }
+}
+
+/// The lines a tool printed, one per item it listed.
+fn lines(printed: &[u8]) -> usize {
+    printed
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty())
+        .count()
 }
 
 fn copies(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<(), String> {
@@ -118,12 +117,10 @@ fn copies(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<()
     });
     done?;
     check(sample, "Monodrive", out)?;
-    let (sample, _) = process(Command::new("cp").arg("-c").arg("-R").arg(&tree).arg(&into))?;
-    check(sample, "cp -c -R", out)?;
-    let (sample, _) = process(Command::new("ditto").arg(&tree).arg(&to))?;
-    check(sample, "ditto", out)?;
-    let (sample, _) = process(Command::new("rsync").arg("-a").arg(&tree).arg(&into))?;
-    check(sample, "rsync -a", out)
+    for (variant, copy) in rivals::COPIES {
+        check(copy(&tree, &into)?, variant, out)?;
+    }
+    Ok(())
 }
 
 fn listing(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
@@ -139,37 +136,17 @@ fn listing(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         sample,
         format!("{} entries", entries.len()),
     ));
-    let (sample, printed) =
-        process(
-            Command::new("find")
-                .arg(&dir)
-                .args(["-mindepth", "1", "-maxdepth", "1"]),
-        )?;
-    let lines = printed
-        .split(|b| *b == b'\n')
-        .filter(|l| !l.is_empty())
-        .count();
-    out.push(measured(
-        "list",
-        title,
-        "find, unsorted",
-        LISTED,
-        sample,
-        format!("{lines} entries"),
-    ));
-    let (sample, printed) = process(Command::new("ls").arg("-1").arg(&dir))?;
-    let lines = printed
-        .split(|b| *b == b'\n')
-        .filter(|l| !l.is_empty())
-        .count();
-    out.push(measured(
-        "list",
-        title,
-        "ls -1, sorted",
-        LISTED,
-        sample,
-        format!("{lines} entries"),
-    ));
+    for (variant, list) in rivals::LISTS {
+        let (sample, found) = list(&dir)?;
+        out.push(measured(
+            "list",
+            title,
+            variant,
+            LISTED,
+            sample,
+            format!("{found} entries"),
+        ));
+    }
     Ok(())
 }
 
@@ -177,10 +154,10 @@ fn listing(fixture: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
 /// folder file by file. On the suite's own disk image.
 fn trash(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<(), String> {
     let volume = fixture.join(VOLUME);
+    let master = volume.join("master");
     let title = "Get a node_modules out of the way";
-    let (trashed, removed) = (volume.join("trashed"), volume.join("removed"));
-    clone_into(&volume.join("master"), &trashed)?;
-    clone_into(&volume.join("master"), &removed)?;
+    let trashed = volume.join("trashed");
+    clone_into(&master, &trashed)?;
     let entries = walk_count(&trashed).map_err(io(&trashed))?;
     let (sample, done) = measure::here(|| {
         jobs.run(Request::Trash {
@@ -196,18 +173,22 @@ fn trash(fixture: &Path, jobs: &mut Jobs, out: &mut Vec<Measured>) -> Result<(),
         sample,
         format!("{} moved to the Trash", landed.len()),
     ));
-    for path in landed.iter().filter(|p| p.starts_with(&volume)) {
+    for path in &landed {
+        if !path.starts_with(&volume) {
+            return Err(format!(
+                "{} went to {}, off the image",
+                trashed.display(),
+                path.display()
+            ));
+        }
         delete_fixture(path)?;
     }
-    let (sample, _) = process(Command::new("rm").arg("-rf").arg(&removed))?;
-    out.push(measured(
-        "trash",
-        title,
-        "rm -rf",
-        entries,
-        sample,
-        format!("{} left", u8::from(removed.exists())),
-    ));
+    for (variant, remove) in rivals::REMOVALS {
+        let folder = volume.join("removed");
+        clone_into(&master, &folder)?;
+        let (sample, check) = remove(&folder)?;
+        out.push(measured("trash", title, variant, entries, sample, check));
+    }
     Ok(())
 }
 

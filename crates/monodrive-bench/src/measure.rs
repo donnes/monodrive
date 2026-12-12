@@ -179,7 +179,14 @@ pub fn served<T>(pid: u32, work: impl FnOnce() -> T) -> (Sample, T) {
 /// What a child printed and how it ended.
 pub struct Ran {
     pub stdout: Vec<u8>,
-    pub success: bool,
+    /// Its exit code, `None` when a signal ended it.
+    pub code: Option<i32>,
+}
+
+impl Ran {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
 }
 
 /// Runs `command` to its end, timed from spawn to exit. Its stdout is read
@@ -222,7 +229,7 @@ pub fn child(command: &mut Command) -> Result<(Sample, Ran), String> {
         sample,
         Ran {
             stdout,
-            success: status.success(),
+            code: status.code(),
         },
     ))
 }
@@ -274,6 +281,6 @@ mod tests {
     #[test]
     fn a_child_is_timed_and_its_output_kept() {
         let (sample, ran) = child(Command::new("git").arg("--version")).unwrap();
-        assert!(ran.success && ran.stdout.starts_with(b"git version ") && sample.wall_ms > 0.);
+        assert!(ran.success() && ran.stdout.starts_with(b"git version ") && sample.wall_ms > 0.);
     }
 }
