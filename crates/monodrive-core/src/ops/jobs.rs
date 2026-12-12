@@ -8,6 +8,8 @@
 //! back.
 
 mod transfers;
+#[cfg(test)]
+mod worktree_tests;
 
 use super::{
     Engine, Outcome, Record, Request, Spot, Step, Submission, TrashItem, existing, trash_step,
@@ -20,7 +22,9 @@ use crate::disk::{self, FileId, Stamp};
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
 use crate::worktrees;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -1164,15 +1168,19 @@ impl Item<'_> {
                 source.display()
             )));
         };
-        let steps = match worktree_steps(&source, confirmed) {
-            Ok(steps) => steps,
+        let items = match worktree_items(&source, confirmed) {
+            Ok(items) => items,
             Err(why) => return Next::Done(Done::Failed(why)),
         };
         let mut landed = None;
-        for mut step in steps {
+        for WorktreeStep {
+            mut step,
+            monitored,
+        } in items
+        {
             let first = landed.is_none();
             let moved = self.journaled(&mut step, |step| {
-                let from = step.ready(true, &[])?;
+                let from = worktree_ready(step, monitored.as_ref())?;
                 if first && cancel.load(Ordering::Relaxed) {
                     return Err(format!(
                         "{}: left as it was, since the job was cancelled.",
@@ -1665,11 +1673,52 @@ impl Item<'_> {
     }
 }
 
-/// The step that moves the item `id` at `source` to the Trash.
+struct WorktreeStep {
+    step: Step,
+    monitored: Option<RegistrationFiles>,
+}
+
+type RegistrationFiles = HashMap<OsString, (FileId, Stamp)>;
+const FSMONITOR: &str = "fsmonitor--daemon.ipc";
+
+fn registration_files(path: &Path) -> std::io::Result<RegistrationFiles> {
+    let mut files = HashMap::new();
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() != FSMONITOR {
+            files.insert(entry.file_name(), disk::stamp(&entry.path())?);
+        }
+    }
+    Ok(files)
+}
+
+// Git's fsmonitor can unlink its socket as soon as the checkout moves.
+fn worktree_ready(
+    step: &mut Step,
+    monitored: Option<&RegistrationFiles>,
+) -> Result<PathBuf, String> {
+    let why = match step.ready(true, &[]) {
+        Ok(path) => return Ok(path),
+        Err(why) => why,
+    };
+    if let Some(files) = monitored
+        && let Some(path) = step.here()
+        && let Ok((id, stamp)) = disk::stamp(path)
+        && id == step.id
+        && std::fs::symlink_metadata(path.join(FSMONITOR))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && registration_files(path).as_ref().ok() == Some(files)
+    {
+        step.stamp = stamp;
+        return step.ready(true, &[]);
+    }
+    Err(why)
+}
+
 /// A worktree's folder, then Git's registration of it, each to go to the
 /// Trash, if Git still allows it and nothing more is at risk than was
-/// confirmed. Runs git and stamps the folder, which walks everything in it.
-fn worktree_steps(path: &Path, confirmed: &Confirmed) -> Result<Vec<Step>, String> {
+/// confirmed. Runs git.
+fn worktree_items(path: &Path, confirmed: &Confirmed) -> Result<Vec<WorktreeStep>, String> {
     let removal = worktrees::removal(&worktrees::Git::find()?, &confirmed.repo, path)?;
     if removal.risk != confirmed.risk || removal.folder.is_some() != confirmed.with_folder {
         return Err(format!(
@@ -1677,14 +1726,28 @@ fn worktree_steps(path: &Path, confirmed: &Confirmed) -> Result<Vec<Step>, Strin
             path.display()
         ));
     }
-    removal
-        .folder
-        .iter()
-        .chain([&removal.registration])
-        .map(|item| trash_step(item))
-        .collect()
+    let admin = removal.registration;
+    let step = trash_step(&admin)?;
+    let monitored = std::fs::symlink_metadata(admin.join(FSMONITOR))
+        .is_ok_and(|m| m.file_type().is_socket())
+        .then(|| registration_files(&admin))
+        .transpose()
+        .map_err(|e| format!("{}: {e}", admin.display()))?;
+    if monitored.is_some() {
+        step.ready(true, &[])?;
+    }
+    let mut items = Vec::new();
+    if let Some(folder) = removal.folder {
+        items.push(WorktreeStep {
+            step: trash_step(&folder)?,
+            monitored: None,
+        });
+    }
+    items.push(WorktreeStep { step, monitored });
+    Ok(items)
 }
 
+/// The step that moves the item `id` at `source` to the Trash.
 fn trashing(source: &Path, id: FileId, stamp: Stamp) -> Step {
     Step {
         id,
