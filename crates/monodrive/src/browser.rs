@@ -284,7 +284,9 @@ pub struct Browser {
     in_panel: bool,
     /// `preview` is in this pane.
     previewing: Option<(gpui::WeakEntity<Pane>, Entity<PreviewView>)>,
-    /// A file from a server, downloaded for Quick Look, until the next frame
+    /// `preview` is a server's file in the pane, not what's selected.
+    previewing_fetched: bool,
+    /// A file from a server, downloaded to preview, until the next frame
     /// shows it.
     look_at: Option<PathBuf>,
     /// A file from a server coming down to open.
@@ -519,6 +521,7 @@ impl Browser {
             quick_look: None,
             in_panel: false,
             previewing: None,
+            previewing_fetched: false,
             look_at: None,
             fetching: None,
             sidebar: {
@@ -1397,7 +1400,7 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_drag(window, cx);
         if let Some(path) = self.look_at.take() {
-            self.quick_look_file(path, window, cx);
+            self.preview_fetched(path, window, cx);
         }
         self.ask_localsend(window, cx);
         self.sidebar.command_held = sidebar::command_held(window);

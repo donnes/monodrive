@@ -129,15 +129,25 @@ impl Browser {
         cx.notify();
     }
 
-    /// Apple's panel on a downloaded file. It isn't the selection's, so the
-    /// panel isn't kept following it.
-    pub(super) fn quick_look_file(
+    /// Apple's panel on a downloaded file, or the pane's preview where there's
+    /// no panel. It isn't the selection's, so it isn't kept following it.
+    pub(super) fn preview_fetched(
         &mut self,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_preview(cx);
+        if !quick_look::AVAILABLE {
+            let preview = Preview {
+                items: vec![(path, false)],
+                index: 0,
+            };
+            self.show_in_pane(&preview, cx);
+            self.preview = Some(preview);
+            self.previewing_fetched = true;
+            return;
+        }
         if self.quick_look.is_none() {
             self.quick_look = crate::quick_look::Panel::new(window);
         }
@@ -434,6 +444,7 @@ impl Browser {
     pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) -> bool {
         // The panel also closes itself, on Esc or its close button.
         let in_panel = std::mem::take(&mut self.in_panel);
+        self.previewing_fetched = false;
         let open = self.preview.take().is_some()
             && (!in_panel || self.quick_look.as_ref().is_none_or(|panel| panel.is_open()));
         if in_panel && let Some(panel) = &self.quick_look {
@@ -459,6 +470,10 @@ impl Browser {
             .as_ref()
             .is_some_and(|(on, _)| on.entity_id() != self.pane().entity_id());
         if preview.as_ref() == Some(shown) && !moved_pane {
+            return;
+        }
+        // A server's file stays while its server's folder does.
+        if self.previewing_fetched && !moved_pane && self.pane().read(cx).showing_remote() {
             return;
         }
         // Unsaved changes stay on screen wherever the selection or keys go, and

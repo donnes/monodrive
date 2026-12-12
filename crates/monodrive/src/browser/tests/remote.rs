@@ -136,6 +136,42 @@ fn a_saved_server_opens_in_the_pane_and_back_leaves_it(cx: &mut TestAppContext) 
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn space_on_a_server_file_downloads_it_into_the_pane_preview(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let project = project.canonicalize().unwrap();
+    let world = world(vec![startup()], cx);
+    let far = far(&world);
+    let start = far.display().to_string();
+    world
+        .store
+        .add_remote("box.example", Some("box"), Some(&start))
+        .unwrap();
+    let (browser, cx) = open(&world, &project, cx);
+    let row = server_row(&browser, 0, cx);
+    press_on(cx, &row);
+    let previewed = |cx: &mut VisualTestContext| {
+        browser.read_with(cx, |browser, _| {
+            let preview = browser.preview.as_ref()?;
+            let (path, _) = preview.items.first()?;
+            Some(std::fs::read_to_string(path).unwrap())
+        })
+    };
+    press(cx, "down down space");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(previewed(cx).as_deref(), Some("remote text"));
+    assert!(in_pane(&browser, cx, |pane, _| pane.preview.is_some()));
+    // It isn't the selection's, so moving the selection keeps it, and Esc
+    // closes it.
+    press(cx, "up");
+    assert_eq!(previewed(cx).as_deref(), Some("remote text"));
+    press(cx, "escape");
+    assert_eq!(previewed(cx), None);
+    assert!(in_pane(&browser, cx, |pane, _| pane.preview.is_none()));
+}
+
 /// The text on the clipboard.
 fn copied(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
