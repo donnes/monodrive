@@ -1,4 +1,4 @@
-use gpui::Global;
+use gpui::{App, Global};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::{
@@ -25,7 +25,7 @@ impl Pasteboard {
     }
 
     /// Replaces what's on the pasteboard with these files.
-    pub fn write_files(&self, paths: &[PathBuf]) {
+    pub fn write_files(&self, paths: &[PathBuf], _cx: &App) {
         let urls: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
             .iter()
             .map(|path| {
@@ -38,7 +38,7 @@ impl Pasteboard {
     }
 
     /// The files on the pasteboard, whichever app put them there.
-    pub fn files(&self) -> Vec<PathBuf> {
+    pub fn files(&self, _cx: &App) -> Vec<PathBuf> {
         files_on(&self.0)
     }
 }

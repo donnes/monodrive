@@ -23,6 +23,7 @@ Requires: xdg-utils
 Recommends: mesa-vulkan-drivers
 Recommends: ffmpegthumbnailer
 Recommends: mpv-libs
+Recommends: wl-clipboard
 Suggests: git
 Suggests: openssh-clients
 

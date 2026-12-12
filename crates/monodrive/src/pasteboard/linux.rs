@@ -1,4 +1,4 @@
-use gpui::Global;
+use gpui::{App, ClipboardItem, Global};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -31,32 +31,17 @@ impl Pasteboard {
     }
 
     /// Replaces what's on the clipboard with these files.
-    pub fn write_files(&self, paths: &[PathBuf]) {
-        *self.copied.lock().unwrap_or_else(PoisonError::into_inner) = paths.to_vec();
+    pub fn write_files(&self, paths: &[PathBuf], cx: &App) {
         if !self.wayland {
-            return;
-        }
-        let list: String = paths
-            .iter()
-            .map(|path| format!("file://{}\r\n", encode(path)))
-            .collect();
-        let copy = Command::new("wl-copy")
-            .args(["--type", "text/uri-list"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = copy {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(list.as_bytes());
-            }
-            // wl-copy forks to serve the clipboard and its first process exits.
-            std::thread::spawn(move || child.wait());
+            *self.copied.lock().unwrap_or_else(PoisonError::into_inner) = paths.to_vec();
+        } else if !wl_copy(paths) {
+            cx.write_to_clipboard(ClipboardItem::new_string(uri_list(paths)));
         }
     }
 
-    /// The files on the clipboard, whichever app put them there.
-    pub fn files(&self) -> Vec<PathBuf> {
+    /// The files on the clipboard, whichever app put them there. Without
+    /// wl-clipboard installed, the ones copied here, until anything else is.
+    pub fn files(&self, cx: &App) -> Vec<PathBuf> {
         if !self.wayland {
             return self
                 .copied
@@ -64,23 +49,61 @@ impl Pasteboard {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
         }
-        let Ok(out) = Command::new("wl-paste")
-            .args(["--no-newline", "--type", "text/uri-list"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            return Vec::new();
-        };
-        if !out.status.success() {
-            return Vec::new();
-        }
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(path_of)
-            .collect()
+        wl_paste().unwrap_or_else(|| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .map(|text| paths_in(&text))
+                .unwrap_or_default()
+        })
     }
+}
+
+/// Whether wl-copy could run.
+fn wl_copy(paths: &[PathBuf]) -> bool {
+    let copy = Command::new("wl-copy")
+        .args(["--type", "text/uri-list"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = copy else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(uri_list(paths).as_bytes());
+    }
+    // wl-copy forks to serve the clipboard and its first process exits.
+    std::thread::spawn(move || child.wait());
+    true
+}
+
+/// The files wl-paste reads, or `None` when it can't run.
+fn wl_paste() -> Option<Vec<PathBuf>> {
+    let out = Command::new("wl-paste")
+        .args(["--no-newline", "--type", "text/uri-list"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return Some(Vec::new());
+    }
+    Some(paths_in(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn uri_list(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("file://{}\r\n", encode(path)))
+        .collect()
+}
+
+/// The paths a `text/uri-list` names.
+fn paths_in(list: &str) -> Vec<PathBuf> {
+    list.lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(path_of)
+        .collect()
 }
 
 /// The path a `file://` URI names.

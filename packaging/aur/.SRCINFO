@@ -19,6 +19,7 @@ pkgbase = monodrive-bin
 	depends = xdg-utils
 	optdepends = ffmpegthumbnailer: previews of videos
 	optdepends = mpv: playing video and audio in the preview
+	optdepends = wl-clipboard: copying and pasting files with other apps
 	optdepends = papers: previews of PDFs
 	optdepends = git: the Worktrees page
 	optdepends = openssh: SFTP servers

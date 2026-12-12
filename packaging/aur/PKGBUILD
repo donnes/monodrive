@@ -13,6 +13,7 @@ depends=('glibc' 'gcc-libs' 'glib2' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon'
          'ttf-dejavu' 'vulkan-driver' 'vulkan-icd-loader' 'wayland' 'xdg-utils')
 optdepends=('ffmpegthumbnailer: previews of videos'
             'mpv: playing video and audio in the preview'
+            'wl-clipboard: copying and pasting files with other apps'
             'papers: previews of PDFs'
             'git: the Worktrees page'
             'openssh: SFTP servers')
