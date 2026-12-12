@@ -112,10 +112,22 @@ pub fn lookup(path: &Path) -> io::Result<FileId> {
     platform::file_id(path)
 }
 
-/// The item at `path` and its stamp. A folder is walked whole, without
-/// following links. A subfolder that can't be read counts as empty, and so
-/// does a cloud placeholder folder, which listing would download.
+/// The item at `path` and its stamp.
 pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
+    Ok(inspect(path)?.found)
+}
+
+pub(crate) struct Inspection {
+    pub found: (FileId, Stamp),
+    /// What `tally` counts, or `None` when an item couldn't be read.
+    pub tally: Option<(u64, u64)>,
+}
+
+/// The item at `path`, its stamp and its tally, from one walk. A folder is
+/// walked whole, without following links. For the stamp, a subfolder that
+/// can't be read counts as empty, and so does a cloud placeholder folder,
+/// which listing would download.
+pub(crate) fn inspect(path: &Path) -> io::Result<Inspection> {
     let meta = std::fs::symlink_metadata(path)?;
     #[cfg(unix)]
     let id = FileId::of(&meta);
@@ -126,23 +138,41 @@ pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
         size: meta.size(),
         digest: mix(&meta),
     };
+    let mut bytes = if meta.is_file() { meta.len() } else { 0 };
+    let mut complete = true;
     let mut folders = Vec::new();
     if listable(&meta) {
         folders.push(path.to_path_buf());
     }
     while let Some(folder) = folders.pop() {
-        let _unreadable_counts_as_empty = each_item(&folder, |item| {
-            let Ok(item) = item else { return Ok(()) };
-            let inside = folder.join(OsStr::from_bytes(item.name));
-            // Folders report no size in bulk, and the journal keeps stamps
-            // made with lstat's, so a folder's comes from lstat. Folders are
-            // about one item in ten. Windows reports a folder's as zero.
-            let size = if cfg!(unix) && item.kind == Kind::Dir {
-                match std::fs::symlink_metadata(&inside) {
-                    Ok(meta) => meta.size(),
-                    Err(_) => return Ok(()),
+        let listed = each_item(&folder, |item| {
+            let Ok(item) = item else {
+                complete = false;
+                return Ok(());
+            };
+            let size = if item.kind == Kind::Dir {
+                let inside = folder.join(OsStr::from_bytes(item.name));
+                // Bulk listings omit folder sizes, and the journal keeps
+                // stamps made with lstat's. Windows reports zero either way.
+                let size = if cfg!(unix) {
+                    match std::fs::symlink_metadata(&inside) {
+                        Ok(meta) => meta.size(),
+                        Err(_) => {
+                            complete = false;
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    item.size
+                };
+                if Availability::from_flags(item.flags).is_local() {
+                    folders.push(inside);
                 }
+                size
             } else {
+                if item.kind == Kind::File {
+                    bytes += item.size;
+                }
                 item.size
             };
             stamp.entries += 1;
@@ -154,13 +184,14 @@ pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
                 seconds as u64,
                 nanoseconds as u64,
             ));
-            if item.kind == Kind::Dir && Availability::from_flags(item.flags).is_local() {
-                folders.push(inside);
-            }
             Ok(())
         });
+        complete &= listed.is_ok();
     }
-    Ok((id, stamp))
+    Ok(Inspection {
+        found: (id, stamp),
+        tally: complete.then_some((stamp.entries, bytes)),
+    })
 }
 
 /// A file's identity and stamp, read from what `file` has open, as
@@ -641,6 +672,8 @@ pub(crate) mod tests {
         assert_eq!(now, stamp_before);
         assert_eq!(now.entries, stamp_before.entries);
         assert_eq!(tally(&root).unwrap(), tally_before);
+        assert_eq!(inspect(&root).unwrap().tally, Some(tally_before));
+        assert_eq!(inspect(&root.join("five")).unwrap().tally, Some((0, 4003)));
         assert_eq!(now.entries, if cfg!(unix) { 3_013 } else { 3_010 });
     }
 

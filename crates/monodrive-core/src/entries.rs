@@ -259,6 +259,8 @@ fn push_natural_key(name: &str, key: &mut Vec<u8>) {
 pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<Vec<Entry>> {
     use crate::os_ext::OsStrExt;
     let mut entries = Vec::new();
+    #[cfg(windows)]
+    let in_bin = crate::disk::in_recycle_bin(dir);
     each_item(dir, |item| {
         let Ok(item) = item else { return Ok(()) };
         let name = item.name;
@@ -269,19 +271,21 @@ pub fn list_dir(dir: &Path, show_hidden: bool, order: Sort) -> std::io::Result<V
         {
             return Ok(());
         }
-        // The Recycle Bin keeps each item's name in its `$I…` record.
         #[cfg(windows)]
-        let trashed = {
-            if crate::disk::in_recycle_bin(dir) && !name.starts_with(b"$R") {
-                return Ok(());
-            }
-            crate::disk::trashed_name(&dir.join(std::ffi::OsStr::from_bytes(name)))
-        };
+        if in_bin && !name.starts_with(b"$R") {
+            return Ok(());
+        }
         // Sized once: `join` copies `dir` and then grows to fit the name.
         let mut path = PathBuf::with_capacity(dir.as_os_str().len() + 1 + name.len());
         path.push(dir);
         // From the bytes, so a name that isn't UTF-8 still reaches its file.
         path.push(std::ffi::OsStr::from_bytes(name));
+        #[cfg(windows)]
+        let trashed = if in_bin {
+            crate::disk::trashed_name(&path)
+        } else {
+            None
+        };
         entries.push(Entry {
             path,
             #[cfg(unix)]

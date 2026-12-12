@@ -1325,12 +1325,21 @@ fn a_failed_job_continues_in_place_once_the_reason_is_gone() {
     let shared = jobs::Shared::new(engine, None);
     let (src, _) = transfer_fixture(&files);
     let later = files.join("later");
-    let failed = job(&shared, copy(&[&src.join("a.txt")], &later, Conflict::Stop));
+    let request = copy(
+        &[&src.join("a.txt"), &src.join("b")],
+        &later,
+        Conflict::Stop,
+    );
+    let op = run(&mut shared.lock(), request).unwrap().op;
+    assert!(jobs::next(&shared, op));
+    std::fs::create_dir(&later).unwrap();
+    jobs::run(&shared, op);
+    let failed = status(&shared, op);
     assert_eq!(failed.state, State::Failed);
     assert!(
         matches!(&failed.tasks[0].done, Some(Done::Failed(why)) if why.contains("not a folder"))
     );
-    std::fs::create_dir(&later).unwrap();
+    assert_eq!(failed.tasks[1].done, Some(Done::To(later.join("b"))));
     let done = continued(&shared, failed.id, None);
     assert_eq!(done.state, State::Completed);
     assert_eq!(done.tasks[0].done, Some(Done::To(later.join("a.txt"))));

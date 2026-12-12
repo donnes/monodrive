@@ -224,19 +224,20 @@ impl Session {
         Ok(Reply::new(view.text(), view))
     }
 
-    /// Waits on the owner's journal, which it writes as each item ends,
-    /// never on a clock.
+    /// Waits on the owner's journal, asking for the job at most every 5 ms.
     fn wait(&mut self, id: u64, wait_seconds: u64) -> Result<Job, ToolError> {
+        const REFRESH: Duration = Duration::from_millis(5);
         let deadline = Instant::now() + Duration::from_secs(wait_seconds.min(MOST_WAIT));
-        let (tell, told) = std::sync::mpsc::channel();
+        let (tell, told) = std::sync::mpsc::sync_channel(1);
         let _watch = (wait_seconds > 0)
             .then(|| {
                 self.ops.watch(move || {
-                    let _ = tell.send(());
+                    let _ = tell.try_send(());
                 })
             })
             .and_then(Result::ok);
         loop {
+            let refresh = deadline.min(Instant::now() + REFRESH);
             let job = self
                 .ops
                 .jobs()?
@@ -250,8 +251,11 @@ impl Session {
             if told.recv_timeout(left).is_err() {
                 return self.wait(id, 0);
             }
-            // A job writes the journal once per item; one look covers them all.
-            while told.try_recv().is_ok() {}
+            while let Some(wait) = refresh.checked_duration_since(Instant::now()) {
+                if told.recv_timeout(wait).is_err() {
+                    break;
+                }
+            }
         }
     }
 

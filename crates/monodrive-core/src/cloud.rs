@@ -133,6 +133,9 @@ pub fn read_error(path: &Path, e: &std::io::Error) -> String {
 /// folder isn't listed. Folders that can't be read are left to that work.
 pub fn refuse_placeholders(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !HERE {
+        return Ok(());
+    }
     if !Availability::of(&meta).is_local() {
         return Err(not_downloaded(path));
     }

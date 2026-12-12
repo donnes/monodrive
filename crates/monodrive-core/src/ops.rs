@@ -1067,7 +1067,9 @@ impl Engine {
                 save,
             } => plan_save_edit(source, prepared, save),
             Request::Duplicate { paths } => each(paths, &|path| {
-                existing(path).map(|_| Plan::Create(Make::Copy))
+                absolute(path)?;
+                disk::lookup(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok(Plan::Create(Make::Copy))
             }),
             _ => Vec::new(),
         }
@@ -1335,8 +1337,12 @@ fn absolute(path: &Path) -> Result<(), String> {
 }
 
 fn existing(path: &Path) -> Result<(FileId, Stamp), String> {
+    Ok(inspect(path)?.found)
+}
+
+fn inspect(path: &Path) -> Result<disk::Inspection, String> {
     absolute(path)?;
-    disk::stamp(path).map_err(|e| format!("{}: {e}", path.display()))
+    disk::inspect(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Refuses what Monodrive never moves to the Trash: a relative path, the disk
