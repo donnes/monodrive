@@ -183,7 +183,7 @@ impl Pane {
         let text = text.to_owned();
         if let Some(view) = &self.preview {
             let editing = view.read(cx).editing();
-            if text == "e" {
+            if crate::preview::EDITS && text == "e" {
                 self.edit_preview(window, cx);
                 return cx.stop_propagation();
             }

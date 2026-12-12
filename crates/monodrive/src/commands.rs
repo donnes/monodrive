@@ -860,8 +860,6 @@ pub fn all() -> Vec<Command> {
     commands
 }
 
-/// Commands for what only macOS has: AirDrop, its share menu, Finder, Quick
-/// Look's panel, the preview's Edit mode, and the app menu's own.
 /// The preview's command, named as the platform names it.
 pub(crate) const QUICK_LOOK: &str = if cfg!(target_os = "macos") {
     "Quick Look"
@@ -876,8 +874,14 @@ const COMPUTER: &str = if cfg!(target_os = "macos") {
     "File System"
 };
 
-fn macos_only() -> [&'static str; 9] {
+/// Commands for what only macOS has: AirDrop, its share menu, Finder, Quick
+/// Look's panel, the preview's Edit mode, cloud folders' downloads, packages,
+/// and the app menu's own.
+fn macos_only() -> [&'static str; 12] {
     [
+        Download.name(),
+        RemoveDownload.name(),
+        ShowPackageContents.name(),
         GoAirDrop.name(),
         GoApplications.name(),
         Share.name(),

@@ -71,8 +71,9 @@ impl Tool {
 }
 
 /// Tools whose work only macOS can do yet: editing pictures and video draws
-/// through Core Graphics and AVFoundation.
-const MACOS_ONLY: [&str; 2] = ["edit_image", "edit_video"];
+/// through Core Graphics and AVFoundation, and only macOS has cloud folders
+/// to download from.
+const MACOS_ONLY: [&str; 4] = ["edit_image", "edit_video", "download", "remove_download"];
 
 const fn tool<C: Call>(
     name: &'static str,
