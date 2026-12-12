@@ -25,11 +25,11 @@ const LISTED: usize = 100_000;
 const VOLUME: &str = "trash-volume";
 
 /// Copies the folder `tree` into the folder `into`, under its own name.
-type Copy = fn(tree: &Path, into: &Path) -> Result<Sample, String>;
+type CopyFn = fn(tree: &Path, into: &Path) -> Result<Sample, String>;
 /// Lists a folder, and says how many items it found.
-type List = fn(dir: &Path) -> Result<(Sample, usize), String>;
+type ListFn = fn(dir: &Path) -> Result<(Sample, usize), String>;
 /// Gets a folder out of the way, and says what became of it.
-type Remove = fn(folder: &Path) -> Result<(Sample, String), String>;
+type RemoveFn = fn(folder: &Path) -> Result<(Sample, String), String>;
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())

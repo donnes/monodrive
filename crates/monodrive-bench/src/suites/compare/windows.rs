@@ -6,7 +6,7 @@
 //! `dir` and PowerShell for a listing, and `rd` for getting a folder out of
 //! the way.
 
-use super::{Copy, List, Remove, VOLUME, io, lines, process};
+use super::{CopyFn, ListFn, RemoveFn, VOLUME, io, lines, process};
 use crate::measure::{self, Sample};
 use crate::suites::core::{detach as detach_image, vhdx};
 use crate::suites::delete_fixture;
@@ -17,7 +17,6 @@ use std::process::Command;
 use windows::Win32::Foundation::E_ABORT;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
-    CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NO_UI, FOFX_RECYCLEONDELETE,
@@ -34,11 +33,7 @@ const IMAGE: &str = "trash.vhdx";
 pub(super) fn attach(fixture: &Path) -> Result<(), String> {
     let volume = fixture.join(VOLUME);
     std::fs::create_dir(&volume).map_err(io(&volume))?;
-    vhdx(
-        &fixture.join(IMAGE),
-        "MDBenchCompare",
-        &format!("mount=\"{}\"", volume.display()),
-    )?;
+    vhdx(&fixture.join(IMAGE), "MDBenchCompare", &volume)?;
     let first = volume.join("recycled.txt");
     std::fs::write(&first, "").map_err(io(&first))?;
     recycle(&first)?;
@@ -73,24 +68,14 @@ pub(super) fn followable(nodes: Vec<Node>) -> Vec<Node> {
     nodes.into_iter().filter(followed).collect()
 }
 
-/// Runs `work` on a thread of its own in a single-threaded apartment, which
-/// the shell's objects need. What `work` makes is gone before the apartment
-/// is.
-fn in_apartment<T: Send>(
-    work: impl FnOnce() -> windows::core::Result<T> + Send,
-) -> Result<T, String> {
-    let on_thread = || {
-        // SAFETY: undone below, on this thread, once it succeeded.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
-            .ok()
-            .map_err(|e| e.to_string())?;
-        let done = work().map_err(|e| e.to_string());
-        // SAFETY: pairs with the CoInitializeEx above.
-        unsafe { CoUninitialize() };
-        done
-    };
-    std::thread::scope(|scope| scope.spawn(on_thread).join())
-        .map_err(|_| "the shell's thread panicked".to_string())?
+/// Runs `work` with this thread in a single-threaded apartment, which the
+/// shell's objects need. The apartment lasts as long as the thread.
+fn shell<T>(work: impl FnOnce() -> windows::core::Result<T>) -> Result<T, String> {
+    // SAFETY: no reserved argument; a thread already in one answers S_FALSE.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    work().map_err(|e| e.to_string())
 }
 
 fn item(path: &Path) -> windows::core::Result<IShellItem> {
@@ -123,7 +108,7 @@ fn perform(operation: &IFileOperation) -> windows::core::Result<()> {
 
 fn explorer_copy(tree: &Path, into: &Path) -> Result<Sample, String> {
     let (sample, done) = measure::here(|| {
-        in_apartment(|| {
+        shell(|| {
             let operation = operation(FILEOPERATION_FLAGS(0))?;
             // SAFETY: two live shell items, the source's own name, and no sink.
             unsafe { operation.CopyItem(&item(tree)?, &item(into)?, PCWSTR::null(), None) }?;
@@ -134,7 +119,7 @@ fn explorer_copy(tree: &Path, into: &Path) -> Result<Sample, String> {
 }
 
 fn recycle(item_at: &Path) -> Result<(), String> {
-    in_apartment(|| {
+    shell(|| {
         let operation = operation(FOFX_RECYCLEONDELETE)?;
         // SAFETY: a live shell item, and no sink.
         unsafe { operation.DeleteItem(&item(item_at)?, None) }?;
@@ -196,7 +181,7 @@ fn explorer_recycle(folder: &Path) -> Result<(Sample, String), String> {
 /// and no more: no names, sizes or dates read, and nothing sorted.
 fn explorer_list(dir: &Path) -> Result<(Sample, usize), String> {
     let (sample, found) = measure::here(|| {
-        in_apartment(|| {
+        shell(|| {
             // SAFETY: a live shell item, no bind context, and the handler
             // that enumerates its children.
             let items: IEnumShellItems =
@@ -237,7 +222,7 @@ fn robocopy(tree: &Path, into: &Path, more: &[&str]) -> Result<Sample, String> {
     }
 }
 
-pub(super) const COPIES: &[(&str, Copy)] = &[
+pub(super) const COPIES: &[(&str, CopyFn)] = &[
     ("Explorer's IFileOperation", explorer_copy),
     ("robocopy /E /SL", |tree, into| robocopy(tree, into, &[])),
     ("robocopy /E /SL /MT:8", |tree, into| {
@@ -255,7 +240,7 @@ pub(super) const COPIES: &[(&str, Copy)] = &[
     }),
 ];
 
-pub(super) const LISTS: &[(&str, List)] = &[
+pub(super) const LISTS: &[(&str, ListFn)] = &[
     ("Explorer's shell items, unsorted", explorer_list),
     ("dir /b", |dir| {
         let (sample, printed) = process(
@@ -275,7 +260,7 @@ pub(super) const LISTS: &[(&str, List)] = &[
     }),
 ];
 
-pub(super) const REMOVALS: &[(&str, Remove)] = &[
+pub(super) const REMOVALS: &[(&str, RemoveFn)] = &[
     (
         "Explorer's IFileOperation, to the Recycle Bin",
         explorer_recycle,

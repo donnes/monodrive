@@ -2,7 +2,7 @@
 //! and `rsync -a` for a copy, `find` and `ls` for a listing, and `rm -rf`
 //! for getting a folder out of the way.
 
-use super::{Copy, List, Remove, VOLUME, io, lines, process};
+use super::{CopyFn, ListFn, RemoveFn, VOLUME, io, lines, process};
 use crate::suites::core::{detach as detach_volume, hdiutil};
 use std::path::Path;
 use std::process::Command;
@@ -43,7 +43,7 @@ pub(super) fn detach(fixture: &Path) -> Result<(), String> {
     detach_volume(&fixture.join(VOLUME))
 }
 
-pub(super) const COPIES: &[(&str, Copy)] = &[
+pub(super) const COPIES: &[(&str, CopyFn)] = &[
     ("cp -c -R", |tree, into| {
         let (sample, _) = process(Command::new("cp").arg("-c").arg("-R").arg(tree).arg(into))?;
         Ok(sample)
@@ -59,7 +59,7 @@ pub(super) const COPIES: &[(&str, Copy)] = &[
     }),
 ];
 
-pub(super) const LISTS: &[(&str, List)] = &[
+pub(super) const LISTS: &[(&str, ListFn)] = &[
     ("find, unsorted", |dir| {
         let (sample, printed) =
             process(
@@ -75,7 +75,7 @@ pub(super) const LISTS: &[(&str, List)] = &[
     }),
 ];
 
-pub(super) const REMOVALS: &[(&str, Remove)] = &[("rm -rf", |folder| {
+pub(super) const REMOVALS: &[(&str, RemoveFn)] = &[("rm -rf", |folder| {
     let (sample, _) = process(Command::new("rm").arg("-rf").arg(folder))?;
     Ok((sample, format!("{} left", u8::from(folder.exists()))))
 })];

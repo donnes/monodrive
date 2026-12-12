@@ -172,23 +172,19 @@ fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
 /// doesn't list it. Making one takes an administrator, as `diskpart` does.
 #[cfg(windows)]
 fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
-    vhdx(
-        &fixture.join(IMAGE),
-        "MDBenchTrash",
-        &format!("mount=\"{}\"", volume.display()),
-    )
+    vhdx(&fixture.join(IMAGE), "MDBenchTrash", volume)
 }
 
-/// Makes the NTFS VHDX `image`, which grows as it's written, and attaches
-/// it where `assign` says, in `diskpart`'s words: `mount="<folder>"` or
-/// `letter=<letter>`.
+/// Makes the NTFS VHDX `image`, which grows as it's written, and mounts it
+/// in the folder `mount`, at no drive letter.
 #[cfg(windows)]
-pub(super) fn vhdx(image: &Path, label: &str, assign: &str) -> Result<(), String> {
+pub(super) fn vhdx(image: &Path, label: &str, mount: &Path) -> Result<(), String> {
     diskpart(
         image,
         &format!(
-            "create vdisk file=\"{}\" maximum=4096 type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick label={label}\nremove all noerr\nassign {assign}\n",
-            image.display()
+            "create vdisk file=\"{}\" maximum=4096 type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick label={label}\nremove all noerr\nassign mount=\"{}\"\n",
+            image.display(),
+            mount.display()
         ),
     )
 }
