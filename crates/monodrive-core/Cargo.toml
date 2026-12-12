@@ -9,6 +9,8 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc = "0.2"
+# Dates in local time and UTC, for search, archives and agents.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # JPEGs of thumbnails for agents.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 base64 = "0.22"
@@ -51,6 +53,11 @@ if-addrs = "0.15"
 # Lays XML out one tag per line for the preview.
 quick-xml = { version = "0.42", default-features = false }
 
+[features]
+# Trashes what a dependent's tests make in the temp folder into a test Trash
+# of its own, never the user's. Only dev-dependencies turn it on.
+test-support = []
+
 [dev-dependencies]
 tempfile = "3"
 # Writes archives Monodrive wouldn't, and reads its own as another tool does.
@@ -61,6 +68,15 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # A loopback LocalSend receiver for the send tests.
 tokio = { version = "1", features = ["io-util", "net"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(windows)'.dependencies]
+# Decodes pictures for thumbnails and previews.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+# Drives, free space and renames that never replace.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_WNet", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Unix sockets, which Windows has but std doesn't offer there: the operation
+# owner's.
+uds_windows = "1.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Decodes pictures for thumbnails and previews, as ImageIO does on macOS.

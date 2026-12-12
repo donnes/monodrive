@@ -3,18 +3,24 @@
 //! Pictures themselves decode through ImageIO on macOS and the `image`
 //! crate on Linux.
 
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(not(target_os = "macos"))]
+mod decoded;
 #[cfg_attr(target_os = "macos", path = "thumbnails/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "thumbnails/linux.rs")]
+#[cfg_attr(windows, path = "thumbnails/windows.rs")]
 mod platform;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::{bitmap, upright};
 pub use platform::{generate, picture};
 
 /// A share can stall without ever failing, and a stuck caller holds a thread.
+#[cfg(unix)]
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often a wait looks at `cancelled`.
+#[cfg(unix)]
 const CHECK: Duration = Duration::from_millis(100);
 
 /// BGRA, top row first, with the alpha already applied to the colors.

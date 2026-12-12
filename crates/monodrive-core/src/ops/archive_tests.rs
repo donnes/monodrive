@@ -25,7 +25,7 @@ fn extract(archive: &Path, entries: &[&str], into: &Path, conflict: Conflict) ->
 /// permissions and modification time to the second, and what it holds or
 /// points to.
 fn tree(root: &Path) -> Vec<String> {
-    use std::os::unix::fs::MetadataExt;
+    use crate::os_ext::MetadataExt;
     let mut lines = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(path) = pending.pop() {
@@ -54,7 +54,6 @@ fn tree(root: &Path) -> Vec<String> {
 
 #[test]
 fn a_compressed_folder_extracts_as_it_was_and_undo_trashes_each_archive_and_extraction() {
-    use std::os::unix::fs::PermissionsExt;
     let (_dir, files, engine) = engine();
     let shared = jobs::Shared::new(engine, None);
     let (src, out) = (files.join("src"), files.join("out"));
@@ -70,11 +69,12 @@ fn a_compressed_folder_extracts_as_it_was_and_undo_trashes_each_archive_and_extr
     ] {
         let path = proj.join(name);
         std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(&path, mode);
         modified(&path, 1_000_000_000);
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink("a.txt", proj.join("link")).unwrap();
-    std::fs::set_permissions(proj.join("sub"), std::fs::Permissions::from_mode(0o750)).unwrap();
+    set_mode(&proj.join("sub"), 0o750);
     for (folder, seconds) in [
         ("sub", 1_100_000_000),
         ("empty", 1_200_000_000),
@@ -100,19 +100,20 @@ fn a_compressed_folder_extracts_as_it_was_and_undo_trashes_each_archive_and_extr
         .names()
         .map(String::from)
         .collect();
-    assert_eq!(
-        listed,
-        [
-            "proj/",
-            "proj/a.txt",
-            "proj/empty/",
-            "proj/link",
-            "proj/run.sh",
-            "proj/secret",
-            "proj/sub/",
-            "proj/sub/deep.txt"
-        ]
-    );
+    let mut expected = vec![
+        "proj/",
+        "proj/a.txt",
+        "proj/empty/",
+        "proj/link",
+        "proj/run.sh",
+        "proj/secret",
+        "proj/sub/",
+        "proj/sub/deep.txt",
+    ];
+    if cfg!(windows) {
+        expected.retain(|name| *name != "proj/link");
+    }
+    assert_eq!(listed, expected);
 
     let unpacked = job(&shared, extract(&archive, &[], &out, Conflict::Stop));
     assert_eq!(unpacked.state, State::Completed, "{unpacked:?}");
@@ -144,24 +145,31 @@ fn a_compressed_folder_extracts_as_it_was_and_undo_trashes_each_archive_and_extr
 #[test]
 fn a_folder_compressed_to_7z_or_tar_zst_extracts_as_it_was() {
     use crate::archives::Make;
-    use std::os::unix::fs::PermissionsExt;
     let (_dir, files, engine) = engine();
     let shared = jobs::Shared::new(engine, None);
     let proj = files.join("src/proj");
     std::fs::create_dir_all(proj.join("sub")).unwrap();
     std::fs::create_dir_all(proj.join("empty")).unwrap();
-    for (name, text, mode) in [
+    let made = [
         ("run.sh", "#!/bin/sh", 0o755),
         ("blank", "", 0o600),
         ("photo.jpg", "stored as it is", 0o644),
         ("sub/deep.txt", "deep", 0o640),
-    ] {
-        let path = proj.join(name);
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        modified(&path, 1_000_000_000);
+    ];
+    for (name, text, _) in made {
+        std::fs::write(proj.join(name), text).unwrap();
+        modified(&proj.join(name), 1_000_000_000);
     }
-    std::os::unix::fs::symlink("run.sh", proj.join("link")).unwrap();
+    // Windows keeps no Unix modes, and extracting there refuses links.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, _, mode) in made {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(proj.join(name), mode).unwrap();
+        }
+        std::os::unix::fs::symlink("run.sh", proj.join("link")).unwrap();
+    }
     for (folder, seconds) in [
         ("sub", 1_100_000_000),
         ("empty", 1_200_000_000),
@@ -252,7 +260,7 @@ fn extracting_follows_each_conflict_choice_and_never_replaces_the_archive() {
 #[test]
 fn extracting_refuses_paths_out_of_the_destination_and_never_writes_through_a_link() {
     use crate::archives::tests::{Item, zip};
-    let (dir, files, engine) = engine();
+    let (_dir, files, engine) = engine();
     let shared = jobs::Shared::new(engine, None);
     let dest = files.join("dest");
     std::fs::create_dir(&dest).unwrap();
@@ -279,59 +287,62 @@ fn extracting_refuses_paths_out_of_the_destination_and_never_writes_through_a_li
     }
     assert!(!files.join("up.txt").exists());
 
-    // A link already in the destination leads outside; the archive makes
-    // a link to it, then writes through that. Refused before anything is
-    // written, so nothing unfinished goes to the Trash.
-    let outside = dir.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, dest.join("x")).unwrap();
-    let through = files.join("through.zip");
-    zip(
-        &through,
-        &[
-            ("item/sub/l", Item::Link("../../x")),
-            ("item/sub/l/evil.txt", Item::File(b"evil")),
-        ],
-    );
-    let failed = job(&shared, extract(&through, &[], &dest, Conflict::Stop));
-    let Some(Done::Failed(why)) = &failed.tasks[0].done else {
-        panic!("{failed:?}")
-    };
-    assert!(
-        why.contains("item/sub/l has entries inside but isn't a folder"),
-        "{why}"
-    );
-    assert_eq!(names(&outside), Vec::<String>::new());
-    assert_eq!(names(&dest), ["x"]);
-    // A link that stays inside is made, but nothing is written through it.
-    let inside = files.join("inside.zip");
-    zip(
-        &inside,
-        &[
-            ("item/sub/", Item::Dir),
-            ("item/l", Item::Link("sub")),
-            ("item/l/evil.txt", Item::File(b"evil")),
-        ],
-    );
-    let failed = job(&shared, extract(&inside, &[], &dest, Conflict::Stop));
-    let Some(Done::Failed(why)) = &failed.tasks[0].done else {
-        panic!("{failed:?}")
-    };
-    assert!(
-        why.contains("item/l has entries inside but isn't a folder"),
-        "{why}"
-    );
-    assert_eq!(names(&dest), ["x"]);
+    #[cfg(unix)]
+    {
+        // A link already in the destination leads outside; the archive makes
+        // a link to it, then writes through that. Refused before anything is
+        // written, so nothing unfinished goes to the Trash.
+        let outside = files.with_file_name("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dest.join("x")).unwrap();
+        let through = files.join("through.zip");
+        zip(
+            &through,
+            &[
+                ("item/sub/l", Item::Link("../../x")),
+                ("item/sub/l/evil.txt", Item::File(b"evil")),
+            ],
+        );
+        let failed = job(&shared, extract(&through, &[], &dest, Conflict::Stop));
+        let Some(Done::Failed(why)) = &failed.tasks[0].done else {
+            panic!("{failed:?}")
+        };
+        assert!(
+            why.contains("item/sub/l has entries inside but isn't a folder"),
+            "{why}"
+        );
+        assert_eq!(names(&outside), Vec::<String>::new());
+        assert_eq!(names(&dest), ["x"]);
+        // A link that stays inside is made, but nothing is written through it.
+        let inside = files.join("inside.zip");
+        zip(
+            &inside,
+            &[
+                ("item/sub/", Item::Dir),
+                ("item/l", Item::Link("sub")),
+                ("item/l/evil.txt", Item::File(b"evil")),
+            ],
+        );
+        let failed = job(&shared, extract(&inside, &[], &dest, Conflict::Stop));
+        let Some(Done::Failed(why)) = &failed.tasks[0].done else {
+            panic!("{failed:?}")
+        };
+        assert!(
+            why.contains("item/l has entries inside but isn't a folder"),
+            "{why}"
+        );
+        assert_eq!(names(&dest), ["x"]);
 
-    let away = files.join("away.zip");
-    zip(&away, &[("item/etc", Item::Link("/etc"))]);
-    let failed = job(&shared, extract(&away, &[], &dest, Conflict::Stop));
-    let Some(Done::Failed(why)) = &failed.tasks[0].done else {
-        panic!("{failed:?}")
-    };
-    assert!(why.contains("item/etc is a link that leads out"), "{why}");
-    untrash_unfinished(why, &files);
-    assert_eq!(names(&dest), ["x"]);
+        let away = files.join("away.zip");
+        zip(&away, &[("item/etc", Item::Link("/etc"))]);
+        let failed = job(&shared, extract(&away, &[], &dest, Conflict::Stop));
+        let Some(Done::Failed(why)) = &failed.tasks[0].done else {
+            panic!("{failed:?}")
+        };
+        assert!(why.contains("item/etc is a link that leads out"), "{why}");
+        untrash_unfinished(why, &files);
+        assert_eq!(names(&dest), ["x"]);
+    }
 }
 
 #[test]
@@ -476,11 +487,13 @@ fn replace_never_trashes_a_folder_holding_the_source_through_an_alias_or_a_chang
     );
     let source = real.join("a/a");
     std::fs::write(&source, "a").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, files.join("alias")).unwrap();
+    let alias = cfg!(unix).then(|| files.join("alias"));
     // An alias of real, and real spelled in another case on a volume that
     // ignores case: sub there holds the archive, and a holds a/a.
     let respelled = disk::ignores_case(&files).then(|| files.join("REAL"));
-    for into in std::iter::once(files.join("alias")).chain(respelled) {
+    for into in alias.into_iter().chain(respelled) {
         for request in [
             extract(&archive, &["sub"], &into, Conflict::Replace),
             copy(&[&source], &into, Conflict::Replace),
@@ -497,16 +510,20 @@ fn replace_never_trashes_a_folder_holding_the_source_through_an_alias_or_a_chang
     }
     // The archive named through a link of its own: its real folder is still
     // spared.
-    let link = files.join("alias.zip");
-    std::os::unix::fs::symlink(&archive, &link).unwrap();
-    let refused = job(&shared, extract(&link, &["sub"], &real, Conflict::Replace));
-    assert!(
-        matches!(&refused.tasks[0].done, Some(Done::Failed(why)) if why.contains("can't be replaced")),
-        "{refused:?}"
-    );
-    assert!(crate::archives::Archive::open(&archive).is_ok());
+    #[cfg(unix)]
+    {
+        let link = files.join("alias.zip");
+        std::os::unix::fs::symlink(&archive, &link).unwrap();
+        let refused = job(&shared, extract(&link, &["sub"], &real, Conflict::Replace));
+        assert!(
+            matches!(&refused.tasks[0].done, Some(Done::Failed(why)) if why.contains("can't be replaced")),
+            "{refused:?}"
+        );
+        assert!(crate::archives::Archive::open(&archive).is_ok());
+    }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_extracted_link_never_climbs_so_no_chain_of_links_leads_out() {
     use crate::archives::tests::{Item, zip};

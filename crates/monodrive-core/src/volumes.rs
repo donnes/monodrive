@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "volumes/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "volumes/linux.rs")]
+#[cfg_attr(windows, path = "volumes/windows.rs")]
 mod platform;
 use platform::FIXED_DISKS_EJECT;
 pub use platform::{Watch, watch};
@@ -151,7 +152,7 @@ mod tests {
         let volumes = list();
         let startup = volumes.first().expect("a volume");
         assert!(startup.startup, "{volumes:?}");
-        assert_eq!(startup.mount, Path::new("/"));
+        assert_eq!(startup.mount, crate::paths::startup_disk());
         assert!(startup.total > 0 && startup.free <= startup.total);
         // Linux reads it from udev's links, which a container or a CI VM
         // may lack.
@@ -159,12 +160,14 @@ mod tests {
         assert!(matches!(startup.id, Some(VolumeId::Uuid(_))));
         assert!(!matches!(startup.id, Some(VolumeId::Url(_))));
         assert!(!startup.network);
+        #[cfg(not(windows))]
         assert!(startup.disk.is_some(), "{startup:?}\n{}", root_mount());
         #[cfg(target_os = "macos")]
         assert!(startup.system.is_some_and(|system| system > 0));
     }
 
     /// The system's own account of the root's mount, for a failure to show.
+    #[cfg(not(windows))]
     fn root_mount() -> String {
         let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         table

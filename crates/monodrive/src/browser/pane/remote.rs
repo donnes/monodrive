@@ -792,9 +792,9 @@ impl Pane {
                 .on_action(cx.listener(|this, _: &GoApplications, window, cx| {
                     this.go("/Applications".into(), window, cx)
                 }))
-                .on_action(
-                    cx.listener(|this, _: &GoComputer, window, cx| this.go("/".into(), window, cx)),
-                )
+                .on_action(cx.listener(|this, _: &GoComputer, window, cx| {
+                    this.go(monodrive_core::paths::startup_disk(), window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &DeselectAll, _, cx| {
                     this.remote.selected.clear();
                     cx.notify();

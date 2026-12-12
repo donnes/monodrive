@@ -85,11 +85,11 @@ fn the_grouped_grid_scrolls_to_what_the_keys_select(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(down(cx), 0.);
-    press(cx, "alt-down");
+    press(cx, LAST);
     draw(cx);
     assert_eq!(shown(&browser, cx).1, ["z.j"]);
     assert!(down(cx) > 0.);
-    press(cx, "alt-up");
+    press(cx, FIRST);
     draw(cx);
     assert_eq!(down(cx), 0.);
 }

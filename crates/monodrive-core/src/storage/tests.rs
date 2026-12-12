@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn write(path: &Path, bytes: &[u8]) {
@@ -9,7 +10,7 @@ fn write(path: &Path, bytes: &[u8]) {
 /// A temp folder by its real path, as a scan reports paths.
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::paths::canonical(dir.path()).unwrap();
     (dir, root)
 }
 
@@ -38,6 +39,10 @@ fn named(duplicates: &Duplicates) -> Vec<(Match, Vec<String>)> {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows metadata has no link count, so each name of a hard link counts"
+)]
 fn largest_files_and_folder_totals_count_hard_links_once_and_never_as_duplicates() {
     let (_dir, root) = folder();
     write(&root.join("big.bin"), &[1; 300_000]);
@@ -123,6 +128,7 @@ fn clones_verify_as_duplicates_whose_trashing_frees_nothing() {
     assert_eq!(found.cleanup(&[clone]).unwrap().frees, 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_folders_and_files_are_reported_and_left_out() {
     let (_dir, root) = folder();
@@ -211,6 +217,7 @@ fn a_cleanup_trashes_only_named_verified_copies_and_keeps_one_of_each() {
     assert!(matches!(plan.request(), Request::TrashDuplicates { groups } if groups == plan.groups));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_group_whose_files_all_fail_to_read_drops_out() {
     let (_dir, root) = folder();
@@ -245,8 +252,10 @@ fn placeholders_are_counted_but_never_read_for_duplicates() {
         file.placeholder = true;
     }
     // Reading it now would fail, so a read would show among the unreadable.
+    #[cfg(unix)]
     std::fs::set_permissions(&cloud, std::fs::Permissions::from_mode(0o000)).unwrap();
     let found = duplicates(&report);
+    #[cfg(unix)]
     std::fs::set_permissions(&cloud, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
         named(&found),

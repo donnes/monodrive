@@ -5,9 +5,11 @@
 
 use crate::cloud::{self, Availability};
 use crate::entries::Kind;
+use crate::os_ext::MetadataExt;
+#[cfg(unix)]
+use crate::os_ext::OsStrExt;
+#[cfg(unix)]
 use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -108,8 +110,8 @@ pub fn info(path: &Path) -> Result<Info, String> {
             owner: user_name(meta.uid()).unwrap_or_else(|| meta.uid().to_string()),
             group: group_name(meta.gid()).unwrap_or_else(|| meta.gid().to_string()),
             mode: meta.mode() & 0o7777,
-            readable: can(path, libc::R_OK),
-            writable: can(path, libc::W_OK),
+            readable: can(path, R_OK),
+            writable: can(path, W_OK),
         },
         package: known.package,
         link,
@@ -143,11 +145,17 @@ struct Resources {
 
 #[cfg_attr(target_os = "macos", path = "info/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "info/linux.rs")]
+#[cfg_attr(windows, path = "info/windows.rs")]
 mod platform;
+#[cfg(unix)]
+use libc::{R_OK, W_OK};
 use platform::last_opened;
+#[cfg(windows)]
+use platform::{R_OK, W_OK, can, group_name, user_name};
 
 /// Whether the current user may read or write the item itself, as the
 /// kernel decides, ACLs included.
+#[cfg(unix)]
 fn can(path: &Path, mode: libc::c_int) -> bool {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
@@ -163,6 +171,7 @@ fn can(path: &Path, mode: libc::c_int) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn user_name(uid: u32) -> Option<String> {
     let mut buffer = [0 as libc::c_char; 1024];
     // SAFETY: an all-zero passwd is valid; the call fills it with pointers
@@ -185,6 +194,7 @@ fn user_name(uid: u32) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
 fn group_name(gid: u32) -> Option<String> {
     let mut buffer = [0 as libc::c_char; 1024];
     // SAFETY: as in `user_name`.
@@ -209,7 +219,7 @@ fn group_name(gid: u32) -> Option<String> {
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::os_ext::PermissionsExt;
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]

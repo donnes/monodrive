@@ -97,6 +97,31 @@ jobs:
       - name: Tests
         run: scripts/check test
 
+  windows:
+    name: Windows
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    # localsend's Flutter submodule has paths longer than MAX_PATH, which
+    # only the git CLI, told to, checks out.
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: scripts/check clippy
+      - name: Tests
+        run: scripts/check test
+
   # The PR against its base, the builds taking turns on one hosted Mac, as a
   # comment the bot edits in place. A shared VM is noisy, so this reports and
   # never fails; the quiet Mac's bench.yml gates main. A fork's token can't

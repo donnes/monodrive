@@ -127,7 +127,7 @@ fn a_selections_actions_are_what_its_context_menu_offers(cx: &mut TestAppContext
 fn typing_ranks_commands_places_and_recents_together(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     world.store.opened(&project.join("a.txt")).unwrap();
     let (browser, cx) = open(&world, &project, cx);
     press(cx, "cmd-k");
@@ -297,9 +297,10 @@ fn check_for_updates_from_settings_shows_the_updates(cx: &mut TestAppContext) {
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_page_opens_filters_and_goes_back(cx: &mut TestAppContext) {
+    use crate::palette::Page;
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     *world.fake.cloud.lock().unwrap() = vec![
         CloudFolder {
             name: "iCloud Drive".into(),

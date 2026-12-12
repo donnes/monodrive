@@ -37,11 +37,17 @@ fn output(program: &str, args: &[&str]) -> String {
     )
 }
 
+#[cfg(unix)]
 pub fn load() -> f64 {
     let mut average = [0f64; 1];
     // SAFETY: a buffer of one and a count of one.
     let read = unsafe { libc::getloadavg(average.as_mut_ptr(), 1) };
     if read == 1 { average[0] } else { f64::NAN }
+}
+
+#[cfg(windows)]
+pub fn load() -> f64 {
+    f64::NAN
 }
 
 /// Load past this share of the cores makes a run noisy.

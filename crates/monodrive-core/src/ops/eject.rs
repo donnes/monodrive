@@ -156,15 +156,15 @@ mod tests {
             "{sibling}"
         );
         assert_eq!(check("Other", &mut client), Ok(()));
-        // A volume that isn't ejectable is only unmounted, alone, and on
-        // Linux it's an internal disk's, which stays.
-        if cfg!(target_os = "linux") {
+        // A volume that isn't ejectable is only unmounted, alone, and off
+        // macOS it's an internal disk's, which stays.
+        if cfg!(target_os = "macos") {
+            assert_eq!(check("Scratch", &mut client), Ok(()));
+        } else {
             assert_eq!(
                 check("Scratch", &mut client),
                 Err("Scratch is on an internal disk, which Monodrive doesn't eject.".into())
             );
-        } else {
-            assert_eq!(check("Scratch", &mut client), Ok(()));
         }
         assert_eq!(
             check("Macintosh HD", &mut client),

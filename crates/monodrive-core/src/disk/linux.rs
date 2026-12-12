@@ -510,7 +510,12 @@ pub fn ignores_case(folder: &Path) -> bool {
 /// Opens `path` and flocks it as `operation` says, until the `Lock` is
 /// dropped. Linux can't lock as it opens, so a file a sweep removed while
 /// this waited is opened again.
-pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<Lock> {
+pub(super) fn lock(path: &Path, wait: bool) -> io::Result<Lock> {
+    let operation = if wait {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_EX | libc::LOCK_NB
+    };
     loop {
         let file = File::options()
             .create(true)

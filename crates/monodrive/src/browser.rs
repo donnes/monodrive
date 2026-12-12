@@ -123,7 +123,11 @@ pub fn bind(cx: &mut App) {
             // The list's selection keys also work from the search field.
             KeyBinding::new("up", SelectPrevious, context),
             KeyBinding::new("down", SelectNext, context),
+            // Windows' Alt+↑ goes up a folder, and Home and End select, as
+            // in Explorer.
+            #[cfg(not(windows))]
             KeyBinding::new("alt-up", SelectFirst, context),
+            #[cfg(not(windows))]
             KeyBinding::new("alt-down", SelectLast, context),
             KeyBinding::new("escape", ClearSearch, context),
             KeyBinding::new("tab", FocusNext, context),
@@ -140,8 +144,14 @@ pub fn bind(cx: &mut App) {
             KeyBinding::new("shift-right", ExtendRight, Some("FileList")),
             // Home, End and the page keys scroll without moving the selection,
             // as on macOS; the search field keeps them for its caret.
+            #[cfg(not(windows))]
             KeyBinding::new("home", ScrollToTop, Some("FileList")),
+            #[cfg(not(windows))]
             KeyBinding::new("end", ScrollToBottom, Some("FileList")),
+            #[cfg(windows)]
+            KeyBinding::new("home", SelectFirst, Some("FileList")),
+            #[cfg(windows)]
+            KeyBinding::new("end", SelectLast, Some("FileList")),
             KeyBinding::new("pageup", PageUp, Some("FileList")),
             KeyBinding::new("pagedown", PageDown, Some("FileList")),
             KeyBinding::new("up", PlacePrevious, Some("Sidebar")),
@@ -396,7 +406,8 @@ impl Browser {
             folders
                 .into_iter()
                 .map(|folder| {
-                    let place = Favorite::of(&pane::real(&folder), &volumes);
+                    let real = pane::real(&folder);
+                    let place = Favorite::of(&real, &volumes);
                     (folder, place)
                 })
                 .collect::<HashMap<_, _>>()

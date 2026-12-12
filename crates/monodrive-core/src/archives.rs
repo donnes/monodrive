@@ -11,16 +11,16 @@
 
 use crate::disk;
 use crate::entries::Kind;
+use crate::os_ext::OsStrExt;
 use flate2::bufread::DeflateDecoder;
+use platform::{Dir, blocked, finish_file};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -28,6 +28,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod create;
 mod pack;
+#[cfg_attr(unix, path = "archives/unix.rs")]
+#[cfg_attr(windows, path = "archives/windows.rs")]
+mod platform;
 mod stream;
 
 /// The formats Compress makes.
@@ -199,6 +202,10 @@ impl Entry {
         if let Err(why) = parts(&self.name) {
             return Some(why);
         }
+        #[cfg(windows)]
+        if self.kind == Kind::Link {
+            return Some("a link, which Monodrive doesn't extract on Windows".into());
+        }
         let method = match &self.held {
             Held::InOrder { problem, .. } => return problem.clone(),
             Held::Zip {
@@ -322,6 +329,10 @@ fn parts(name: &str) -> Result<Vec<&str>, String> {
     }
     if parts.is_empty() {
         return Err("an entry without a name".into());
+    }
+    #[cfg(windows)]
+    if !parts.iter().all(|part| platform::holds(part)) {
+        return Err("a name Windows can't hold, which Monodrive doesn't extract".into());
     }
     Ok(parts)
 }
@@ -692,23 +703,22 @@ impl Archive {
         let (Some(folder), Some(base)) = (to.parent(), to.file_name()) else {
             return Err(format!("{} can't be extracted to.", to.display()));
         };
-        let folder = open_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let base = CString::new(base.as_bytes()).map_err(|e| e.to_string())?;
-        let base = base.as_c_str();
+        let folder = Dir::open(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         crate::cloud::refuse_placeholder(&self.path)?;
         let shown = printable(item);
         if inside.is_empty() {
             let entry = own.ok_or_else(|| format!("{shown} isn't in the archive."))?;
             if entry.kind == Kind::Dir {
-                let dir =
-                    make_dir(folder.as_fd(), base, true).map_err(|e| format!("{shown}: {e}"))?;
-                return finish(dir.as_fd(), entry).map_err(|e| format!("{shown}: {e}"));
+                let dir = folder
+                    .make(base, true)
+                    .map_err(|e| format!("{shown}: {e}"))?;
+                return dir.finish(entry).map_err(|e| format!("{shown}: {e}"));
             }
             let run = Run {
                 dirs: &[],
                 entries: vec![Put {
                     entry,
-                    name: base.to_bytes(),
+                    name: base,
                     at: &[],
                 }],
                 bytes: entry.size,
@@ -720,11 +730,13 @@ impl Archive {
                 "{shown} is both a file and a folder in the archive."
             ));
         }
-        let root = make_dir(folder.as_fd(), base, true).map_err(|e| format!("{shown}: {e}"))?;
+        let root = folder
+            .make(base, true)
+            .map_err(|e| format!("{shown}: {e}"))?;
         // Every folder first, on this thread, so files can go into them on
         // several. Entries come grouped by folder, so the last folder opened
         // is usually the next one's too.
-        let mut here: (Vec<&str>, OwnedFd) = (Vec::new(), dup(&root)?);
+        let mut here: (Vec<&str>, Dir) = (Vec::new(), dup(&root)?);
         let mut folders = Vec::new();
         let mut runs: Vec<Run> = Vec::new();
         for (entry, rest) in inside {
@@ -736,8 +748,8 @@ impl Archive {
                 here = (dirs.to_vec(), descend(&root, dirs, &entry.name)?);
             }
             if entry.kind == Kind::Dir {
-                let name = CString::new(name[0]).map_err(|e| e.to_string())?;
-                make_dir(here.1.as_fd(), &name, false)
+                here.1
+                    .make(OsStr::new(name[0]), false)
                     .map_err(|e| format!("{} {}", printable(&entry.name), blocked(&e)))?;
                 folders.push((rest, *entry));
                 continue;
@@ -750,7 +762,7 @@ impl Archive {
                 {
                     run.entries.push(Put {
                         entry,
-                        name: name[0].as_bytes(),
+                        name: OsStr::new(name[0]),
                         at: rest,
                     });
                     run.bytes += entry.size;
@@ -759,7 +771,7 @@ impl Archive {
                     dirs,
                     entries: vec![Put {
                         entry,
-                        name: name[0].as_bytes(),
+                        name: OsStr::new(name[0]),
                         at: rest,
                     }],
                     bytes: entry.size,
@@ -772,10 +784,11 @@ impl Archive {
         folders.sort_by_key(|(rest, _)| std::cmp::Reverse(rest.len()));
         for (rest, entry) in folders {
             let dir = descend(&root, rest, &entry.name)?;
-            finish(dir.as_fd(), entry).map_err(|e| format!("{}: {e}", printable(&entry.name)))?;
+            dir.finish(entry)
+                .map_err(|e| format!("{}: {e}", printable(&entry.name)))?;
         }
         match own {
-            Some(entry) => finish(root.as_fd(), entry).map_err(|e| format!("{shown}: {e}")),
+            Some(entry) => root.finish(entry).map_err(|e| format!("{shown}: {e}")),
             None => Ok(()),
         }
     }
@@ -786,7 +799,7 @@ impl Archive {
     fn write(
         &self,
         runs: &[Run],
-        root: &OwnedFd,
+        root: &Dir,
         cancel: &AtomicBool,
         done: &AtomicU64,
     ) -> Result<(), String> {
@@ -801,7 +814,7 @@ impl Archive {
     fn write_runs(
         &self,
         runs: &[Run],
-        root: &OwnedFd,
+        root: &Dir,
         cancel: &AtomicBool,
         done: &AtomicU64,
     ) -> Result<(), String> {
@@ -825,12 +838,11 @@ impl Archive {
                     if index > earliest.load(Ordering::Relaxed) {
                         return Ok(());
                     }
-                    let name = CString::new(put.name).map_err(|e| (index, e.to_string()))?;
                     let (mut data, crc) = self
                         .zip_data(&file, put.entry)
                         .map_err(|why| (index, why))?;
                     writer
-                        .write(put.entry, &mut data, Some(crc), dir.as_fd(), &name, put.at)
+                        .write(put.entry, &mut data, Some(crc), &dir, put.name, put.at)
                         .map_err(|why| (index, why))?;
                 }
             }
@@ -869,7 +881,7 @@ struct Run<'a> {
 /// `at` inside its item.
 struct Put<'a> {
     entry: &'a Entry,
-    name: &'a [u8],
+    name: &'a OsStr,
     at: &'a [&'a str],
 }
 
@@ -1035,22 +1047,21 @@ fn at(seconds: i64) -> SystemTime {
 
 /// A DOS date and time, which ZIP stores in local time.
 fn from_dos(date: u16, time: u16) -> Option<SystemTime> {
-    if date == 0 {
-        return None;
-    }
-    // SAFETY: an all-zero tm is valid, and mktime only reads and fixes it.
-    let seconds = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        tm.tm_year = 80 + i32::from(date >> 9);
-        tm.tm_mon = i32::from((date >> 5) & 0xF) - 1;
-        tm.tm_mday = i32::from(date & 0x1F);
-        tm.tm_hour = i32::from(time >> 11);
-        tm.tm_min = i32::from((time >> 5) & 0x3F);
-        tm.tm_sec = i32::from(time & 0x1F) * 2;
-        tm.tm_isdst = -1;
-        libc::mktime(&mut tm)
-    };
-    (seconds != -1).then(|| at(seconds))
+    use chrono::{Local, NaiveDate, TimeZone};
+    let day = NaiveDate::from_ymd_opt(
+        1980 + i32::from(date >> 9),
+        u32::from((date >> 5) & 0xF),
+        u32::from(date & 0x1F),
+    )?;
+    let local = day.and_hms_opt(
+        u32::from(time >> 11),
+        u32::from((time >> 5) & 0x3F),
+        u32::from(time & 0x1F) * 2,
+    )?;
+    Some(at(Local
+        .from_local_datetime(&local)
+        .earliest()?
+        .timestamp()))
 }
 
 /// A path's parts as a volume compares names (see `disk::name_key`). What
@@ -1088,8 +1099,8 @@ impl<'a> Writer<'a> {
         entry: &Entry,
         data: &mut dyn Read,
         crc: Option<u32>,
-        dir: BorrowedFd,
-        name: &CStr,
+        dir: &Dir,
+        name: &OsStr,
         at: &[&str],
     ) -> Result<(), String> {
         let shown = printable(&entry.name);
@@ -1110,42 +1121,19 @@ impl<'a> Writer<'a> {
                      so it wasn't extracted."
                 ));
             }
-            let target = CString::new(target).map_err(|e| e.to_string())?;
-            // SAFETY: both are NUL-terminated and outlive the call, and
-            // `dir` is open.
-            if unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), name.as_ptr()) } != 0 {
-                return Err(format!("{shown} {}", blocked(&io::Error::last_os_error())));
-            }
-            if let Some(modified) = entry.modified {
-                let times = [omit(), timespec(modified)];
-                // SAFETY: as above; `times` holds two timespecs.
-                unsafe {
-                    libc::utimensat(
-                        dir.as_raw_fd(),
-                        name.as_ptr(),
-                        times.as_ptr(),
-                        libc::AT_SYMLINK_NOFOLLOW,
-                    )
-                };
-            }
-            return Ok(());
+            return dir
+                .link(name, target, entry.modified)
+                .map_err(|e| format!("{shown} {}", blocked(&e)));
         }
-        let flags =
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: `name` is NUL-terminated and `dir` is open; the descriptor
-        // is owned here.
-        let fd =
-            unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600 as libc::c_uint) };
-        if fd < 0 {
-            return Err(format!("{shown} {}", blocked(&io::Error::last_os_error())));
-        }
-        let out = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let out = dir
+            .create(name)
+            .map_err(|e| format!("{shown} {}", blocked(&e)))?;
         let mut out = BufWriter::with_capacity(CHUNK, out);
         self.pour(entry, data, crc, &mut out)?;
         let out = out
             .into_inner()
             .map_err(|e| format!("{shown}: {}", e.error()))?;
-        finish(out.as_fd(), entry).map_err(|e| format!("{shown}: {e}"))
+        finish_file(&out, entry).map_err(|e| format!("{shown}: {e}"))
     }
 
     /// Copies `data` into `out`, refusing more bytes than `entry` claims, or
@@ -1251,98 +1239,20 @@ fn stays(target: &[u8], at: &[&str]) -> bool {
         && !target.split(|b| *b == b'/').any(|part| part == b"..")
 }
 
-/// What stopped an entry being written: a link or file in the way.
-fn blocked(e: &io::Error) -> String {
-    match e.raw_os_error() {
-        Some(libc::ELOOP | libc::ENOTDIR) => {
-            "goes through a link or a file, so it wasn't extracted.".into()
-        }
-        Some(libc::EEXIST) => "appears twice in the archive.".into(),
-        _ => format!("couldn't be written: {e}"),
-    }
-}
-
 /// Opens the folder `dirs` below `root`, making what's missing, never
 /// through a link.
-fn descend(root: &OwnedFd, dirs: &[&str], entry: &str) -> Result<OwnedFd, String> {
+fn descend(root: &Dir, dirs: &[&str], entry: &str) -> Result<Dir, String> {
     let mut here = dup(root)?;
     for dir in dirs {
-        let name = CString::new(*dir).map_err(|e| e.to_string())?;
-        here = make_dir(here.as_fd(), &name, false)
+        here = here
+            .make(OsStr::new(dir), false)
             .map_err(|e| format!("{} {}", printable(entry), blocked(&e)))?;
     }
     Ok(here)
 }
 
-/// Makes the folder `name` in `dir`, unless it's there and needn't be
-/// `fresh`, and opens it, refusing a link or a file there.
-fn make_dir(dir: BorrowedFd, name: &CStr, fresh: bool) -> io::Result<OwnedFd> {
-    // SAFETY: `name` is NUL-terminated and `dir` is open.
-    if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
-        let e = io::Error::last_os_error();
-        if fresh || e.raw_os_error() != Some(libc::EEXIST) {
-            return Err(e);
-        }
-    }
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: as above; the descriptor is owned here.
-    match unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) } {
-        -1 => Err(io::Error::last_os_error()),
-        fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
-    }
-}
-
-/// The destination folder itself, which may be a link the person chose.
-fn open_dir(path: &Path) -> io::Result<OwnedFd> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    // SAFETY: a NUL-terminated path; the descriptor is owned here.
-    match unsafe { libc::open(path.as_ptr(), flags) } {
-        -1 => Err(io::Error::last_os_error()),
-        fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
-    }
-}
-
-fn dup(fd: &OwnedFd) -> Result<OwnedFd, String> {
-    fd.try_clone().map_err(|e| e.to_string())
-}
-
-/// Gives what `fd` has open the entry's permissions and modification time.
-fn finish(fd: BorrowedFd, entry: &Entry) -> io::Result<()> {
-    if let Some(mode) = entry.mode {
-        // SAFETY: `fd` is open.
-        if unsafe { libc::fchmod(fd.as_raw_fd(), (mode & 0o777) as libc::mode_t) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    if let Some(modified) = entry.modified {
-        let times = [omit(), timespec(modified)];
-        // SAFETY: `fd` is open and `times` holds two timespecs.
-        if unsafe { libc::futimens(fd.as_raw_fd(), times.as_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-fn omit() -> libc::timespec {
-    libc::timespec {
-        tv_sec: 0,
-        tv_nsec: libc::UTIME_OMIT,
-    }
-}
-
-fn timespec(time: SystemTime) -> libc::timespec {
-    let seconds = match time.duration_since(UNIX_EPOCH) {
-        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-        Err(before) => 0i64
-            .checked_sub_unsigned(before.duration().as_secs())
-            .unwrap_or(i64::MIN),
-    };
-    libc::timespec {
-        tv_sec: seconds,
-        tv_nsec: 0,
-    }
+fn dup(dir: &Dir) -> Result<Dir, String> {
+    dir.try_clone().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1426,6 +1336,7 @@ pub(crate) mod tests {
         patch(&path, "secret.txt", |fixed, _| fixed[8] |= 1);
         patch(&path, "packed.txt", |fixed, _| set(fixed, 10, 14, 2));
         let archive = Archive::open(&path).unwrap();
+        let on_windows = |why: &str| cfg!(windows).then(|| why.to_string());
         let listed: Vec<(&str, Kind, Option<String>)> = archive
             .entries
             .iter()
@@ -1446,8 +1357,16 @@ pub(crate) mod tests {
                     Kind::File,
                     Some("an absolute path, which Monodrive doesn't extract".into())
                 ),
-                ("ok/new\nline", Kind::File, None),
-                ("ok/link", Kind::Link, None),
+                (
+                    "ok/new\nline",
+                    Kind::File,
+                    on_windows("a name Windows can't hold, which Monodrive doesn't extract")
+                ),
+                (
+                    "ok/link",
+                    Kind::Link,
+                    on_windows("a link, which Monodrive doesn't extract on Windows")
+                ),
                 (
                     "secret.txt",
                     Kind::File,
@@ -1568,12 +1487,14 @@ pub(crate) mod tests {
 
     /// A name an archive might hold: mostly plain, sometimes climbing,
     /// repeating a part, or starting at the root, in spellings that differ
-    /// only in case or normalization.
+    /// only in case or normalization, or with parts Windows reads as a
+    /// drive, a stream, a device, another folder or a shorter name.
     fn archived_name() -> impl proptest::strategy::Strategy<Value = String> {
         use proptest::prelude::*;
         let part = prop_oneof![
             8 => prop::sample::select(vec!["a", "A", "b", "é", "e\u{301}", "É"]),
             1 => prop::sample::select(vec!["..", ".", ""]),
+            1 => prop::sample::select(vec!["..\\..", "C:", "a:s", "NUL", "a.", "a "]),
         ];
         (
             prop::bool::weighted(0.1),
@@ -1627,6 +1548,7 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&outside).unwrap();
             std::fs::create_dir_all(&out).unwrap();
             // Where an entry named through it would land outside.
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&outside, out.join("x")).unwrap();
             // The writer takes each exact name once, a folder's with its
             // slash; spellings that differ only in case or normalization
@@ -1669,8 +1591,11 @@ pub(crate) mod tests {
             let mut folders = vec![out.clone()];
             while let Some(folder) = folders.pop() {
                 // An entry may make a folder no one can list.
-                let listable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-                std::fs::set_permissions(&folder, listable).unwrap();
+                #[cfg(unix)]
+                {
+                    let listable = crate::os_ext::PermissionsExt::from_mode(0o755);
+                    std::fs::set_permissions(&folder, listable).unwrap();
+                }
                 for item in std::fs::read_dir(&folder).unwrap() {
                     let path = item.unwrap().path();
                     let meta = std::fs::symlink_metadata(&path).unwrap();

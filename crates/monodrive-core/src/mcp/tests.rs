@@ -9,8 +9,8 @@ use crate::Origin;
 use crate::ops;
 use crate::places;
 use crate::places::Source;
-use crate::remote::{self, Connections, RemoteError};
-use crate::user_commands::{self, Cwd, Definition, Ended, Run, Sources};
+use crate::remote::{Connections, RemoteError};
+use crate::user_commands::{self, Ended, Run};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,6 +46,9 @@ fn server() -> Server {
 /// An owner on its own thread, and a server that talks to it. Drop the
 /// server, then join the owner: it runs its jobs to the end first.
 fn owned(dir: &Path) -> (Serving, Server) {
+    // Windows' temp folder shares the user's Recycle Bin (see `disk::trash`).
+    #[cfg(windows)]
+    std::fs::create_dir_all(crate::disk::test_trash_in(dir)).unwrap();
     let owner = ops::Owner::bind(paths(dir)).unwrap();
     let serving = std::thread::spawn(move || owner.serve());
     let server = Server::new(
@@ -320,19 +323,24 @@ fn list_dir_lists_folders_first_a_page_at_a_time() {
     );
     assert_eq!(data(&rest)["items"][0]["size"], 3);
     // Nor does taking read permission away, which a fresh listing refuses.
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
-    mode(0o111).unwrap();
-    let refused = call(
-        &mut server,
-        "list_dir",
-        json!({"path": dir.path(), "limit": 2, "cursor": cursor}),
-    );
-    mode(0o755).unwrap();
-    assert!(failed(&refused), "{refused}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+        mode(0o111).unwrap();
+        let refused = call(
+            &mut server,
+            "list_dir",
+            json!({"path": dir.path(), "limit": 2, "cursor": cursor}),
+        );
+        mode(0o755).unwrap();
+        assert!(failed(&refused), "{refused}");
+    }
     assert!(server.session.started_index().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn stat_describes_each_path_and_fails_only_when_none_is_there() {
     use std::os::unix::fs::PermissionsExt;
@@ -457,6 +465,7 @@ fn read_file_reads_a_range_and_says_when_its_binary() {
     assert!(text(&result).ends_with("(binary, not shown; copy takes it whole)\n"));
 }
 
+#[cfg(not(windows))]
 #[test]
 fn thumbnail_replies_with_an_image_or_says_why_not() {
     use base64::Engine as _;
@@ -567,11 +576,7 @@ fn change_tools_reply_with_resulting_paths_and_share_undo_with_the_owner() {
 fn trashing_many_items_replies_with_where_each_went_once_its_job_ends() {
     let dir = tempfile::tempdir().unwrap();
     // A Trash of the test's own, as on a volume with one (see `disk::trash`).
-    // SAFETY: geteuid has no preconditions.
-    let own_trash = dir
-        .path()
-        .join(".Trashes")
-        .join(unsafe { libc::geteuid() }.to_string());
+    let own_trash = crate::disk::test_trash_in(dir.path());
     std::fs::create_dir_all(&own_trash).unwrap();
     let files = dir.path().join("files");
     std::fs::create_dir(&files).unwrap();
@@ -730,7 +735,7 @@ fn suggested_names_feed_a_names_rule_that_must_match_the_paths() {
 fn organize_dry_runs_then_runs_only_what_it_showed() {
     let dir = tempfile::tempdir().unwrap();
     let (serving, mut server) = owned(dir.path());
-    let folder = dir.path().canonicalize().unwrap().join("messy");
+    let folder = crate::paths::canonical(dir.path()).unwrap().join("messy");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("a.png"), "a").unwrap();
     let result = call(&mut server, "organize", json!({"path": folder}));
@@ -760,7 +765,7 @@ fn organize_dry_runs_then_runs_only_what_it_showed() {
 fn edit_image_writes_beside_the_original_and_a_bad_step_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (serving, mut server) = owned(dir.path());
-    let folder = dir.path().canonicalize().unwrap().join("pics");
+    let folder = crate::paths::canonical(dir.path()).unwrap().join("pics");
     std::fs::create_dir(&folder).unwrap();
     let photo = folder.join("a.png");
     image::RgbImage::new(40, 20).save(&photo).unwrap();
@@ -874,7 +879,10 @@ fn archives_list_like_folders_and_create_and_extract_as_jobs() {
     let docs = archive.join("proj/docs");
     let result = call(&mut server, "list_dir", json!({"path": docs, "limit": 1}));
     assert_eq!(text(&result).lines().next(), Some("a.txt"));
-    assert_eq!(data(&result)["path"], shown(&docs));
+    assert_eq!(
+        data(&result)["path"],
+        format!("{}/proj/docs", archive.display())
+    );
     assert_eq!(data(&result)["items"][0]["name"], "a.txt");
     assert_eq!(data(&result)["items"][0]["size"], 5);
     assert_eq!(data(&result)["truncated"], true);
@@ -913,15 +921,15 @@ fn archives_list_like_folders_and_create_and_extract_as_jobs() {
 #[test]
 fn storage_tools_scan_find_duplicates_and_trash_chosen_copies_only_on_confirm() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::paths::canonical(dir.path()).unwrap();
     let (serving, mut server) = owned(&root);
     let photos = root.join("photos");
     let photo: Vec<u8> = (0..300_000u32).map(|n| (n % 253) as u8).collect();
     let mut other = photo.clone();
     other[100_000] ^= 1;
     let (a, b, c) = (
-        photos.join("a/photo.jpg"),
-        photos.join("b/photo.jpg"),
+        photos.join("a").join("photo.jpg"),
+        photos.join("b").join("photo.jpg"),
         photos.join("other.jpg"),
     );
     for (path, bytes) in [(&a, &photo), (&b, &photo), (&c, &other)] {
@@ -991,7 +999,7 @@ fn storage_tools_scan_find_duplicates_and_trash_chosen_copies_only_on_confirm() 
 #[test]
 fn overview_says_what_is_measured_and_what_is_not() {
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
+    let home = crate::paths::canonical(dir.path()).unwrap();
     std::fs::create_dir(home.join("Documents")).unwrap();
     std::fs::write(home.join("Documents/a"), vec![1; 4096]).unwrap();
     std::fs::create_dir(home.join("Pictures")).unwrap();
@@ -1004,13 +1012,13 @@ fn overview_says_what_is_measured_and_what_is_not() {
     server.session.home = home.clone();
     let timed_out = call(&mut server, "overview", json!({"timeout_seconds": 0}));
     assert!(
-        text(&timed_out).contains(&format!("{}/Documents/", home.display()))
+        text(&timed_out).contains(&format!("{}/", home.join("Documents").display()))
             && text(&timed_out).contains("not measured"),
         "{timed_out}"
     );
     assert_eq!(data(&timed_out)["partial"], true);
     let measured = call(&mut server, "overview", json!({}));
-    let documents = format!("{}/Documents/ (Documents, on ", home.display());
+    let documents = format!("{}/ (Documents, on ", home.join("Documents").display());
     let line = text(&measured)
         .lines()
         .find(|line| line.starts_with(&documents))
@@ -1025,7 +1033,7 @@ fn overview_says_what_is_measured_and_what_is_not() {
 #[test]
 fn place_tools_pin_list_and_unpin_favorites_and_eject_refuses_without_ejecting() {
     let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().canonicalize().unwrap();
+    let real = crate::paths::canonical(dir.path()).unwrap();
     let (work, gone) = (real.join("Work"), real.join("Gone"));
     std::fs::create_dir(&work).unwrap();
     std::fs::create_dir(&gone).unwrap();
@@ -1048,7 +1056,10 @@ fn place_tools_pin_list_and_unpin_favorites_and_eject_refuses_without_ejecting()
         .find(|favorite| favorite["path"] == shown(&gone))
         .unwrap();
     assert!(moved["unavailable"].is_string(), "{moved}");
-    assert_eq!(places["volumes"][0]["path"], "/");
+    assert_eq!(
+        places["volumes"][0]["path"],
+        shown(&crate::paths::startup_disk())
+    );
     assert_eq!(places["volumes"][0]["startup"], true);
 
     let result = call(&mut server, "unpin", json!({"path": gone}));
@@ -1101,7 +1112,7 @@ fn place_tools_pin_list_and_unpin_favorites_and_eject_refuses_without_ejecting()
     );
     for (path, refusal) in [
         (dir.path().to_path_buf(), " isn't a mounted volume."),
-        ("/".into(), " is the startup disk."),
+        (crate::paths::startup_disk(), " is the startup disk."),
     ] {
         let result = call(&mut server, "eject", json!({"path": path}));
         assert!(
@@ -1122,7 +1133,10 @@ fn search_tools_save_list_rename_and_remove_without_searching() {
     for (arguments, printed) in [
         (
             json!({"name": "Photos", "query": "kind:image  size:>1MB", "path": "~/Pictures"}),
-            format!("Photos: kind:image size:>1mb (in {home}/Pictures)\n"),
+            format!(
+                "Photos: kind:image size:>1mb (in {})\n",
+                Path::new(&home).join("Pictures").display()
+            ),
         ),
         (
             json!({"name": "Recent", "query": "modified:<7d", "at": 0}),
@@ -1142,7 +1156,7 @@ fn search_tools_save_list_rename_and_remove_without_searching() {
     assert_eq!(data(&result)["searches"][0]["name"], "This week");
     assert_eq!(
         data(&result)["searches"][1]["path"],
-        format!("{home}/Pictures")
+        shown(&Path::new(&home).join("Pictures"))
     );
     let result = call(&mut server, "remove_search", json!({"name": "Photos"}));
     assert_eq!(text(&result), "Removed the saved search Photos.\n");
@@ -1216,11 +1230,15 @@ fn worktree_tools_list_and_inspect_worktrees_and_register_and_forget_repositorie
     assert!(main.join(".git/HEAD").is_file());
 }
 
+#[cfg(unix)]
 #[test]
 fn command_tools_list_dry_run_run_and_cancel_only_what_the_user_saved() {
     use crate::user_commands::tests::{fifo, script};
+    use crate::user_commands::{Cwd, Definition, Sources};
     let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path().canonicalize().map(|real| (dir, real)).unwrap();
+    let dir = crate::paths::canonical(dir.path())
+        .map(|real| (dir, real))
+        .unwrap();
     let (_kept, dir) = dir;
     let (ready, hold) = (fifo(&dir.join("ready")), fifo(&dir.join("hold")));
     let wait = script(
@@ -1360,10 +1378,12 @@ fn a_commands_job_shows_each_invocations_end_and_the_outputs_two_ends() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn remote_paths_browse_read_and_copy_both_ways_through_the_same_tools() {
+    use crate::remote;
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::paths::canonical(dir.path()).unwrap();
     let store = places(&root);
     let connector =
         || -> remote::Connector { Arc::new(|_: &Source| Ok(remote::fixture::transport())) };
@@ -1784,11 +1804,14 @@ fn remove_worktree_trashes_a_clean_worktree_and_shows_work_at_risk_before_a_toke
     // Nothing only it holds: the folder, then Git's registration, go at once,
     // and the reply names where the folder went.
     let result = call(&mut server, "remove_worktree", json!({"path": clean}));
-    let trashed: Vec<&str> = text(&result).lines().collect();
-    assert!(
-        matches!(trashed[..], [path] if path.contains("/.Trash") || path.contains("/Trash/")),
-        "{result}"
-    );
+    let trashed: Vec<&Path> = text(&result).lines().map(Path::new).collect();
+    let in_trash = |path: &Path| {
+        path.components().any(|part| {
+            let part = part.as_os_str().to_string_lossy();
+            part == "Trash" || part.starts_with(".Trash")
+        })
+    };
+    assert!(matches!(trashed[..], [path] if in_trash(path)), "{result}");
     assert!(!clean.exists() && !main.join(".git/worktrees/clean").exists());
 
     let result = call(&mut server, "remove_worktree", json!({"path": busy}));

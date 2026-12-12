@@ -8,6 +8,7 @@ mod groups;
 mod inspector;
 mod places;
 mod preview;
+#[cfg(unix)]
 mod remote;
 mod search;
 mod tabs;
@@ -106,6 +107,14 @@ pub(super) fn press(cx: &mut VisualTestContext, keys: &str) {
         cx.run_until_parked();
     }
 }
+
+/// Renames the selection: ↩ as in Finder, F2 as in Explorer.
+pub(super) const RENAME: &str = if cfg!(windows) { "f2" } else { "enter" };
+
+/// Selects the first and the last row: ⌥↑ and ⌥↓ as in Finder, Home and
+/// End as in Explorer.
+pub(super) const FIRST: &str = if cfg!(windows) { "home" } else { "alt-up" };
+pub(super) const LAST: &str = if cfg!(windows) { "end" } else { "alt-down" };
 
 /// Presses `key` without running what it started, so a check sees what's
 /// drawn before a listing it began lands.
@@ -703,6 +712,15 @@ fn serve(paths: &ops::Paths) -> (std::thread::JoinHandle<std::io::Result<()>>, O
     (serving, Operations(Arc::new(Mutex::new(client))))
 }
 
+/// The name the Trash holds `name` under: the Recycle Bin's start with `$R`.
+pub(super) fn trashed(name: &str) -> String {
+    if cfg!(windows) {
+        format!("$R{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
 pub(super) fn own(cx: &mut TestAppContext) -> Owned {
     let state = tempfile::tempdir().unwrap();
     let paths = ops::Paths {
@@ -820,7 +838,7 @@ fn escape_after_a_failed_rename_closes_the_field_and_its_error(cx: &mut TestAppC
     let (_dir, project) = folder();
     let _owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "down down down enter");
+    press(cx, &format!("down down down {RENAME}"));
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let before = cx.debug_bounds("rename-field").unwrap();
@@ -856,7 +874,7 @@ fn a_rename_error_stays_under_sheets_and_menus(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let _owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "down down down enter");
+    press(cx, &format!("down down down {RENAME}"));
     retype(cx, "zeta");
     press(cx, "enter");
     let error_shown = |cx: &mut VisualTestContext| {
@@ -920,7 +938,7 @@ fn the_path_bar_takes_a_typed_path_and_tab_completes_it(cx: &mut TestAppContext)
 fn a_click_past_the_crumbs_types_a_path_and_a_crumb_still_goes(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let (browser, cx) = browse(&project, cx);
-    let project_crumb: &'static str = format!("crumb-{}", project.components().count() - 1).leak();
+    let project_crumb: &'static str = format!("crumb-{}", project.ancestors().count() - 1).leak();
     assert!(on_screen(cx, project_crumb));
     let last = cx.debug_bounds(project_crumb).unwrap();
     let past = point(last.right() + px(1.), last.center().y);
@@ -1006,7 +1024,7 @@ fn return_renames_in_place_and_the_selection_follows(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
-    press(cx, "down down down enter");
+    press(cx, &format!("down down down {RENAME}"));
     // The name is selected up to its extension, so typing keeps it.
     cx.simulate_input("b");
     cx.run_until_parked();
@@ -1035,7 +1053,7 @@ fn return_renames_in_place_and_the_selection_follows(cx: &mut TestAppContext) {
     assert!(project.join("b.txt").exists() && !project.join("a.txt").exists());
     assert_eq!(shown(&browser, cx).1, ["b.txt"]);
     // Escape leaves the name as it was.
-    press(cx, "enter");
+    press(cx, RENAME);
     retype(cx, "gone.txt");
     press(cx, "escape");
     assert_eq!(editing(&browser, cx), None);
@@ -1047,7 +1065,7 @@ fn return_renames_in_place_and_the_selection_follows(cx: &mut TestAppContext) {
         )
     );
     // Clicking away keeps the new name.
-    press(cx, "enter");
+    press(cx, RENAME);
     retype(cx, "c.txt");
     let docs = row(&browser, 0, cx);
     cx.simulate_click(docs, with(""));
@@ -1270,7 +1288,7 @@ fn a_right_click_selects_first_and_the_menu_offers_what_applies(cx: &mut TestApp
     assert_eq!(shown(&browser, cx).1, ["c.txt"]);
     assert_eq!(menu(&browser, cx), Some((on_a_file(), None)));
     // While it's open, the window's keys can't move what it acts on.
-    press(cx, "alt-up cmd-[ cmd-alt-a");
+    press(cx, &format!("{FIRST} cmd-[ cmd-alt-a"));
     assert_eq!(shown(&browser, cx).1, ["c.txt"]);
     assert!(menu(&browser, cx).is_some());
     // Esc closes it, and leaves the selection as it was.
@@ -1384,12 +1402,12 @@ fn shift_f10_opens_the_menu_on_the_selection_and_return_runs_a_row(cx: &mut Test
         let offered = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.is_action_available(&ShowPackageContents, cx))
         };
-        for (keys, name) in [("alt-up", "docs"), ("alt-down", "a.txt")] {
+        for (keys, name) in [(FIRST, "docs"), (LAST, "a.txt")] {
             press(cx, keys);
             assert_eq!(shown(&browser, cx).1, [name]);
             assert!(!offered(cx), "{name}");
         }
-        press(cx, "alt-up down");
+        press(cx, &format!("{FIRST} down"));
         assert_eq!(shown(&browser, cx).1, ["Kit.app"]);
         assert!(offered(cx));
         press(cx, "shift-f10 down down down down");
@@ -1468,9 +1486,10 @@ fn empty_trash_says_how_many_and_erases_only_once_confirmed(cx: &mut TestAppCont
     let trash = owned.state.path().join("Trash");
     std::fs::create_dir(&trash).unwrap();
     // .DS_Store is the Finder's own and isn't counted; other hidden items are.
-    for name in ["old.txt", "older.txt", ".hidden", ".DS_Store"] {
-        std::fs::write(trash.join(name), "").unwrap();
+    for name in ["old.txt", "older.txt", ".hidden"] {
+        std::fs::write(trash.join(trashed(name)), "").unwrap();
     }
+    std::fs::write(trash.join(".DS_Store"), "").unwrap();
     let (browser, cx) = browse(&project, cx);
     let asking = |cx: &mut VisualTestContext| {
         browser.read_with(cx, |b, _| matches!(b.sheet, Some(Sheet::EmptyTrash(_))))
@@ -1482,10 +1501,13 @@ fn empty_trash_says_how_many_and_erases_only_once_confirmed(cx: &mut TestAppCont
         Some(Sheet::EmptyTrash(card)) => card.read(cx).message(),
         _ => String::new(),
     });
-    assert_eq!(
-        said,
-        "3 items, including 1 hidden, will be erased for good."
-    );
+    // A Recycle Bin's names never start with a dot.
+    let hidden = if cfg!(windows) {
+        ""
+    } else {
+        ", including 1 hidden,"
+    };
+    assert_eq!(said, format!("3 items{hidden} will be erased for good."));
     press(cx, "escape");
     assert!(!asking(cx));
     press(cx, "cmd-shift-backspace");
@@ -1869,19 +1891,22 @@ fn a_compressed_folder_opens_read_only_and_extracts_beside_itself(cx: &mut TestA
     assert!(!in_pane(&browser, cx, |pane, _| pane.showing_archive()));
     // Two archives at once don't go to another app, which would extract
     // them outside the owner. Nor does a link to one, which opens here.
-    std::fs::copy(&zip, project.join("e.zip")).unwrap();
-    std::os::unix::fs::symlink(&zip, project.join("f.zip")).unwrap();
-    on_pane(&browser, cx, |pane, cx| pane.list(true, cx));
-    cx.run_until_parked();
-    press(cx, "shift-down cmd-down");
-    assert_eq!(shown(&browser, cx).1, ["docs.zip", "e.zip"]);
-    assert_eq!(
-        toast(&browser, cx),
-        Some(("Archives open one at a time.".into(), false, false))
-    );
-    press(cx, "down cmd-down");
-    assert_eq!(shown(&browser, cx).0, ["docs"]);
-    assert!(in_pane(&browser, cx, |pane, _| pane.showing_archive()));
+    #[cfg(unix)]
+    {
+        std::fs::copy(&zip, project.join("e.zip")).unwrap();
+        std::os::unix::fs::symlink(&zip, project.join("f.zip")).unwrap();
+        on_pane(&browser, cx, |pane, cx| pane.list(true, cx));
+        cx.run_until_parked();
+        press(cx, "shift-down cmd-down");
+        assert_eq!(shown(&browser, cx).1, ["docs.zip", "e.zip"]);
+        assert_eq!(
+            toast(&browser, cx),
+            Some(("Archives open one at a time.".into(), false, false))
+        );
+        press(cx, "down cmd-down");
+        assert_eq!(shown(&browser, cx).0, ["docs"]);
+        assert!(in_pane(&browser, cx, |pane, _| pane.showing_archive()));
+    }
     release(owned, cx);
 }
 

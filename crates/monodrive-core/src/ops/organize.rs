@@ -6,10 +6,10 @@
 
 use super::{Make, Plan, check_name, plan_into_new, plan_new};
 use crate::disk::{self, FileId, Stamp};
+use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// How many files must share a name's start before they count as a series.
@@ -258,7 +258,7 @@ mod tests {
 
     fn touched(names: &[&str]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap();
+        let folder = crate::paths::canonical(dir.path()).unwrap();
         for name in names {
             std::fs::write(folder.join(name), name).unwrap();
         }
@@ -328,6 +328,7 @@ mod tests {
         let (_dir, folder) = touched(&["a.png"]);
         std::fs::create_dir(folder.join("images")).unwrap();
         std::fs::create_dir_all(folder.join("repo/.git")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(folder.join("a.png"), folder.join("link.png")).unwrap();
         let proposal = propose(&folder).unwrap();
         assert_eq!(

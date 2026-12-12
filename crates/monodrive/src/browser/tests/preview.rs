@@ -53,12 +53,14 @@ fn space_previews_the_selection_and_quick_look_follows_it(cx: &mut TestAppContex
     press(cx, "escape");
     assert_eq!(previewed(&browser, cx), None);
     // The arrows moving onto a folder close it.
-    press(cx, "alt-up down down space up");
+    press(cx, FIRST);
+    press(cx, "down down space up");
     assert_eq!(shown(&browser, cx).1, ["zeta"]);
     assert_eq!(previewed(&browser, cx), None);
     // Going into a folder selects nothing, and going back selects the folder
     // left, so either way it closes.
-    press(cx, "alt-up cmd-down");
+    press(cx, FIRST);
+    press(cx, "cmd-down");
     assert_eq!(shown(&browser, cx), (vec!["inner.md".into()], vec![]));
     press(cx, "down space");
     assert_eq!(previewed(&browser, cx), one("inner.md"));
@@ -75,7 +77,7 @@ fn space_previews_the_selection_and_quick_look_follows_it(cx: &mut TestAppContex
     press(cx, "escape escape");
     assert_eq!(previewed(&browser, cx), None);
     // It types in a name being edited too.
-    press(cx, "alt-down enter space");
+    press(cx, &format!("{LAST} {RENAME} space"));
     assert_eq!(editing(&browser, cx), Some((" .txt".into(), None)));
     assert_eq!(previewed(&browser, cx), None);
 }
@@ -93,7 +95,7 @@ fn the_preview_takes_the_panes_list_and_gives_it_back(cx: &mut TestAppContext) {
     std::fs::write(project.join("a.txt"), "one\ntwo\n").unwrap();
     std::fs::write(project.join("b.md"), "# Title\n\nBody.\n").unwrap();
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down");
+    press(cx, LAST);
     assert_eq!(shown(&browser, cx).1, ["b.md"]);
     press(cx, "space");
     assert!(drawn(cx, "preview-markdown"));
@@ -110,7 +112,8 @@ fn the_preview_takes_the_panes_list_and_gives_it_back(cx: &mut TestAppContext) {
     assert!(!drawn(cx, "preview"));
     assert_eq!(shown(&browser, cx).1, ["a.txt"]);
     // A folder has no preview.
-    press(cx, "alt-up space");
+    press(cx, FIRST);
+    press(cx, "space");
     assert!(!drawn(cx, "preview"));
 }
 
@@ -119,7 +122,7 @@ fn text_dragged_over_or_selected_all_in_the_preview_copies(cx: &mut TestAppConte
     let (_dir, project) = folder();
     std::fs::write(project.join("a.txt"), "one\ntwo\nthree\n").unwrap();
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down space");
+    press(cx, &format!("{LAST} space"));
     assert!(drawn(cx, "preview-text"));
     let copied = |cx: &mut VisualTestContext| {
         cx.read_from_clipboard()
@@ -152,7 +155,7 @@ fn an_env_file_opens_with_its_values_blurred(cx: &mut TestAppContext) {
     std::fs::write(project.join("y.env"), "KEY=secret\n").unwrap();
     std::fs::write(project.join("z.env"), "KEY=secret\n# note\n").unwrap();
     let (browser, cx) = browse(&project, cx);
-    press(cx, "alt-down");
+    press(cx, LAST);
     assert_eq!(shown(&browser, cx).1, ["z.env"]);
     press(cx, "space");
     assert!(drawn(cx, "preview-secret"));

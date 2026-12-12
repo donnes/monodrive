@@ -4,7 +4,9 @@
 
 use crate::browser::Browser;
 use gpui::{App, Entity, FrameEvent, FrameTiming, FrameTimingCollector, Global, Window};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(unix)]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 struct Profile {
     collector: FrameTimingCollector,
@@ -156,4 +158,10 @@ fn since_process_start() -> Option<Duration> {
         + Duration::from_secs(boot)
         + Duration::from_secs_f64(ticks as f64 / per_second as f64);
     SystemTime::now().duration_since(started).ok()
+}
+
+/// Windows isn't measured yet, so its launch reads as unknown.
+#[cfg(windows)]
+fn since_process_start() -> Option<Duration> {
+    None
 }

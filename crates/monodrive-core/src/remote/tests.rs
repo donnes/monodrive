@@ -1,6 +1,8 @@
 use super::*;
-use crate::remote::fixture::{self, frame, request, status, string, version};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use crate::remote::fixture;
+use crate::remote::fixture::{UnixStream, frame, request, status, string, version};
+#[cfg(unix)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
 
@@ -15,6 +17,7 @@ fn limits() -> Limits {
     }
 }
 
+#[cfg(unix)]
 fn fixture_connection() -> Connection {
     Connection::open(source(), fixture::transport(), limits()).unwrap()
 }
@@ -22,7 +25,7 @@ fn fixture_connection() -> Connection {
 /// A temp folder by its real path, which the server reports.
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().canonicalize().unwrap();
+    let real = crate::paths::canonical(dir.path()).unwrap();
     (dir, real)
 }
 
@@ -81,6 +84,7 @@ fn connecting_sends_only_init_and_a_listing_reads_only_that_folder() {
     assert_eq!(asked, [11, 12, 4]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_real_server_lists_unusual_names_and_pages_without_repeats() {
     let (_dir, root) = folder();
@@ -153,6 +157,7 @@ fn a_real_server_lists_unusual_names_and_pages_without_repeats() {
     assert!(missing.to_string().starts_with("box:/"), "{missing}");
 }
 
+#[cfg(unix)]
 #[test]
 fn reads_are_bounded_and_ranges_come_back_exact() {
     let (_dir, root) = folder();
@@ -172,6 +177,7 @@ fn reads_are_bounded_and_ranges_come_back_exact() {
     assert!(refused.to_string().contains("not a file"), "{refused}");
 }
 
+#[cfg(unix)]
 #[test]
 fn renames_never_replace_and_folders_need_their_parent() {
     let (_dir, root) = folder();
@@ -192,6 +198,7 @@ fn renames_never_replace_and_folders_need_their_parent() {
     assert!(connection.mkdir(&at(&root.join("no/parent"))).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn another_sources_path_is_refused_and_a_remote_path_is_never_a_local_one() {
     let (_dir, root) = folder();
@@ -575,13 +582,17 @@ fn a_program_that_fails_as_ssh_does_reports_why() {
             matches!(e, RemoteError::Disconnected(_))
         }),
     ] {
-        let script = format!("echo '{said}' >&2; exit 255");
-        let transport = ssh::spawn(
-            "/bin/sh".as_ref(),
-            &["-c".to_string(), script],
-            "nas".to_string(),
-        )
-        .unwrap();
+        #[cfg(unix)]
+        let (shell, script) = (
+            "/bin/sh",
+            ["-c".to_string(), format!("echo '{said}' >&2; exit 255")],
+        );
+        #[cfg(windows)]
+        let (shell, script) = (
+            "cmd",
+            ["/C".to_string(), format!("echo {said} 1>&2 & exit 255")],
+        );
+        let transport = ssh::spawn(shell.as_ref(), &script, "nas".to_string()).unwrap();
         let Err(error) = Connection::open(source(), transport, limits()) else {
             panic!("it exited");
         };
@@ -658,6 +669,7 @@ fn sources_save_beside_the_other_lists_and_forget_without_a_trace() {
     assert_eq!(std::fs::read_to_string(&store.places).unwrap(), "{");
 }
 
+#[cfg(unix)]
 #[test]
 fn connections_open_once_per_source_on_demand_and_again_after_disconnecting() {
     let (_dir, dir) = folder();
@@ -728,6 +740,7 @@ fn connections_open_once_per_source_on_demand_and_again_after_disconnecting() {
     assert!(!connections.is_connected("box"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_connection_lost_mid_listing_reconnects_next_time() {
     let (_dir, dir) = folder();
@@ -760,6 +773,7 @@ fn meter<'a>(copied: &'a AtomicU64, cancel: &'a AtomicBool) -> Meter<'a> {
     Meter { copied, cancel }
 }
 
+#[cfg(unix)]
 #[test]
 fn previews_download_to_a_real_read_only_path_and_clean_up_after_themselves() {
     let (_dir, dir) = folder();
@@ -922,6 +936,7 @@ fn a_preview_never_downloads_more_than_it_reserved_whatever_the_server_says_next
     assert_eq!(std::fs::read_dir(&previews.inner.dir).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn adding_a_server_keeps_it_only_once_it_connected_and_wasnt_cancelled() {
     let (_dir, dir) = folder();

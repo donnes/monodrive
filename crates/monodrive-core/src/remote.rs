@@ -16,14 +16,18 @@ pub use crate::disk::Meter;
 
 use crate::disk;
 use crate::entries::Kind;
+#[cfg(unix)]
+use crate::os_ext::PermissionsExt;
+use crate::os_ext::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use crate::places::{self, Source, Store};
 use serde::{Deserialize, Serialize};
 use sftp::{Attrs, CHUNK, Handle, OPEN_NEW, OPEN_READ, Pending, Sftp, WINDOW};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::fs::{File, Permissions};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::id as process_id;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -928,7 +932,17 @@ impl Connection {
 
     fn fetch_link(&self, from: &RemotePath, to: &Path) -> Result<(), RemoteError> {
         let target = self.sftp.readlink(self.on(from)?).map_err(|e| e.at(from))?;
-        std::os::unix::fs::symlink(target, to).map_err(|e| local_error(to, &e))
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, to).map_err(|e| local_error(to, &e));
+        #[cfg(windows)]
+        {
+            let _ = target;
+            let e = std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "links aren't fetched on Windows yet",
+            );
+            Err(local_error(to, &e))
+        }
     }
 
     /// Reads ahead by `WINDOW` chunks, so distance costs latency once, not per
@@ -1239,8 +1253,12 @@ impl RemotePath {
 fn local_error(path: &Path, e: &std::io::Error) -> RemoteError {
     if e.kind() == ErrorKind::AlreadyExists {
         return RemoteError::Failed(format!(
-            "{}: already exists. Names that differ only by case, or in another Unicode form, \
-            are one name on this Mac.",
+            concat!(
+                "{}: already exists. Names that differ only by case, or in another Unicode form, \
+                are one name on ",
+                crate::this_computer!(),
+                "."
+            ),
             path.display()
         ));
     }
@@ -1366,7 +1384,7 @@ impl Previews {
             .map_or(0, |since| since.as_nanos());
         let dir = root.join(format!("{}-{started}", process_id()));
         let lock = dir.with_extension("lock");
-        let held = disk::lock(&lock, libc::LOCK_EX | libc::LOCK_NB).map_err(fail)?;
+        let held = disk::try_lock(&lock).map_err(fail)?;
         std::fs::create_dir(&dir).map_err(fail)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -1414,7 +1432,7 @@ impl Previews {
         let real = connection.realpath(at.path())?;
         connection.fetch_file(&real, &part, preview.reserved, meter)?;
         let path = preview.folder.join(name);
-        std::fs::set_permissions(&part, Permissions::from_mode(0o400))
+        read_only(&part)
             .and_then(|()| std::fs::rename(&part, &path))
             .map_err(|e| local_error(&path, &e))?;
         let meta = std::fs::metadata(&path).map_err(|e| local_error(&path, &e))?;
@@ -1465,9 +1483,7 @@ fn sweep(root: &Path) {
         return;
     };
     for lock in items.flatten().map(|item| item.path()) {
-        if lock.extension().is_none_or(|ext| ext != "lock")
-            || disk::lock(&lock, libc::LOCK_EX | libc::LOCK_NB).is_err()
-        {
+        if lock.extension().is_none_or(|ext| ext != "lock") || disk::try_lock(&lock).is_err() {
             continue;
         }
         #[expect(
@@ -1479,4 +1495,17 @@ fn sweep(root: &Path) {
             let _ = std::fs::remove_file(&lock);
         }
     }
+}
+
+/// Makes a fetched file read-only, as the preview cache keeps it.
+#[cfg(unix)]
+fn read_only(path: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(path, Permissions::from_mode(0o400))
+}
+
+#[cfg(windows)]
+fn read_only(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions)
 }

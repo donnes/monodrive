@@ -1,11 +1,11 @@
 //! The icons the system's file manager shows, each rasterized at the pixels
-//! it covers, off the UI thread: Finder's from `NSWorkspace` on macOS, and
-//! the desktop's icon theme on Linux. The Omarchy preset draws flat icons
-//! instead, as Omarchy's own apps do.
+//! it covers, off the UI thread: Finder's from `NSWorkspace` on macOS, the
+//! desktop's icon theme on Linux, and Explorer's from the shell on Windows.
+//! The Omarchy preset draws flat icons instead, as Omarchy's own apps do.
 //!
 //! Files share one icon per extension. Folders and links are drawn one by
 //! one, since special folders, apps, packages and custom icons depend on the
-//! path.
+//! path, and so are Windows' programs, shortcuts and icon files.
 
 use crate::palettes::Syntax;
 use crate::theme;
@@ -17,6 +17,7 @@ use monodrive_core::entries::{Entry, Kind};
 
 #[cfg_attr(target_os = "macos", path = "file_icons/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "file_icons/linux.rs")]
+#[cfg_attr(windows, path = "file_icons/windows.rs")]
 mod platform;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::draw;
@@ -224,23 +225,36 @@ fn is_app(entry: &Entry) -> bool {
             .is_some_and(|extension| extension == "desktop")
 }
 
-/// What a folder or package looks like before its own icon is drawn: most
-/// folders look like any folder, and an app like any app.
+/// What a folder, package or program looks like before its own icon is
+/// drawn: most folders look like any folder, and an app like any app.
 fn generic_art(entry: &Entry) -> Option<Art> {
-    (entry.kind == Kind::Dir).then(|| {
-        if crate::workspace::is_package(&entry.path) {
-            by_extension(&entry.path)
-        } else {
-            Art::Folder
-        }
-    })
+    match entry.kind {
+        Kind::Dir if !crate::workspace::is_package(&entry.path) => Some(Art::Folder),
+        Kind::Dir => Some(by_extension(&entry.path)),
+        _ if own_icon(&entry.path) => Some(by_extension(&entry.path)),
+        _ => None,
+    }
 }
 
 fn entry_art(entry: &Entry) -> Art {
     match entry.kind {
         Kind::Dir | Kind::Link => Art::Path(entry.path.clone()),
+        Kind::File | Kind::Other if own_icon(&entry.path) => Art::Path(entry.path.clone()),
         Kind::File | Kind::Other => by_extension(&entry.path),
     }
+}
+
+/// Explorer draws each program, shortcut and icon file with its own picture.
+fn own_icon(path: &Path) -> bool {
+    cfg!(windows)
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                ["exe", "lnk", "ico", "url"]
+                    .iter()
+                    .any(|own| extension.eq_ignore_ascii_case(own))
+            })
 }
 
 /// The icon for what an item is, without looking on the disk: for an
@@ -459,6 +473,35 @@ mod tests {
             assert_eq!(image.size(0).height.0, 64);
             let middle = (32 * 64 + 32) * 4;
             assert_eq!(image.as_bytes(0).unwrap()[middle + 3], 255, "opaque");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_icons_draw_off_the_main_thread() {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        for art in [
+            Art::Path(windows.join("explorer.exe")),
+            Art::Path(windows.clone()),
+            Art::Type("txt".into()),
+            Art::Type(String::new()),
+            Art::Folder,
+        ] {
+            for pixels in [16, 32, 64, 128] {
+                let image = super::platform::draw_art(&art, pixels).unwrap();
+                assert_eq!(image.size(0).width.0, pixels as i32);
+                assert_eq!(image.size(0).height.0, pixels as i32);
+                let bytes = image.as_bytes(0).unwrap();
+                let opaque = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|pixel| pixel[3] == 255);
+                assert!(
+                    opaque.count() > (pixels * pixels / 8) as usize,
+                    "{art:?} at {pixels}"
+                );
+            }
         }
     }
 }

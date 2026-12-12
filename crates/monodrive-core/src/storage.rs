@@ -8,12 +8,12 @@
 
 use crate::disk::{self, FileId, Stamp};
 use crate::ops::{self, Request, Seen};
+use crate::os_ext::{FileExt, MetadataExt};
 use crate::sizes::{self, Met};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io::Read;
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -195,9 +195,7 @@ pub fn scan(
     progress: &Progress,
     deadline: Option<Instant>,
 ) -> Result<Report, String> {
-    let root = folder
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    let root = crate::paths::canonical(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut report = Report {
         folders: vec![Folder {
             path: root.clone(),
@@ -410,7 +408,10 @@ impl Report {
             .into_values()
             .filter_map(|mut files| {
                 files.sort_by_key(|&i| self.files[i].id);
-                files.dedup_by_key(|&mut i| self.files[i].id);
+                files.dedup_by(|a, b| {
+                    let id = self.files[*a].id;
+                    id.known() && id == self.files[*b].id
+                });
                 if files.len() < 2 {
                     return None;
                 }
@@ -610,7 +611,7 @@ fn digest(
         Ok((meta, f)) => (f, meta),
         Err(e) => return Ok(Err(fail(e))),
     };
-    if !file.same(&meta) || stamp.is_some_and(|(id, _)| id != file.id) {
+    if !file.same(&meta) || stamp.is_some_and(|(id, _)| file.id.known() && id != file.id) {
         return Ok(Err(changed()));
     }
     let mut hasher = blake3::Hasher::new();

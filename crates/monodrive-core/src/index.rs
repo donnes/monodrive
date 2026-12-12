@@ -11,7 +11,7 @@ use crate::search::{self, Query, Scope, Search, Term};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
@@ -234,6 +234,7 @@ pub fn has_full_disk_access() -> bool {
 
 /// Used inodes on the data volume, which is close to what the first crawl
 /// lists (it skips what it can't read, so it can fall short).
+#[cfg(unix)]
 fn disk_entries() -> Option<usize> {
     let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: a NUL-terminated path and a statfs buffer to fill.
@@ -249,6 +250,12 @@ fn disk_entries() -> Option<usize> {
         .flatten()
 }
 
+/// NTFS doesn't count its files where it's cheap to ask.
+#[cfg(windows)]
+fn disk_entries() -> Option<usize> {
+    None
+}
+
 impl Index {
     /// Starts indexing in the background and returns at once. Until the
     /// first whole-disk crawl finishes, searches return an "indexing" error
@@ -258,7 +265,8 @@ impl Index {
         // fsearch holds changes in the Trash, /tmp, caches and node_modules
         // until they've been quiet for seconds, and `on_change` waits with
         // them. The window refreshes from `on_change`, so nothing is held.
-        let eager = fsearch::walk::LazyDirs::build(home.as_bytes(), true);
+        let eager =
+            fsearch::walk::LazyDirs::build(&fsearch::sys::index_path(Path::new(&home)), true);
         let _ = fsearch::walk::LAZY.set(eager);
         let engine = fsearch::Engine::start(fsearch::Options {
             dir: dir(&home),
@@ -279,10 +287,7 @@ impl Index {
         self.engine.on_change(move |changed| {
             f(changed
                 .iter()
-                .map(|(path, below)| {
-                    let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
-                    (PathBuf::from(path), *below)
-                })
+                .map(|(path, below)| (fsearch::sys::os_path(path).into_owned(), *below))
                 .collect())
         });
     }
@@ -513,8 +518,7 @@ fn bounded(result: fsearch::GrepResult, caps: Caps) -> GrepResults {
             left -= take;
             let mut hits = file.hits.into_iter();
             (take > 0).then(|| GrepFile {
-                path: <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(file.path)
-                    .into(),
+                path: fsearch::sys::os_path(&file.path).into_owned(),
                 lines: file
                     .lines
                     .into_iter()

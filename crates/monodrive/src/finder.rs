@@ -3,7 +3,7 @@
 //! files to show, which land in the window in front. `docs/finder.md` has why
 //! it works this way. On Linux: being the app that opens folders, answering
 //! other apps' Show in Folder over D-Bus, and taking what a second launch
-//! asks for, so one copy runs.
+//! asks for, so one copy runs. Windows has none of it.
 
 use crate::workspace;
 use gpui::{App, Global};
@@ -11,10 +11,15 @@ use std::path::{Path, PathBuf};
 
 #[cfg_attr(target_os = "macos", path = "finder/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "finder/linux.rs")]
+#[cfg_attr(windows, path = "finder/windows.rs")]
 mod platform;
 #[cfg(target_os = "macos")]
 pub use platform::reveal;
 pub use platform::{GROUP, OFFER, claim, set, status};
+
+/// Whether Monodrive can become the default file browser. Where it can't,
+/// nothing offers it, so `status` and `set` are never reached.
+pub const AVAILABLE: bool = !cfg!(windows);
 
 /// Who gets other apps' Show in Finder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,12 +291,15 @@ mod tests {
 
     #[test]
     fn the_share_extension_url_gives_back_its_paths_and_nothing_else_does() {
-        let url = "monodrive://localsend?path=/Users/me/a%20b%2Bc%26d.txt&path=/Users/me/relat%C3%B3rio&path=notes.txt";
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let url = format!(
+            "monodrive://localsend?path={root}/Users/me/a%20b%2Bc%26d.txt&path={root}/Users/me/relat%C3%B3rio&path=notes.txt"
+        );
         assert_eq!(
-            to_send(url),
+            to_send(&url),
             Some(vec![
-                PathBuf::from("/Users/me/a b+c&d.txt"),
-                PathBuf::from("/Users/me/relatório"),
+                PathBuf::from(format!("{root}/Users/me/a b+c&d.txt")),
+                PathBuf::from(format!("{root}/Users/me/relatório")),
             ])
         );
         assert_eq!(to_send("file:///Users/me/a.txt"), None);

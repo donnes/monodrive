@@ -287,11 +287,14 @@ mod tests {
         assert!(got.has_default);
         assert_eq!(*apps.asked.lock().unwrap(), std::slice::from_ref(&a));
         // Two links with no extension say nothing of what they lead to.
-        let (to_text, to_pdf) = (dir.path().join("one"), dir.path().join("two"));
-        std::os::unix::fs::symlink(&a, &to_text).unwrap();
-        std::os::unix::fs::symlink(&b, &to_pdf).unwrap();
-        let got = offered(&Apps::default(), &[to_text, to_pdf]);
-        assert_eq!(names(&got), ["Pages", "Zed"]);
-        assert!(!got.has_default);
+        #[cfg(unix)]
+        {
+            let (to_text, to_pdf) = (dir.path().join("one"), dir.path().join("two"));
+            std::os::unix::fs::symlink(&a, &to_text).unwrap();
+            std::os::unix::fs::symlink(&b, &to_pdf).unwrap();
+            let got = offered(&Apps::default(), &[to_text, to_pdf]);
+            assert_eq!(names(&got), ["Pages", "Zed"]);
+            assert!(!got.has_default);
+        }
     }
 }

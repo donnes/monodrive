@@ -27,12 +27,15 @@ fn an_identity_is_made_once_and_kept_from_others() {
     let again = Identity::load(dir.path(), "Mac".into()).unwrap();
     assert_eq!(made.fingerprint, again.fingerprint);
     assert_eq!(made.fingerprint.len(), 64);
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(dir.path().join("identity.json"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("identity.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 }
 
 fn register(alias: &str) -> localsend::http::dto_v2::RegisterDtoV2 {
@@ -313,9 +316,12 @@ fn messages_are_kept_newest_first_privately_until_forgotten() {
         ["two", "one"]
     );
     assert_eq!(messages.list().unwrap(), kept);
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     let kept = messages.forget(kept[1].at).unwrap();
     assert_eq!(kept.len(), 1);
@@ -554,6 +560,7 @@ fn a_send_offers_each_file_a_folder_by_its_path_and_uploads_them() {
     std::fs::write(photos.join("a.jpg"), "aa").unwrap();
     std::fs::write(photos.join("2026/b.jpg"), "bbb").unwrap();
     std::fs::write(photos.join(".DS_Store"), "junk").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/hosts", photos.join("link")).unwrap();
     std::fs::write(dir.path().join("notes.txt"), "n").unwrap();
     let (device, got) = receiver(200);

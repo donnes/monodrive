@@ -26,7 +26,23 @@ pub fn new_id() -> String {
     let mut bytes = [0u8; 16];
     // SAFETY: getentropy fills exactly `bytes.len()` bytes, at most 256, of
     // a live buffer.
-    unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
+    #[cfg(unix)]
+    unsafe {
+        libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len())
+    };
+    // SAFETY: fills exactly `bytes.len()` bytes of a live buffer.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -67,6 +83,12 @@ fn os() -> (&'static str, String) {
 fn os() -> (&'static str, String) {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     ("Linux", release.trim().to_owned())
+}
+
+/// Windows' version isn't read yet.
+#[cfg(windows)]
+fn os() -> (&'static str, String) {
+    ("Windows", String::new())
 }
 
 fn body(key: &str, id: &str, event: &str) -> Result<String, String> {

@@ -3,10 +3,10 @@
 //! keeps only the repositories the user registered, in places.json.
 
 use crate::disk::{executable, exited};
+use crate::os_ext::OsStrExt;
 use crate::places::{self, Registration};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -180,7 +180,7 @@ impl Git {
             .filter(|dir| !shim || dir != Path::new("/usr/bin"))
             .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
         let found = dirs
-            .map(|dir| dir.join("git"))
+            .map(|dir| dir.join(format!("git{}", std::env::consts::EXE_SUFFIX)))
             .find(|git| executable(git))
             .or_else(|| (shim && developer_tools()).then(|| "/usr/bin/git".into()));
         let program = found.ok_or(if shim {
@@ -198,7 +198,7 @@ impl Git {
     /// and returns what it printed. Stops it when it runs past the timeout
     /// or prints more than Monodrive reads.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-        let passed = ["HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR"]
+        let passed = ["HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR", "SYSTEMROOT"]
             .into_iter()
             .filter_map(|key| Some((key, std::env::var_os(key)?)));
         let mut child = Command::new(&self.program)
@@ -349,7 +349,7 @@ pub fn common_dir(git: &Git, dir: &Path) -> Result<PathBuf, String> {
     )?;
     let out = out.strip_suffix(b"\n").unwrap_or(&out);
     let common = Path::new(std::ffi::OsStr::from_bytes(out));
-    std::fs::canonicalize(common).map_err(|e| format!("{}: {e}", common.display()))
+    crate::paths::canonical(common).map_err(|e| format!("{}: {e}", common.display()))
 }
 
 /// The worktrees of the repository `dir` is in. Runs git twice and reads
@@ -483,11 +483,11 @@ fn lone_commits(
 /// itself while its folder is there. Changes nothing.
 pub fn removal(git: &Git, repo: &Path, path: &Path) -> Result<Removal, String> {
     let inventory = list(git, repo)?;
-    let real = std::fs::canonicalize(path).ok();
+    let real = crate::paths::canonical(path).ok();
     let worktree = inventory
         .worktrees
         .iter()
-        .find(|w| w.path == path || real.is_some() && std::fs::canonicalize(&w.path).ok() == real)
+        .find(|w| w.path == path || real.is_some() && crate::paths::canonical(&w.path).ok() == real)
         .cloned()
         .ok_or_else(|| format!("{} isn't a worktree of {}.", path.display(), repo.display()))?;
     let shown = worktree.path.display();
@@ -672,7 +672,7 @@ fn common_of_link(dot_git: &Path) -> Option<PathBuf> {
         return None;
     }
     let common = linked(&admin.join("commondir"), b"").ok()??;
-    std::fs::canonicalize(common).ok()
+    crate::paths::canonical(common).ok()
 }
 
 /// Remembers the repository `dir` is in, once however it's reached, and
@@ -709,7 +709,10 @@ fn parse_list(out: &[u8]) -> Vec<Worktree> {
         if key == b"worktree" {
             worktrees.extend(current.take());
             current = Some(Worktree {
-                path: PathBuf::from(std::ffi::OsStr::from_bytes(value.unwrap_or_default())),
+                // Git for Windows writes `C:/…`; rejoined, it's `C:\…`.
+                path: Path::new(std::ffi::OsStr::from_bytes(value.unwrap_or_default()))
+                    .components()
+                    .collect(),
                 head: None,
                 branch: None,
                 main: false,
@@ -762,7 +765,7 @@ fn is_checkout(worktree: &Worktree, common_dir: &Path) -> io::Result<bool> {
     std::fs::metadata(&worktree.path)?;
     let dot_git = worktree.path.join(".git");
     let git_dir = if std::fs::metadata(&dot_git)?.is_dir() {
-        std::fs::canonicalize(&dot_git)?
+        crate::paths::canonical(&dot_git)?
     } else {
         match link(&dot_git, b"gitdir: ")? {
             Some(git_dir) => git_dir,
@@ -776,7 +779,7 @@ fn is_checkout(worktree: &Worktree, common_dir: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let back = link(&git_dir.join("gitdir"), b"")?;
-    Ok(back == Some(std::fs::canonicalize(&dot_git)?))
+    Ok(back == Some(crate::paths::canonical(&dot_git)?))
 }
 
 /// The real path a one-line link file such as `.git` names after `prefix`,
@@ -785,17 +788,19 @@ fn is_checkout(worktree: &Worktree, common_dir: &Path) -> io::Result<bool> {
 /// for a writer, as a FIFO would make it, and read only as far as a link
 /// could go.
 fn link(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
-    linked(file, prefix)?.map(std::fs::canonicalize).transpose()
+    linked(file, prefix)?
+        .map(crate::paths::canonical)
+        .transpose()
 }
 
 /// What `link` reads, before following it, so it names a path that may be
 /// gone.
 fn linked(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(file)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let opened = options.open(file)?;
     let shown = file.display();
     if !opened.metadata()?.is_file() {
         let why = format!("{shown} isn't a regular file.");

@@ -257,7 +257,7 @@ impl Store {
         }
         // Where the folder really is, so a link to a folder on another
         // volume pins that volume.
-        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = crate::paths::canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !path.is_dir() {
             return Err(format!("{} isn't a folder.", path.display()));
         }
@@ -288,7 +288,7 @@ impl Store {
         let mut folders = Vec::with_capacity(paths.len());
         for path in paths {
             let real =
-                std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::paths::canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
             if !real.is_dir() {
                 return Err(format!("{} isn't a folder.", real.display()));
             }
@@ -335,7 +335,7 @@ impl Store {
     /// saved at `path`, so an unavailable one can be forgotten too. The
     /// folder itself stays where it is.
     pub fn unpin(&self, path: &Path, volumes: &[Volume]) -> Result<(), String> {
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let real = crate::paths::canonical(path).unwrap_or_else(|_| path.into());
         locked(&self.places, || {
             let mut favorites = self.favorites()?;
             let ix = favorites
@@ -477,7 +477,7 @@ impl Store {
     /// it is, and returns it. Only the bookmark goes; Git and the files are
     /// untouched.
     pub fn forget_repository(&self, path: &Path) -> Result<Registration, String> {
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let real = crate::paths::canonical(path).unwrap_or_else(|_| path.into());
         locked(&self.places, || {
             let mut saved = self.saved()?;
             let repos = &mut saved.repositories;
@@ -678,12 +678,22 @@ fn named(name: &str) -> Result<String, String> {
 /// Today's sidebar: Home, Desktop, Documents, Downloads and Applications on
 /// macOS. Linux has no Applications folder, and many desktops make no Desktop,
 /// so there it's Home and those of Documents, Downloads, Pictures and Videos
-/// that exist.
+/// that exist. Windows has Explorer's: Home and the profile's Desktop,
+/// Documents, Downloads, Pictures, Music and Videos that exist.
 fn defaults() -> Vec<Favorite> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mac = cfg!(target_os = "macos");
     let in_home: &[&str] = if mac {
         &["Desktop", "Documents", "Downloads"]
+    } else if cfg!(windows) {
+        &[
+            "Desktop",
+            "Documents",
+            "Downloads",
+            "Pictures",
+            "Music",
+            "Videos",
+        ]
     } else {
         &["Documents", "Downloads", "Pictures", "Videos"]
     };
@@ -709,7 +719,7 @@ fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
-    let _held = disk::lock(&lock, libc::LOCK_EX).map_err(fail)?;
+    let _held = disk::lock(&lock).map_err(fail)?;
     change()
 }
 
@@ -774,15 +784,29 @@ mod tests {
             home.join("Downloads"),
             "/Applications".into(),
         ];
-        #[cfg(target_os = "linux")]
-        let defaults: Vec<PathBuf> = std::iter::once(home.clone())
-            .chain(
-                ["Documents", "Downloads", "Pictures", "Videos"]
-                    .map(|name| home.join(name))
-                    .into_iter()
-                    .filter(|folder| folder.is_dir()),
-            )
-            .collect();
+        #[cfg(not(target_os = "macos"))]
+        let defaults: Vec<PathBuf> = {
+            let inside: &[&str] = if cfg!(windows) {
+                &[
+                    "Desktop",
+                    "Documents",
+                    "Downloads",
+                    "Pictures",
+                    "Music",
+                    "Videos",
+                ]
+            } else {
+                &["Documents", "Downloads", "Pictures", "Videos"]
+            };
+            std::iter::once(home.clone())
+                .chain(
+                    inside
+                        .iter()
+                        .map(|name| home.join(name))
+                        .filter(|folder| folder.is_dir()),
+                )
+                .collect()
+        };
         assert_eq!(paths(&store, &root), defaults);
 
         let (work, notes) = (dir.join("Work"), dir.join("notes.md"));
@@ -1059,7 +1083,7 @@ mod tests {
             query: query.into(),
             scope,
         };
-        let pictures = Scope::Folder("/Users/me/Pictures".into());
+        let pictures = Scope::Folder(dir.join("Pictures"));
         let saved = store
             .save_search(
                 search(" Big photos ", "kind:image  size:>1MB", pictures.clone()),
@@ -1136,10 +1160,8 @@ mod tests {
         assert_eq!(paths(&store, &root).last(), Some(&work));
         assert_eq!(names(&store), ["Source", "Big photos"]);
         let json = std::fs::read_to_string(&store.places).unwrap();
-        assert!(
-            json.contains("\"folder\": \"/Users/me/Pictures\""),
-            "{json}"
-        );
+        let folder = serde_json::to_string(&dir.join("Pictures")).unwrap();
+        assert!(json.contains(&format!("\"folder\": {folder}")), "{json}");
         assert!(json.contains("\"scope\": \"everywhere\""), "{json}");
 
         // A list that doesn't read is never replaced by a change.
@@ -1149,6 +1171,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&store.places).unwrap(), "{");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_pins_the_folder_it_leads_to_on_that_folders_volume() {
         let (_dir, dir) = real_tempdir();

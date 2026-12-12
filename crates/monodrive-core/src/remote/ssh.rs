@@ -4,10 +4,10 @@
 //! and `diagnose` reports it.
 
 use super::{Connector, RemoteError, Transport};
+use crate::os_ext::CommandExt as _;
 use crate::places::Source;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -80,7 +80,7 @@ pub fn spawn(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
+        .detached()
         .spawn()
         .map_err(|e| {
             RemoteError::Unreachable(host.clone(), format!("{}: {e}", program.display()))

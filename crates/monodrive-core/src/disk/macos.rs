@@ -355,13 +355,10 @@ pub(super) fn find_in_trash(
 /// Opens `path` and flocks it as `operation` says, until the `Lock` is
 /// dropped. It's taken as the file opens, so a file just made is never
 /// there unlocked for a sweep to take and remove.
-pub(crate) fn lock(path: &Path, operation: libc::c_int) -> io::Result<Lock> {
+pub(super) fn lock(path: &Path, wait: bool) -> io::Result<Lock> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut flags = match operation & libc::LOCK_SH {
-        0 => libc::O_EXLOCK,
-        _ => libc::O_SHLOCK,
-    };
-    if operation & libc::LOCK_NB != 0 {
+    let mut flags = libc::O_EXLOCK;
+    if !wait {
         flags |= libc::O_NONBLOCK;
     }
     File::options()

@@ -6,7 +6,7 @@ use super::*;
 use crate::browser::pane::Unavailable;
 use crate::browser::sidebar::Row;
 use crate::browser::*;
-use crate::palette::{Page, PaletteView};
+use crate::palette::PaletteView;
 use crate::preferences::{Drive, Location, LocationName, View};
 use crate::session::{self, PaneState, Session, Shows, StopState};
 use crate::system::Drives;
@@ -16,6 +16,7 @@ use monodrive_core::cloud::{CloudFolder, Quota};
 use monodrive_core::entries::Sort;
 use monodrive_core::entries::{Entry, Kind};
 use monodrive_core::index::Found;
+use monodrive_core::paths;
 use monodrive_core::places::{Favorite, Pinned, Store};
 use monodrive_core::search::Search;
 use monodrive_core::servers::Cancel;
@@ -81,7 +82,7 @@ impl Drives for Fake {
     /// Which made-up volume holds where `path` really leads.
     fn device(&self, path: &Path) -> Option<u64> {
         self.devices_asked.lock().unwrap().push(path.into());
-        let real = path.canonicalize().ok()?;
+        let real = monodrive_core::paths::canonical(path).ok()?;
         let volumes = self.volumes.lock().unwrap();
         let holder = monodrive_core::volumes::holding(&volumes, &real)?;
         let ix = volumes.iter().position(|v| v.mount == holder.mount)?;
@@ -139,7 +140,13 @@ pub(super) fn startup() -> Volume {
         ejectable: false,
         removable: false,
         startup: true,
-        ..volume("Macintosh HD", "/".as_ref(), "root", 1000, 400)
+        ..volume(
+            "Macintosh HD",
+            &monodrive_core::paths::startup_disk(),
+            "root",
+            1000,
+            400,
+        )
     }
 }
 
@@ -158,7 +165,7 @@ pub(super) struct World {
 /// `browse`, which is when the sidebar first reads them.
 pub(super) fn world(volumes: Vec<Volume>, cx: &mut TestAppContext) -> World {
     let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().canonicalize().unwrap();
+    let real = paths::canonical(dir.path()).unwrap();
     let store = Store {
         places: real.join("support/places.json"),
         recents: real.join("support/recents.json"),
@@ -252,7 +259,7 @@ fn here(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> PathBuf {
 
 /// Pins two folders ahead of the default favorites and returns them.
 fn two_favorites(world: &World) -> (PathBuf, PathBuf) {
-    let root = world.dir.path().canonicalize().unwrap();
+    let root = paths::canonical(world.dir.path()).unwrap();
     let (one, two) = (root.join("One"), root.join("Two"));
     for folder in [&one, &two] {
         std::fs::create_dir(folder).unwrap();
@@ -389,7 +396,7 @@ fn the_startup_disk_leads_locations_with_cloud_folders_then_drives_after_it(
 ) {
     let (_dir, project) = folder();
     let ext = tempfile::tempdir().unwrap();
-    let drive = ext.path().canonicalize().unwrap();
+    let drive = paths::canonical(ext.path()).unwrap();
     let world = world(vec![startup(), volume("Backup", &drive, "B", 100, 10)], cx);
     let icloud = project.join("Library/Mobile Documents/com~apple~CloudDocs");
     std::fs::create_dir_all(&icloud).unwrap();
@@ -514,8 +521,8 @@ fn a_drive_keeps_the_name_it_was_given_wherever_it_mounts(cx: &mut TestAppContex
     let (_dir, project) = folder();
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (mount, remount) = (
-        one.path().canonicalize().unwrap(),
-        two.path().canonicalize().unwrap(),
+        paths::canonical(one.path()).unwrap(),
+        paths::canonical(two.path()).unwrap(),
     );
     let world = world(
         vec![startup(), volume("Untitled", &mount, "B", 1000, 250)],
@@ -559,8 +566,8 @@ fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_
     let (_dir, project) = folder();
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (mount, remount) = (
-        one.path().canonicalize().unwrap(),
-        two.path().canonicalize().unwrap(),
+        paths::canonical(one.path()).unwrap(),
+        paths::canonical(two.path()).unwrap(),
     );
     let world = world(
         vec![startup(), volume("Backup", &mount, "B", 1000, 250)],
@@ -658,7 +665,7 @@ fn hide_from_sidebar_leaves_a_drive_out_wherever_it_mounts_until_settings_shows_
 fn edit_locations_reorders_and_the_eye_hides_until_done_for_good(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let ext = tempfile::tempdir().unwrap();
-    let drive = ext.path().canonicalize().unwrap();
+    let drive = paths::canonical(ext.path()).unwrap();
     let world = world(vec![startup(), volume("Backup", &drive, "B", 100, 10)], cx);
     *world.fake.cloud.lock().unwrap() = vec![CloudFolder {
         name: "iCloud Drive".into(),
@@ -718,7 +725,7 @@ fn edit_locations_reorders_and_the_eye_hides_until_done_for_good(cx: &mut TestAp
         b.sidebar_cursor = first;
         window.focus(&b.sidebar_focus, cx);
     });
-    press(cx, "alt-down");
+    press(cx, LAST);
     assert_eq!(
         names(cx),
         ["Macintosh HD", "Backup", "iCloud Drive", "AirDrop"]
@@ -790,7 +797,7 @@ fn edit_locations_reorders_and_the_eye_hides_until_done_for_good(cx: &mut TestAp
 #[gpui::test]
 fn eject_shows_macos_refusal_and_leaves_a_drive_that_went(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let mount = dir.path().canonicalize().unwrap();
+    let mount = paths::canonical(dir.path()).unwrap();
     let world = world(
         vec![startup(), volume("Backup", &mount, "B", 1000, 250)],
         cx,
@@ -956,7 +963,7 @@ fn holding_command_alone_shows_the_favorites_keys(cx: &mut TestAppContext) {
 fn an_unavailable_favorite_says_why_and_never_opens_another_drive(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let dir = tempfile::tempdir().unwrap();
-    let mount = dir.path().canonicalize().unwrap().join("Backup");
+    let mount = paths::canonical(dir.path()).unwrap().join("Backup");
     std::fs::create_dir_all(mount.join("Photos")).unwrap();
     // Pinned on drive A; drive B of the same name now mounts where A did.
     let world = world(vec![startup(), volume("Backup", &mount, "B", 10, 5)], cx);
@@ -992,7 +999,7 @@ fn add_to_sidebar_takes_a_folder_and_remove_forgets_it(cx: &mut TestAppContext) 
     press(cx, "down down down ctrl-cmd-t");
     assert!(!saved(&world.store).iter().any(|p| p.ends_with("a.txt")));
     press(cx, "up up ctrl-cmd-t");
-    let real = project.canonicalize().unwrap();
+    let real = paths::canonical(&project).unwrap();
     let (docs, zeta) = (real.join("docs"), real.join("zeta"));
     assert_eq!(favorites(&browser, cx).last(), Some(&docs));
     assert_eq!(saved(&world.store).last(), Some(&docs));
@@ -1057,34 +1064,44 @@ fn add_to_sidebar_takes_a_folder_and_remove_forgets_it(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_trash_opens_with_its_bar_and_back_returns(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    // A drive's own Trash, named as this platform names it, shows too.
+    // A drive's own Trash, named as this platform names it, shows too. A
+    // Recycle Bin is named for the user's id, which a test can't make up.
     let drive = tempfile::tempdir().unwrap();
-    let drive = drive.path().canonicalize().unwrap();
-    let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&drive).unwrap());
-    let drive_trash = if cfg!(target_os = "macos") {
-        drive.join(format!(".Trashes/{uid}"))
-    } else {
-        drive.join(format!(".Trash-{uid}/files"))
+    let drive = paths::canonical(drive.path()).unwrap();
+    #[cfg(unix)]
+    let on_drive = {
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&drive).unwrap());
+        let drive_trash = if cfg!(target_os = "macos") {
+            drive.join(format!(".Trashes/{uid}"))
+        } else {
+            drive.join(format!(".Trash-{uid}/files"))
+        };
+        std::fs::create_dir_all(&drive_trash).unwrap();
+        std::fs::write(drive_trash.join("on drive.txt"), "").unwrap();
+        vec![drive_trash.join("on drive.txt")]
     };
-    std::fs::create_dir_all(&drive_trash).unwrap();
-    std::fs::write(drive_trash.join("on drive.txt"), "").unwrap();
+    #[cfg(windows)]
+    let on_drive: Vec<PathBuf> = Vec::new();
     let world = world(vec![startup(), volume("Data", &drive, "data", 100, 10)], cx);
     let mut owned = own(cx);
     // Empty Trash erases the owner's Trash, as it's the app's one in `run`.
     let trash = owned.paths.trash.clone();
     cx.update(|cx| cx.global_mut::<Places>().trash = trash.clone());
     std::fs::create_dir_all(&trash).unwrap();
-    for name in ["old.txt", "older.txt"] {
+    let (old, older) = (trashed("old.txt"), trashed("older.txt"));
+    for name in [&old, &older] {
         std::fs::write(trash.join(name), "").unwrap();
     }
     let (browser, cx) = open(&world, &project, cx);
     assert!(!on_screen(cx, "put-back"));
     click(cx, "open-trash");
+    let mut names = vec![old.clone(), older];
+    names.extend(on_drive.iter().map(|_| "on drive.txt".to_string()));
+    assert_eq!(shown(&browser, cx).0, names);
     assert_eq!(
-        shown(&browser, cx).0,
-        ["old.txt", "older.txt", "on drive.txt"]
+        in_pane(&browser, cx, |b, _| b.trash_header.count),
+        Some(names.len())
     );
-    assert_eq!(in_pane(&browser, cx, |b, _| b.trash_header.count), Some(3));
     assert!(on_screen(cx, "put-back"));
     assert!(on_screen(cx, "empty-trash"));
     assert_eq!(in_pane(&browser, cx, |b, _| b.put_back().1), None);
@@ -1095,7 +1112,7 @@ fn the_trash_opens_with_its_bar_and_back_returns(cx: &mut TestAppContext) {
     assert!(known.is_empty());
     assert!(why.unwrap().contains("doesn't know where it came from"));
     click(cx, "put-back");
-    assert!(trash.join("old.txt").exists());
+    assert!(trash.join(old).exists());
     assert_eq!(toast(&browser, cx), None);
 
     // Back returns; the bar leaves with the Trash.
@@ -1112,7 +1129,7 @@ fn the_trash_opens_with_its_bar_and_back_returns(cx: &mut TestAppContext) {
     cx.executor().advance_clock(crate::jobs::CHECK);
     cx.run_until_parked();
     assert_eq!(in_pane(&browser, cx, |b, _| b.trash_header.count), Some(0));
-    assert!(!drive_trash.join("on drive.txt").exists());
+    assert!(on_drive.iter().all(|file| !file.exists()));
     click(cx, "empty-trash");
     assert!(browser.read_with(cx, |b, _| b.sheet.is_none()));
     release(owned, cx);
@@ -1123,7 +1140,9 @@ fn put_back_returns_what_monodrive_trashed(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
     let owned = own(cx);
-    let notes = project.canonicalize().unwrap().join("put-back-test.txt");
+    let notes = paths::canonical(&project)
+        .unwrap()
+        .join("put-back-test.txt");
     std::fs::write(&notes, "keep").unwrap();
     let (browser, cx) = open(&world, &project, cx);
     // Through the window's owner, so its history knows. The file does go to
@@ -1165,7 +1184,7 @@ fn put_back_returns_what_monodrive_trashed(cx: &mut TestAppContext) {
 fn recents_list_what_was_opened_mark_what_went_and_clear(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     let (kept, gone) = (project.join("a.txt"), project.join("gone.txt"));
     world.store.opened(&gone).unwrap();
     let (browser, cx) = open(&world, &project, cx);
@@ -1190,7 +1209,8 @@ fn recents_list_what_was_opened_mark_what_went_and_clear(cx: &mut TestAppContext
     world.store.opened(&inner).unwrap();
     world.lists_changed.try_send(()).unwrap();
     cx.run_until_parked();
-    press(cx, "alt-up cmd-r");
+    press(cx, FIRST);
+    press(cx, "cmd-r");
     assert_eq!(
         in_pane(&browser, cx, |b, _| b.folder().to_path_buf()),
         project.join("docs")
@@ -1422,11 +1442,13 @@ fn command_backspace_in_the_sidebar_never_reaches_the_lists_selection(cx: &mut T
     release(owned, cx);
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn remote_locations_add_explain_connect_and_forget(cx: &mut TestAppContext) {
+    use crate::palette::Page;
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     world.store.save_server("smb://nas.local/media").unwrap();
     let (browser, cx) = open(&world, &project, cx);
     press(cx, "cmd-k");
@@ -1503,7 +1525,7 @@ fn remote_locations_add_explain_connect_and_forget(cx: &mut TestAppContext) {
 #[gpui::test]
 fn drives_show_free_space_open_and_eject(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     let backup = project.join("zeta");
     let world = world(
         vec![startup(), volume("Backup", &backup, "B", 1000, 250)],
@@ -1542,7 +1564,7 @@ fn drives_show_free_space_open_and_eject(cx: &mut TestAppContext) {
 fn files_from_the_index_come_after_the_rest_and_stale_answers_drop(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let project = project.canonicalize().unwrap();
+    let project = paths::canonical(&project).unwrap();
     world.store.opened(&project.join("a.txt")).unwrap();
     *world.fake.files.lock().unwrap() = vec![
         found(&project.join("zeta"), Kind::Dir),
@@ -1587,11 +1609,11 @@ fn files_from_the_index_come_after_the_rest_and_stale_answers_drop(cx: &mut Test
     assert!(sections(&view, cx).iter().all(|(name, _)| name != "Files"));
 }
 
-/// `.DS_Store` and `app.app` in `folder`, which it makes.
-fn with_a_dotfile(folder: &Path) {
+/// `.DS_Store` and the folder `app` in `folder`, which it makes.
+fn with_a_dotfile(folder: &Path, app: &str) {
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join(".DS_Store"), "").unwrap();
-    std::fs::create_dir(folder.join("app.app")).unwrap();
+    std::fs::create_dir(folder.join(app)).unwrap();
 }
 
 #[gpui::test]
@@ -1600,10 +1622,11 @@ fn the_trash_and_applications_never_show_hidden_files_and_other_folders_do(
 ) {
     let (_dir, project) = folder();
     let world = world(vec![startup()], cx);
-    let root = world.dir.path().canonicalize().unwrap();
+    let root = paths::canonical(world.dir.path()).unwrap();
     let (trash, applications) = (root.join("Trash"), root.join("Applications"));
-    with_a_dotfile(&trash);
-    with_a_dotfile(&applications);
+    let app = trashed("app.app");
+    with_a_dotfile(&trash, &app);
+    with_a_dotfile(&applications, "app.app");
     // A subfolder of Applications isn't Applications.
     std::fs::write(applications.join("app.app/.config"), "").unwrap();
     let (browser, cx) = open(&world, &project, cx);
@@ -1618,13 +1641,16 @@ fn the_trash_and_applications_never_show_hidden_files_and_other_folders_do(
     go(applications.join("app.app"), cx);
     assert_eq!(shown(&browser, cx).0, [".config"]);
     go(trash, cx);
-    assert_eq!(shown(&browser, cx).0, ["app.app"]);
+    assert_eq!(shown(&browser, cx).0, [app]);
     // The Trash's bar counts what's shown; the link leads to the same rule.
     assert_eq!(in_pane(&browser, cx, |b, _| b.trash_header.count), Some(1));
-    let link = root.join("link");
-    std::os::unix::fs::symlink(&applications, &link).unwrap();
-    go(link, cx);
-    assert_eq!(shown(&browser, cx).0, ["app.app"]);
+    #[cfg(unix)]
+    {
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&applications, &link).unwrap();
+        go(link, cx);
+        assert_eq!(shown(&browser, cx).0, ["app.app"]);
+    }
 }
 
 use super::drag::{carry, hover, says};
@@ -1668,7 +1694,7 @@ fn a_favorite_takes_files_and_the_edges_between_favorites_pin_folders(cx: &mut T
     assert_eq!(browser.read_with(cx, |b, _| b.drag.pins_at()), Some(1));
     cx.simulate_mouse_up(edge, MouseButton::Left, with(""));
     cx.run_until_parked();
-    let pinned = project.canonicalize().unwrap().join("docs");
+    let pinned = paths::canonical(&project).unwrap().join("docs");
     assert_eq!(saved(&world.store)[..3], [one.clone(), pinned, two.clone()]);
     // Pinning moves nothing.
     assert!(project.join("docs/inner.md").exists());
@@ -1681,7 +1707,7 @@ fn a_favorite_takes_files_and_the_edges_between_favorites_pin_folders(cx: &mut T
     cx.run_until_parked();
     assert_eq!(
         saved(&world.store)[0],
-        project.canonicalize().unwrap().join("zeta")
+        paths::canonical(&project).unwrap().join("zeta")
     );
     release(owned, cx);
 }
@@ -1692,7 +1718,7 @@ fn a_drive_takes_a_copy_as_another_volume_and_a_read_only_one_takes_nothing(
 ) {
     let (_dir, project) = folder();
     let (ext, locked) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let drive = ext.path().canonicalize().unwrap();
+    let drive = monodrive_core::paths::canonical(ext.path()).unwrap();
     let world = world(
         vec![
             startup(),
@@ -1739,7 +1765,7 @@ fn a_drive_takes_a_copy_as_another_volume_and_a_read_only_one_takes_nothing(
 fn pinning_folders_already_in_favorites_lands_where_the_line_showed(cx: &mut TestAppContext) {
     let world = world(vec![startup()], cx);
     let (one, two) = two_favorites(&world);
-    let root = world.dir.path().canonicalize().unwrap();
+    let root = paths::canonical(world.dir.path()).unwrap();
     let three = root.join("Three");
     std::fs::create_dir(&three).unwrap();
     world.store.pin(&three, Some(2), &[startup()]).unwrap();
@@ -1775,11 +1801,12 @@ fn pinning_folders_already_in_favorites_lands_where_the_line_showed(cx: &mut Tes
     assert_eq!(saved(&world.store)[..4], [two, one, three, fourth]);
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_folder_through_a_link_counts_as_the_volume_it_leads_to(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let ext = tempfile::tempdir().unwrap();
-    let drive = ext.path().canonicalize().unwrap();
+    let drive = paths::canonical(ext.path()).unwrap();
     std::fs::create_dir(drive.join("sub")).unwrap();
     std::fs::write(drive.join("sub/there.txt"), "").unwrap();
     let outside = project.join("outside");
@@ -1854,22 +1881,25 @@ fn a_target_is_read_once_per_drag_and_one_that_cant_be_stays_a_copy(cx: &mut Tes
     press(cx, "escape");
     cx.simulate_mouse_up(first, MouseButton::Left, with(""));
     // A place that could raise a privacy prompt is never read, so it's a copy.
-    world.fake.gated.lock().unwrap().push(two.clone());
-    carry(file, second, "", cx);
-    assert_eq!(
-        says(&browser, cx).unwrap(),
-        format!("Copy a.txt to {}", name(&two))
-    );
-    assert_eq!(asked(&two), 1);
-    press(cx, "escape");
-    cx.simulate_mouse_up(second, MouseButton::Left, with(""));
+    #[cfg(unix)]
+    {
+        world.fake.gated.lock().unwrap().push(two.clone());
+        carry(file, second, "", cx);
+        assert_eq!(
+            says(&browser, cx).unwrap(),
+            format!("Copy a.txt to {}", name(&two))
+        );
+        assert_eq!(asked(&two), 1);
+        press(cx, "escape");
+        cx.simulate_mouse_up(second, MouseButton::Left, with(""));
+    }
 }
 
 #[gpui::test]
 fn resting_on_a_favorite_or_a_drive_opens_it_in_the_pane_commands_act_on(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let ext = tempfile::tempdir().unwrap();
-    let drive = ext.path().canonicalize().unwrap();
+    let drive = paths::canonical(ext.path()).unwrap();
     let world = world(vec![startup(), volume("Ext", &drive, "ext", 100, 10)], cx);
     let (one, _) = two_favorites(&world);
     let (browser, cx) = open(&world, &project, cx);
@@ -1896,6 +1926,7 @@ fn resting_on_a_favorite_or_a_drive_opens_it_in_the_pane_commands_act_on(cx: &mu
     cx.simulate_mouse_up(volume_row, MouseButton::Left, with(""));
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_folder_behind_a_privacy_prompt_never_opens_under_a_drag_but_takes_a_drop(
     cx: &mut TestAppContext,
@@ -1903,7 +1934,7 @@ fn a_folder_behind_a_privacy_prompt_never_opens_under_a_drag_but_takes_a_drop(
     // A temp home with Documents gated, a folder gated behind a link, and a
     // plain one to show the rest still opens.
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
+    let home = paths::canonical(home.path()).unwrap();
     let (documents, real, plain) = (
         home.join("Documents"),
         home.join("real"),

@@ -6,7 +6,7 @@
 use super::places::world;
 #[cfg(target_os = "macos")]
 use super::shown;
-use super::{browse, folder, in_pane, on_pane, own, press, release};
+use super::{FIRST, browse, folder, in_pane, on_pane, own, press, release};
 use crate::browser::facts::{READ_DELAY, kinds_summary};
 use crate::browser::inspector::{PATIENCE, REFRESH_DELAY, Read, Subject, Total};
 #[cfg(target_os = "macos")]
@@ -249,7 +249,8 @@ fn on_a_file<'a>(
         std::fs::write(project.join(name), bytes).unwrap();
     }
     let (browser, cx, fake) = set_up(project, cx);
-    press(cx, "alt-up down down cmd-i");
+    press(cx, FIRST);
+    press(cx, "down down cmd-i");
     rest(cx);
     assert_eq!(read_name(&browser, cx).as_deref(), Some("a.txt"));
     (browser, cx, fake)
@@ -390,7 +391,8 @@ fn a_picture_swaps_in_with_its_facts(cx: &mut TestAppContext) {
 fn past_its_patience_an_item_shows_without_its_picture(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let (browser, cx, fake) = on_a_file(&[("bad.png", b"not a picture")], &project, cx);
-    press(cx, "alt-up down down down");
+    press(cx, FIRST);
+    press(cx, "down down down");
     rest(cx);
     // The read has landed, and the picture will never decode.
     assert_eq!(fake.reads().last().map(String::as_str), Some("bad.png"));
@@ -424,7 +426,8 @@ fn a_newer_selection_lets_go_of_the_one_waiting(cx: &mut TestAppContext) {
                 .contains_key(&thumb)
         })
     };
-    press(cx, "alt-up down down down");
+    press(cx, FIRST);
+    press(cx, "down down down");
     rest(cx);
     assert_eq!(subject_name(&browser, cx).as_deref(), Some("a.txt"));
     assert!(held(cx), "its picture decodes before it shows");
@@ -460,7 +463,9 @@ fn selecting_back_keeps_what_is_shown_without_asking_again(cx: &mut TestAppConte
 #[gpui::test]
 fn selecting_back_catches_up_on_what_changed_or_stopped_meanwhile(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let docs = project.canonicalize().unwrap().join("docs");
+    let docs = monodrive_core::paths::canonical(&project)
+        .unwrap()
+        .join("docs");
     let (browser, cx, fake) = set_up(&project, cx);
     press(cx, "cmd-i");
     press(cx, "down");
@@ -546,7 +551,7 @@ fn arrowing_past_rows_asks_nothing_about_them_and_late_answers_are_dropped(
 #[gpui::test]
 fn a_folders_total_comes_in_the_background_and_goes_with_the_selection(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let real = project.canonicalize().unwrap();
+    let real = monodrive_core::paths::canonical(&project).unwrap();
     let (browser, cx, fake) = set_up(&project, cx);
     press(cx, "cmd-i");
     press(cx, "down");
@@ -580,7 +585,9 @@ fn a_folders_total_comes_in_the_background_and_goes_with_the_selection(cx: &mut 
 #[gpui::test]
 fn a_change_in_the_folder_measures_it_again(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
-    let docs = project.canonicalize().unwrap().join("docs");
+    let docs = monodrive_core::paths::canonical(&project)
+        .unwrap()
+        .join("docs");
     let (browser, cx, fake) = set_up(&project, cx);
     press(cx, "cmd-i");
     press(cx, "down");
@@ -701,7 +708,8 @@ fn clicking_the_name_renames_through_the_same_service(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(in_pane(&browser, cx, |pane, _| pane.renaming.is_none()));
 
-    press(cx, "alt-up down down");
+    press(cx, FIRST);
+    press(cx, "down down");
     rest(cx);
     assert_eq!(subject_name(&browser, cx).as_deref(), Some("a.txt"));
     let name = cx.debug_bounds("inspector-name").unwrap().center();
@@ -753,7 +761,8 @@ fn sub_titles(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Vec<Stri
 
 /// a.txt selected, its menu open, on Open With.
 fn on_open_with(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
-    press(cx, "alt-up down down shift-f10");
+    press(cx, FIRST);
+    press(cx, "down down shift-f10");
     press(cx, "down down");
     let menu = menu_of(browser, cx).unwrap();
     menu.read_with(cx, |menu, _| {
@@ -913,7 +922,8 @@ fn several_files_have_no_always_and_open_together(cx: &mut TestAppContext) {
     std::fs::write(project.join("b.txt"), "").unwrap();
     let (browser, cx, fake) = set_up(&project, cx);
     // The File menu's way in: the same menu, with the keys in the submenu.
-    press(cx, "alt-up down down shift-down");
+    press(cx, FIRST);
+    press(cx, "down down shift-down");
     cx.dispatch_action(OpenWith);
     cx.run_until_parked();
     assert_eq!(
@@ -930,7 +940,8 @@ fn several_files_have_no_always_and_open_together(cx: &mut TestAppContext) {
 fn the_palette_has_a_page_of_apps(cx: &mut TestAppContext) {
     let (_dir, project) = folder();
     let (browser, cx, fake) = set_up(&project, cx);
-    press(cx, "alt-up down down cmd-k");
+    press(cx, FIRST);
+    press(cx, "down down cmd-k");
     let view = browser.read_with(cx, |browser, _| match &browser.sheet {
         Some(Sheet::Palette(view)) => view.clone(),
         _ => panic!("the palette is open"),

@@ -31,7 +31,7 @@ pub(crate) fn grouped(n: u64) -> String {
 pub(crate) fn short_reason<'a>(why: &str, folders: impl IntoIterator<Item = &'a Path>) -> String {
     let mut why = why.to_string();
     for folder in folders {
-        why = why.replace(&format!("{}/", folder.display()), "");
+        why = why.replace(&folder.join("").display().to_string(), "");
     }
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() => why.replace(&home, "~"),

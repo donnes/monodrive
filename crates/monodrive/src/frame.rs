@@ -5,7 +5,7 @@ use crate::preferences::{Frame, WindowSize};
 use gpui::{App, Bounds, Pixels, Size, Window, point, px};
 
 #[cfg_attr(target_os = "macos", path = "frame/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "frame/linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "frame/linux.rs")]
 mod platform;
 pub use platform::in_front;
 

@@ -396,7 +396,11 @@ mod tests {
     fn typing_replaces_what_it_started_with(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (view, cx) = open(dir.path(), cx);
-        assert!(typed(&view, cx).starts_with('/') && typed(&view, cx).ends_with('/'));
+        let start = typed(&view, cx);
+        assert!(
+            std::path::Path::new(&start).is_absolute() && start.ends_with('/'),
+            "{start}"
+        );
         cx.simulate_input("n");
         assert_eq!(typed(&view, cx), "n");
     }

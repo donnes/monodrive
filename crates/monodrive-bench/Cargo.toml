@@ -5,14 +5,16 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The platform, workload and archives suites build on Linux too; the other
-# Monodrive suites are macOS only. A signed-off exception to the no-cfg rule
-# (2026-10-30), for this crate alone.
+# The platform, workload and archives suites build on Linux too, and the
+# workload suite on Windows; the other Monodrive suites are macOS only. A
+# signed-off exception to the no-cfg rule (2026-10-30), for this crate alone.
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-libc = "0.2"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 monodrive-core.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

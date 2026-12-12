@@ -14,6 +14,9 @@ const BUTTON_SPACING: f64 = 6.;
 /// How far the buttons reach from the window's left edge, in screen points.
 pub const REACH: f32 = (LEFT_MARGIN + 3. * BUTTON_SIZE + 2. * BUTTON_SPACING) as f32;
 
+/// Room between the title bar's last control and the window's edge.
+pub const TRAILING: f32 = 12.;
+
 /// Pins the buttons, or moves already pinned ones. AppKit can recreate them,
 /// so call this again whenever the window may have rebuilt its titlebar.
 pub fn pin(window: &Window, title_bar_height: f32) {

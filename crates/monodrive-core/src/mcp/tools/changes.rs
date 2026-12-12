@@ -258,7 +258,7 @@ impl Call for CreateFolder {
             if !self.with.is_empty() {
                 return Err(ToolError::new(
                     Code::UnsupportedOnSource,
-                    "with only works on this Mac's files.",
+                    concat!("with only works on ", crate::this_computer!(), "'s files."),
                 ));
             }
             session.can_change()?;
@@ -424,7 +424,13 @@ impl Call for Copy {
             (true, true) => {
                 return Err(ToolError::new(
                     Code::UnsupportedOnSource,
-                    "One side of a copy is this Mac: copy between a server and this Mac.",
+                    concat!(
+                        "One side of a copy is ",
+                        crate::this_computer!(),
+                        ": copy between a server and ",
+                        crate::this_computer!(),
+                        "."
+                    ),
                 ));
             }
         };

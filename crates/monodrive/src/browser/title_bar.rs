@@ -79,7 +79,7 @@ impl Browser {
             .items_center()
             .gap_1()
             .pl(px(lead))
-            .pr_3()
+            .pr(px(traffic_lights::TRAILING))
             .children(traffic_lights::buttons(Side::Left, window, cx).map(|b| b.mr_2()))
             .when(leads, |d| d.child(self.toggle_button(cx)))
             .child(

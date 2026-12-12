@@ -1,5 +1,5 @@
-//! An HTML file's page draws in WebKit on macOS. Linux has no web view to
-//! host, so none is ever made.
+//! An HTML file's page draws in WebKit on macOS. Linux and Windows have no
+//! web view to host, so none is ever made.
 
 use gpui::{Bounds, Pixels, Window};
 use std::path::Path;

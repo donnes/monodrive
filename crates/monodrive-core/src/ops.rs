@@ -18,6 +18,7 @@ pub use trash::{TrashItem, trash_items, trashes};
 
 use crate::Origin;
 use crate::disk::{self, FileId, Stamp};
+use crate::os_ext::MetadataExt;
 use crate::places;
 use crate::remote::RemotePath;
 use crate::worktrees;
@@ -25,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// Where the owner keeps its state, and the settings it obeys.
@@ -432,7 +432,7 @@ impl Step {
         let to = match self.spot(done) {
             Spot::Path(to) => {
                 disk::rename_new(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 if matches!(self.spot(!done), Spot::Trash(_)) {
                     disk::forget_trashed(from);
                 }
@@ -1412,9 +1412,19 @@ fn plan_copies(copies: &Copies) -> Vec<(PathBuf, Result<Plan, String>)> {
 /// file and stamp it was. Read permission isn't in a stamp. A pipe put
 /// there can't block the owner, and a link isn't the copy.
 fn readable(seen: &Seen) -> bool {
-    File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NONBLOCK | libc::O_NOFOLLOW,
+    );
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    options
         .open(&seen.path)
         .and_then(|file| disk::stamp_open(&file))
         .is_ok_and(|found| found == seen.found)
@@ -1924,8 +1934,7 @@ fn copy_name(path: &Path) -> Option<PathBuf> {
 /// Whether a copy of `from` into the folder `into` clones: both on one
 /// volume whose filesystem shares blocks instead of writing them.
 pub fn clones(from: &Path, into: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    let device = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
+    let device = |path: &Path| disk::volume(&crate::paths::canonical(path).ok()?).ok();
     device(from).is_some() && device(from) == device(into) && disk::clones(from, into)
 }
 
@@ -1955,5 +1964,6 @@ mod tests;
 mod archive_tests;
 #[cfg(test)]
 mod rename_tests;
-#[cfg(test)]
+/// Over OpenSSH's `sftp-server`, which Windows doesn't have where they look.
+#[cfg(all(test, unix))]
 mod transfer_tests;

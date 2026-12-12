@@ -485,9 +485,13 @@ fn the_checklist_changes_nothing_until_a_button_is_pressed(cx: &mut TestAppConte
     assert!(fake.switched.lock().unwrap().is_empty());
 
     // Show in Finder is the whole Mac's, so only its button takes it.
-    click("show-in-finder", cx);
-    click("show-in-finder", cx);
-    assert_eq!(*fake.switched.lock().unwrap(), [true, false]);
+    if crate::finder::AVAILABLE {
+        click("show-in-finder", cx);
+        click("show-in-finder", cx);
+        assert_eq!(*fake.switched.lock().unwrap(), [true, false]);
+    } else {
+        assert!(cx.debug_bounds("show-in-finder").is_none());
+    }
 
     click("agent-cursor", cx);
     assert_eq!(

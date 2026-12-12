@@ -626,24 +626,31 @@ impl Day {
     /// Local midnight `after` days past this day's, in seconds from the
     /// epoch, so a day across a daylight saving change keeps its length.
     fn start(&self, now: i64, after: i32) -> i64 {
-        // SAFETY: an all-zero tm is valid; localtime_r and mktime write only
-        // into it.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&now, &mut tm);
-            match *self {
-                Day::Today => {}
-                Day::Yesterday => tm.tm_mday -= 1,
-                Day::Date { year, month, day } => {
-                    tm.tm_year = year - 1900;
-                    tm.tm_mon = i32::from(month) - 1;
-                    tm.tm_mday = i32::from(day);
-                }
+        use chrono::{Local, NaiveDate, TimeZone};
+        let today = chrono::DateTime::from_timestamp(now, 0).map_or_else(
+            || Local::now().date_naive(),
+            |t| t.with_timezone(&Local).date_naive(),
+        );
+        let day = match *self {
+            Day::Today => Some(today),
+            Day::Yesterday => today.pred_opt(),
+            Day::Date { year, month, day } => {
+                NaiveDate::from_ymd_opt(year, u32::from(month), u32::from(day))
             }
-            tm.tm_mday += after;
-            (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (0, 0, 0, -1);
-            libc::mktime(&mut tm)
         }
+        .and_then(|day| day.checked_add_signed(chrono::TimeDelta::days(i64::from(after))))
+        .unwrap_or(today);
+        let midnight = day.and_hms_opt(0, 0, 0).unwrap_or_default();
+        // Where clocks skip midnight, the day starts at one.
+        Local
+            .from_local_datetime(&midnight)
+            .earliest()
+            .or_else(|| {
+                Local
+                    .from_local_datetime(&(midnight + chrono::TimeDelta::hours(1)))
+                    .earliest()
+            })
+            .map_or(midnight.and_utc().timestamp(), |t| t.timestamp())
     }
 }
 
@@ -951,12 +958,14 @@ mod tests {
             day: 1,
         };
         let start = jan1.start(now, 0);
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe { libc::localtime_r(&start, &mut tm) };
-        assert_eq!(
-            (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min),
-            (126, 0, 1, 0, 0)
-        );
+        let local = {
+            use chrono::{Datelike, Timelike};
+            let t = chrono::DateTime::from_timestamp(start, 0)
+                .unwrap()
+                .with_timezone(&chrono::Local);
+            (t.year(), t.month(), t.day(), t.hour(), t.minute())
+        };
+        assert_eq!(local, (2026, 1, 1, 0, 0));
         assert_eq!(
             seconds("modified:2026-01-01..2026-01-31", now),
             (start, start + 31 * 86_400 - 1)

@@ -20,9 +20,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 # Decodes and bakes background effects; GPUI's features decide the formats.
 image = { version = "0.25", default-features = false }
-# The user's ID for launchctl, and when the process started for the
-# `profile` feature's launch time.
-libc = "0.2"
 # The preview's Markdown and colored text. Syntect's pure-Rust regex engine
 # keeps a C library out of the build; bat's syntaxes, through two-face, load
 # only when a file needs them.
@@ -36,6 +33,8 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-fan
 profile = ["gpui/profiler"]
 
 [dev-dependencies]
+# What the tests trash goes to a test Trash of its own.
+monodrive-core = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 # The snapshot example draws a real archive.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -48,6 +47,11 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 name = "scrolling"
 harness = false
 
+[target.'cfg(unix)'.dependencies]
+# The user's ID for launchctl, and when the process started for the
+# `profile` feature's launch time.
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Draws icon themes' SVGs; GPUI already builds it.
 resvg = { version = "0.49", default-features = false }
@@ -55,6 +59,11 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-fe
 # Serves FileManager1 and hands a second launch to the first; GPUI already
 # builds it.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(windows)'.dependencies]
+# Puts files on the clipboard as Explorer does, reads the ones it copies, and
+# draws Explorer's icons.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Pins the traffic lights to Monocode's spacing, sets the app's icon, draws Finder's icons, puts

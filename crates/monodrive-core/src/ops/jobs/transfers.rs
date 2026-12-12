@@ -9,9 +9,9 @@ use crate::cloud;
 use crate::disk::{self, Meter};
 use crate::entries::Kind;
 use crate::ops::Conflict;
+use crate::os_ext::MetadataExt;
 use crate::remote::{Connection, RemoteEntry, RemoteError, RemotePath, Tree, walk_local};
 use std::hash::{BuildHasher, RandomState};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 

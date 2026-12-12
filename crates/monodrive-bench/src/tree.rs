@@ -6,7 +6,6 @@
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Counts by depth, where depth 0 is directly inside the measured folder,
@@ -55,7 +54,7 @@ pub fn measure(dir: &Path, source: &str) -> io::Result<Shape> {
                 folders.push((item.path(), depth + 1));
             } else {
                 bump(&mut shape.files, depth);
-                bump(&mut shape.file_sizes, bucket(meta.size()));
+                bump(&mut shape.file_sizes, bucket(meta.len()));
             }
         }
     }
@@ -220,7 +219,10 @@ pub fn write_filled(
                     .get(&folder)
                     .cloned()
                     .unwrap_or_else(|| ".".into());
+                #[cfg(unix)]
                 std::os::unix::fs::symlink(target, &path)?;
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(target, &path)?;
             }
         }
     }
@@ -234,7 +236,7 @@ pub fn load(shapes: &Path, name: &str) -> Result<Shape, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

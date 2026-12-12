@@ -62,7 +62,7 @@ fn replace(
 ) -> Result<(), String> {
     let tarball = work.join("Monodrive.tar.gz");
     download(release, &tarball, progress)?;
-    let published = run(Command::new("/usr/bin/curl")
+    let published = run(Command::new(super::CURL)
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--max-time", "30"])
         .arg(format!("{}.sha256", release.download)))?;

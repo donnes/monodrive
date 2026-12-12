@@ -820,29 +820,16 @@ pub fn shown(path: &Path) -> String {
 /// ISO 8601 in UTC, to the second. A date too far out for a calendar year
 /// prints as seconds from the epoch.
 pub fn utc(time: SystemTime) -> String {
-    let seconds: libc::time_t = match time.duration_since(SystemTime::UNIX_EPOCH) {
+    let seconds = match time.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
         Err(before) => 0i64
             .checked_sub_unsigned(before.duration().as_secs())
             .unwrap_or(i64::MIN),
     };
-    // SAFETY: an all-zero tm is valid, and gmtime_r writes only into it.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        (!libc::gmtime_r(&seconds, &mut tm).is_null()).then_some(tm)
-    };
-    let Some(tm) = tm else {
-        return format!("{seconds} seconds from 1970-01-01T00:00:00Z");
-    };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        i64::from(tm.tm_year) + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
+    match chrono::DateTime::from_timestamp(seconds, 0) {
+        Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        None => format!("{seconds} seconds from 1970-01-01T00:00:00Z"),
+    }
 }
 
 pub fn utc_seconds(seconds: u64) -> String {

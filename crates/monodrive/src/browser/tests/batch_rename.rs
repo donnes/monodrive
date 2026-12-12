@@ -2,7 +2,10 @@
 //! owner of their own. The rule's text goes straight into its fields: a
 //! printable key that missed them would start a search, and so the index.
 
-use super::{browse, click, click_unanswered, in_pane, on_pane, own, press, release, shown, toast};
+use super::{
+    FIRST, LAST, RENAME, browse, click, click_unanswered, in_pane, on_pane, own, press, release,
+    shown, toast,
+};
 use crate::browser::pane::rename::BatchRename;
 use crate::browser::*;
 use crate::preferences::View;
@@ -82,7 +85,7 @@ fn rename_with_several_selected_previews_and_esc_or_cancel_change_nothing(cx: &m
     let (browser, cx) = browse(&trip, cx);
     cx.dispatch_action(ViewAsGrid);
     cx.run_until_parked();
-    press(cx, "cmd-a enter");
+    press(cx, &format!("cmd-a {RENAME}"));
     assert!(in_bar(&browser, cx));
     in_pane(&browser, cx, |pane, _| {
         assert_eq!(pane.layout(), View::List)
@@ -106,13 +109,13 @@ fn rename_with_several_selected_previews_and_esc_or_cancel_change_nothing(cx: &m
         assert_eq!(pane.layout(), View::Grid)
     });
     assert_eq!(shown(&browser, cx).1.len(), 3, "the selection stays");
-    press(cx, "enter");
+    press(cx, RENAME);
     assert!(in_bar(&browser, cx));
     click(cx, "batch-cancel");
     assert!(!in_bar(&browser, cx));
 
     // With the keys on the list, Esc leaves the bar before the selection.
-    press(cx, "enter");
+    press(cx, RENAME);
     cx.update(|window, cx| {
         let list = in_list(&browser, cx);
         window.focus(&list, cx);
@@ -137,7 +140,7 @@ fn apply_numbers_in_the_order_shown_and_undo_puts_every_name_back(cx: &mut TestA
     let before = on_disk(&trip);
     let owned = own(cx);
     let (browser, cx) = browse(&trip, cx);
-    press(cx, "cmd-a enter");
+    press(cx, &format!("cmd-a {RENAME}"));
     click(cx, "batch-number");
     fill(&browser, cx, |b| &b.name, "Trip");
     fill(&browser, cx, |b| &b.start, "007");
@@ -172,7 +175,7 @@ fn apply_numbers_in_the_order_shown_and_undo_puts_every_name_back(cx: &mut TestA
 fn a_new_order_a_new_selection_or_a_new_rule_replaces_the_preview(cx: &mut TestAppContext) {
     let (_dir, trip) = trip();
     let (browser, cx) = browse(&trip, cx);
-    press(cx, "cmd-a enter");
+    press(cx, &format!("cmd-a {RENAME}"));
     click(cx, "batch-number");
     fill(&browser, cx, |b| &b.name, "n");
     assert_eq!(names(&browser, cx), ["n 1.jpg", "n 2.jpg", "n 3.jpg"]);
@@ -227,7 +230,7 @@ fn a_collision_shows_and_only_the_skip_button_runs_past_it(cx: &mut TestAppConte
     let (browser, cx) = browse(&trip, cx);
     press(cx, "down shift-down");
     assert_eq!(shown(&browser, cx).1, ["IMG_a.jpg", "IMG_b.jpg"]);
-    press(cx, "enter");
+    press(cx, RENAME);
     fill(&browser, cx, |b| &b.find, "IMG_a");
     fill(&browser, cx, |b| &b.with, "Taken");
     assert_eq!(
@@ -282,7 +285,7 @@ fn an_out_of_date_preview_renames_nothing_and_stays_open(cx: &mut TestAppContext
     let (_dir, trip) = trip();
     let owned = own(cx);
     let (browser, cx) = browse(&trip, cx);
-    press(cx, "cmd-a enter");
+    press(cx, &format!("cmd-a {RENAME}"));
     fill(&browser, cx, |b| &b.find, "IMG");
     fill(&browser, cx, |b| &b.with, "New");
     assert_eq!(names(&browser, cx)[0], "New_a.jpg");
@@ -355,7 +358,7 @@ fn the_bar_and_the_list_hold_still_until_the_owner_answers(cx: &mut TestAppConte
     let (_dir, trip) = trip();
     let owned = own(cx);
     let (browser, cx) = browse(&trip, cx);
-    press(cx, "down shift-down enter");
+    press(cx, &format!("down shift-down {RENAME}"));
     fill(&browser, cx, |b| &b.find, "IMG");
     fill(&browser, cx, |b| &b.with, "New");
     assert_eq!(names(&browser, cx), ["New_a.jpg", "New_b.jpg"]);
@@ -367,7 +370,8 @@ fn the_bar_and_the_list_hold_still_until_the_owner_answers(cx: &mut TestAppConte
     // The press lands on a row while nothing is running.
     cx.simulate_click(third_row, gpui::Modifiers::none());
     assert_eq!(shown(&browser, cx).1, ["IMG_c.jpg"]);
-    press(cx, "alt-up shift-down enter");
+    press(cx, FIRST);
+    press(cx, &format!("shift-down {RENAME}"));
     let selected = shown(&browser, cx).1;
     assert_eq!(selected, ["IMG_a.jpg", "IMG_b.jpg"]);
     assert_eq!(names(&browser, cx), ["New_a.jpg", "New_b.jpg"]);
@@ -376,7 +380,7 @@ fn the_bar_and_the_list_hold_still_until_the_owner_answers(cx: &mut TestAppConte
     draw(cx);
     key_unanswered(cx, "x", Some("x"));
     assert_eq!(rule_text(&browser, cx), "IMG", "typing reaches the rule");
-    key_unanswered(cx, "alt-down", None);
+    key_unanswered(cx, LAST, None);
     draw(cx);
     click_unanswered(cx, third_row);
     draw(cx);
@@ -404,7 +408,7 @@ fn second_batch_over_an_unanswered_one(
     cx: &mut VisualTestContext,
     before_apply: impl FnOnce(),
 ) {
-    press(cx, "cmd-a enter");
+    press(cx, &format!("cmd-a {RENAME}"));
     fill(browser, cx, |b| &b.find, "IMG");
     fill(browser, cx, |b| &b.with, "New");
     assert_eq!(names(browser, cx)[0], "New_a.jpg");
@@ -477,7 +481,7 @@ fn tabbing_into_the_other_panes_bar_makes_it_the_active_pane(cx: &mut TestAppCon
     let (browser, cx) = browse(&trip, cx);
     press(cx, "cmd-alt-s");
     let batched = browser.read_with(cx, |browser, _| browser.pane().clone());
-    press(cx, "cmd-a enter");
+    press(cx, &format!("cmd-a {RENAME}"));
     assert!(batched.read_with(cx, |pane, _| pane.batch.is_some()));
     let other = browser.read_with(cx, |browser, cx| {
         let tab = &browser.tabs[browser.active];

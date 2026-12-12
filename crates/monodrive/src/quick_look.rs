@@ -15,7 +15,7 @@ use monodrive_core::entries::{Entry, Kind};
 use std::path::PathBuf;
 
 #[cfg_attr(target_os = "macos", path = "quick_look/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "quick_look/linux.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "quick_look/linux.rs")]
 mod platform;
 pub use platform::Panel;
 

@@ -19,17 +19,19 @@ use crate::Origin;
 use crate::archives::{self, Archive, Make};
 use crate::cloud;
 use crate::disk::{self, FileId, Stamp};
+use crate::os_ext::FileTypeExt;
 use crate::remote::{Connection, Connections, Connector, RemoteError, RemotePath};
 use crate::worktrees;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::os::unix::fs::FileTypeExt;
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 /// At most this many jobs copy at once; the rest wait their turn.
 const RUNNING: usize = 2;
@@ -541,6 +543,8 @@ pub(super) struct Entry {
     copied: Arc<AtomicU64>,
     /// An extraction's archive, read once while the job runs.
     pub(super) archive: Option<Arc<Archive>>,
+    /// The volume its items go to, once an item has asked.
+    into_volume: Option<Option<u64>>,
 }
 
 /// An item a job thread takes, and the job's switches it watches.
@@ -585,6 +589,7 @@ impl Entry {
             cancel: Arc::default(),
             copied: Arc::default(),
             archive: None,
+            into_volume: None,
         }
     }
 
@@ -597,6 +602,7 @@ impl Entry {
         self.state = State::Queued;
         self.cancel = Arc::default();
         self.archive = None;
+        self.into_volume = None;
         for (work, fresh) in self.work.iter_mut().zip(&mut self.fresh) {
             *fresh = work.untouched();
             if *fresh {
@@ -629,6 +635,7 @@ impl Entry {
         let ran = self.state.active();
         self.state = state;
         self.archive = None;
+        self.into_volume = None;
         ran.then(|| (self.run, self.title(), self.run_steps()))
     }
 
@@ -1011,7 +1018,7 @@ pub(super) fn run(shared: &Shared, op: u64) {
         return;
     };
     let tally = |path: &Path| disk::tally(path).map_or(0, |(_, bytes)| bytes);
-    let into_volume = std::fs::metadata(&spec.into).map(|meta| meta.dev()).ok();
+    let into_volume = into_volume(shared, op, &spec.into);
     let archive = match spec.kind {
         Kind::Extract => opened(shared, op, &spec).ok(),
         _ => None,
@@ -1105,6 +1112,21 @@ pub(super) struct Item<'a> {
     pub(super) work: Work,
 }
 
+/// The volume a job's items go to, which its folder may link to, found once
+/// while the job runs.
+fn into_volume(shared: &Shared, op: u64, into: &Path) -> Option<u64> {
+    if let Some(known) = shared.lock().job_mut(op).and_then(|job| job.into_volume) {
+        return known;
+    }
+    let found = crate::paths::canonical(into)
+        .and_then(|into| disk::volume(&into))
+        .ok();
+    if let Some(job) = shared.lock().job_mut(op) {
+        job.into_volume = Some(found);
+    }
+    found
+}
+
 /// An extraction's archive, read once and kept while the job runs.
 fn opened(shared: &Shared, op: u64, spec: &Spec) -> Result<Arc<Archive>, String> {
     if let Some(open) = shared.lock().job_mut(op).and_then(|job| job.archive()) {
@@ -1124,10 +1146,10 @@ fn opened(shared: &Shared, op: u64, spec: &Spec) -> Result<Arc<Archive>, String>
 /// what it leads to, the folders holding that included. `None` when they
 /// can't be found.
 fn holders(path: &Path) -> Option<Vec<FileId>> {
-    let folder = path.parent()?.canonicalize().ok()?;
+    let folder = crate::paths::canonical(path.parent()?).ok()?;
     let mut held = vec![disk::id(path)?];
     held.extend(folder.ancestors().filter_map(disk::id));
-    if let Ok(resolved) = path.canonicalize() {
+    if let Ok(resolved) = crate::paths::canonical(path) {
         held.extend(resolved.ancestors().filter_map(disk::id));
     }
     Some(held)
@@ -1242,7 +1264,7 @@ impl Item<'_> {
             Err(kept) => kept,
             Ok(hidden) => match super::erase(&hidden) {
                 Ok(()) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     disk::forget_trashed(&item.path);
                     Done::Erased
                 }
@@ -1277,7 +1299,10 @@ impl Item<'_> {
             return fail(format!("{}: has no name to copy.", source.display()));
         };
         if source.is_dir()
-            && let (Ok(inside), Ok(folder)) = (into.canonicalize(), source.canonicalize())
+            && let (Ok(inside), Ok(folder)) = (
+                crate::paths::canonical(into),
+                crate::paths::canonical(&source),
+            )
             && inside.starts_with(&folder)
         {
             return fail(format!(
@@ -1299,9 +1324,9 @@ impl Item<'_> {
         };
         self.work.to = Some(to.clone());
         // The destination folder may be a link to another volume.
-        let into_volume = std::fs::metadata(into).map(|meta| meta.dev());
-        let same_volume = disk::volume(&source).ok() == into_volume.ok();
-        let result = if self.spec.kind == Kind::Move && same_volume {
+        let same_volume = self.spec.kind == Kind::Move
+            && disk::volume(&source).ok() == into_volume(self.shared, self.op, into);
+        let result = if same_volume {
             self.move_here(id, stamp, &to, replacing)
         } else {
             self.work.bytes = disk::tally(&source).map_or(self.work.bytes, |(_, bytes)| bytes);

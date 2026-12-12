@@ -1,12 +1,13 @@
 //! Hands files to the system's file viewer and to terminals: through
 //! `NSWorkspace` on macOS, which needs no automation permission, unlike
 //! scripting Finder or Terminal with Apple events; by running the terminal
-//! on Linux.
+//! on Linux and Windows.
 
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(target_os = "macos", path = "workspace/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "workspace/linux.rs")]
+#[cfg_attr(windows, path = "workspace/windows.rs")]
 mod platform;
 pub use platform::*;
 
@@ -44,6 +45,9 @@ impl Terminal {
         Terminal::Foot,
         Terminal::Wezterm,
     ];
+
+    #[cfg(windows)]
+    pub const ALL: [Terminal; 1] = [Terminal::System];
 
     /// What's offered before anything else is found installed.
     pub const DEFAULT: Terminal = Terminal::ALL[0];
