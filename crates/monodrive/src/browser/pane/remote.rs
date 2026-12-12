@@ -397,7 +397,7 @@ impl Pane {
     }
 
     /// Open: a folder goes in, and a file comes down to the preview cache
-    /// to open in its app, or to Quick Look with `look`.
+    /// to open in its app, or to preview with `look`.
     pub(in crate::browser) fn remote_open(&mut self, look: bool, cx: &mut Context<Self>) {
         let chosen: Vec<RemoteEntry> = self.remote.chosen().into_iter().cloned().collect();
         let [only] = chosen.as_slice() else {
@@ -846,7 +846,9 @@ impl Pane {
         use crate::browser::{
             ExtendNext, ExtendPrevious, PageDown, PageUp, ScrollToBottom, ScrollToTop,
         };
+        let preview = self.preview.clone().filter(|view| view.read(cx).ready());
         let body = match &self.remote.listing {
+            _ if let Some(preview) = preview => preview.into_any_element(),
             Listing::Listed if self.remote.entries.is_empty() => {
                 remote_note("This folder is empty.").into_any_element()
             }

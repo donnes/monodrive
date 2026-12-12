@@ -136,6 +136,67 @@ fn a_saved_server_opens_in_the_pane_and_back_leaves_it(cx: &mut TestAppContext) 
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn space_on_a_server_file_downloads_it_into_the_pane_preview(cx: &mut TestAppContext) {
+    let (_dir, project) = folder();
+    let project = project.canonicalize().unwrap();
+    let world = world(vec![startup()], cx);
+    let far = far(&world);
+    let start = far.display().to_string();
+    world
+        .store
+        .add_remote("box.example", Some("box"), Some(&start))
+        .unwrap();
+    let (browser, cx) = open(&world, &project, cx);
+    let row = server_row(&browser, 0, cx);
+    press_on(cx, &row);
+    let previewed = |cx: &mut VisualTestContext| {
+        browser.read_with(cx, |browser, _| {
+            let preview = browser.preview.as_ref()?;
+            let (path, _) = preview.items.first()?;
+            Some(std::fs::read_to_string(path).unwrap())
+        })
+    };
+    press(cx, "down down space");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(previewed(cx).as_deref(), Some("remote text"));
+    // Drawn in the server folder's place.
+    assert!(cx.debug_bounds("preview-name").is_some());
+    // Space again plays or pauses there rather than fetching it again.
+    let view = |cx: &mut VisualTestContext| {
+        browser.read_with(cx, |browser, _| {
+            browser
+                .previewing
+                .as_ref()
+                .map(|(_, view)| view.entity_id())
+        })
+    };
+    let open = view(cx);
+    press(cx, "space");
+    cx.run_until_parked();
+    assert_eq!(view(cx), open);
+    // It isn't the selection's, so moving the selection keeps it, and Esc
+    // closes it.
+    press(cx, "up");
+    assert_eq!(previewed(cx).as_deref(), Some("remote text"));
+    press(cx, "escape");
+    assert_eq!(previewed(cx), None);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-name").is_none());
+    // Another of the server's folders closes it.
+    press(cx, "down space");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(previewed(cx).as_deref(), Some("remote text"));
+    press(cx, "cmd-up");
+    cx.run_until_parked();
+    assert!(in_pane(&browser, cx, |pane, _| pane.showing_remote()));
+    assert_eq!(previewed(cx), None);
+}
+
 /// The text on the clipboard.
 fn copied(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))

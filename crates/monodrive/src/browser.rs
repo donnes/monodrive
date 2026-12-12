@@ -284,7 +284,10 @@ pub struct Browser {
     in_panel: bool,
     /// `preview` is in this pane.
     previewing: Option<(gpui::WeakEntity<Pane>, Entity<PreviewView>)>,
-    /// A file from a server, downloaded for Quick Look, until the next frame
+    /// The server folder `preview` came from when it's a file fetched from
+    /// there, not what's selected.
+    fetched_from: Option<monodrive_core::remote::RemotePath>,
+    /// A file from a server, downloaded to preview, until the next frame
     /// shows it.
     look_at: Option<PathBuf>,
     /// A file from a server coming down to open.
@@ -519,6 +522,7 @@ impl Browser {
             quick_look: None,
             in_panel: false,
             previewing: None,
+            fetched_from: None,
             look_at: None,
             fetching: None,
             sidebar: {
@@ -1397,7 +1401,7 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_drag(window, cx);
         if let Some(path) = self.look_at.take() {
-            self.quick_look_file(path, window, cx);
+            self.preview_fetched(path, window, cx);
         }
         self.ask_localsend(window, cx);
         self.sidebar.command_held = sidebar::command_held(window);
@@ -1638,7 +1642,7 @@ impl Render for Browser {
                         if this.drag.active() {
                             return this.spring_now(window, cx);
                         }
-                        if this.pane().read(cx).showing_remote() {
+                        if this.previewing.is_none() && this.pane().read(cx).showing_remote() {
                             return this
                                 .pane()
                                 .update(cx, |pane, cx| pane.remote_open(true, cx));
