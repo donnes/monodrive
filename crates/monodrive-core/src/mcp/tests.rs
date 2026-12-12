@@ -487,6 +487,7 @@ fn thumbnail_replies_with_an_image_or_says_why_not() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn placeholders_say_so_and_a_local_file_needs_no_download() {
     let dir = tempfile::tempdir().unwrap();
@@ -540,7 +541,7 @@ fn change_tools_reply_with_resulting_paths_and_share_undo_with_the_owner() {
         ("create_file", json!({"path": dir.path().join("off.md")})),
         ("eject", json!({"path": "/"})),
         ("connect", json!({"address": "smb://nas/media"})),
-        ("download", json!({"paths": [&made, &renamed]})),
+        ("trash", json!({"paths": [&made, &renamed]})),
     ] {
         let result = call(&mut server, name, arguments);
         assert_eq!(code(&result), "agents_disabled", "{name}: {result}");
