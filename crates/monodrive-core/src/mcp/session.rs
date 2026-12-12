@@ -224,8 +224,7 @@ impl Session {
         Ok(Reply::new(view.text(), view))
     }
 
-    /// Waits on the owner's journal, grouping changes to a batch before
-    /// asking for all its items again.
+    /// Waits on the owner's journal, asking for the job at most every 5 ms.
     fn wait(&mut self, id: u64, wait_seconds: u64) -> Result<Job, ToolError> {
         const REFRESH: Duration = Duration::from_millis(5);
         let deadline = Instant::now() + Duration::from_secs(wait_seconds.min(MOST_WAIT));
@@ -252,11 +251,9 @@ impl Session {
             if told.recv_timeout(left).is_err() {
                 return self.wait(id, 0);
             }
-            if job.tasks.len() > 1 {
-                while let Some(wait) = refresh.checked_duration_since(Instant::now()) {
-                    if told.recv_timeout(wait).is_err() {
-                        break;
-                    }
+            while let Some(wait) = refresh.checked_duration_since(Instant::now()) {
+                if told.recv_timeout(wait).is_err() {
+                    break;
                 }
             }
         }

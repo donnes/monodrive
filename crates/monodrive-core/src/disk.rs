@@ -112,19 +112,21 @@ pub fn lookup(path: &Path) -> io::Result<FileId> {
     platform::file_id(path)
 }
 
-/// The item at `path` and its stamp. A folder is walked whole, without
-/// following links. A subfolder that can't be read counts as empty, and so
-/// does a cloud placeholder folder, which listing would download.
+/// The item at `path` and its stamp.
 pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
     Ok(inspect(path)?.found)
 }
 
 pub(crate) struct Inspection {
     pub found: (FileId, Stamp),
-    /// A stamp tolerates unreadable entries. A copy needs a complete tally.
+    /// What `tally` counts, or `None` when an item couldn't be read.
     pub tally: Option<(u64, u64)>,
 }
 
+/// The item at `path`, its stamp and its tally, from one walk. A folder is
+/// walked whole, without following links. For the stamp, a subfolder that
+/// can't be read counts as empty, and so does a cloud placeholder folder,
+/// which listing would download.
 pub(crate) fn inspect(path: &Path) -> io::Result<Inspection> {
     let meta = std::fs::symlink_metadata(path)?;
     #[cfg(unix)]

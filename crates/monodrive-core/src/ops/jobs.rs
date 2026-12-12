@@ -1362,7 +1362,7 @@ impl Item<'_> {
         source: &Path,
         read: Option<&Path>,
     ) -> Result<(PathBuf, Option<Step>), Next> {
-        if self.spec.conflict != Conflict::Replace && disk::id(&to).is_none() {
+        if disk::id(&to).is_none() {
             return Ok((to, None));
         }
         match self.spec.conflict {
