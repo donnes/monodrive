@@ -655,6 +655,15 @@ fn quarantine(path: &Path) {
     let _ = crate::disk::set_xattr(&path, c"com.apple.quarantine", value.as_bytes());
 }
 
+/// Why receiving didn't start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unstarted {
+    /// Another app, such as the LocalSend app, has LocalSend's port here,
+    /// so devices nearby send to it.
+    Elsewhere,
+    Failed(String),
+}
+
 /// Receiving, until dropped: the server, the announcements, and the inbox.
 pub struct Receiver {
     identity: Arc<Identity>,
@@ -667,48 +676,52 @@ pub struct Receiver {
 
 impl Receiver {
     /// Starts receiving into `save_to`, asking senders for `pin` if it's
-    /// set. Takes LocalSend's port, or one macOS picks while another app
-    /// (the LocalSend app) has it.
+    /// set, on LocalSend's port. While another app has it, this computer
+    /// already receives there, and a second device under its name would
+    /// only split what's sent to it.
     pub fn start(
         identity: Arc<Identity>,
         save_to: PathBuf,
         pin: Option<String>,
         tell: impl Fn(Event) + Send + Sync + 'static,
-    ) -> Result<Receiver, String> {
+    ) -> Result<Receiver, Unstarted> {
         let inbox = Inbox::new(identity.fingerprint.clone(), save_to, tell);
         runtime().block_on(async {
             let (events, mut hearing) = mpsc::channel(64);
             let mut stops = Vec::new();
-            let mut server = None;
-            for port in [PORT, 0] {
-                let (stop, stopped) = oneshot::channel();
-                let started = start_with_port(
-                    port,
-                    Some(identity.tls()),
-                    identity.info(),
-                    None,
-                    Some(ServerConfigV2 {
-                        pin: pin.clone(),
-                        verify_checksums: true,
-                        event_tx: events.clone(),
-                    }),
-                    WebConfig::default(),
-                    stopped,
-                )
-                .await;
-                match started {
-                    Ok(handle) => {
-                        stops.push(stop);
-                        server = Some(handle);
-                        break;
-                    }
-                    Err(e) if port == 0 => {
-                        return Err(format!("Couldn't start receiving: {e:#}"));
-                    }
-                    Err(_) => {}
+            let (stop, stopped) = oneshot::channel();
+            let started = start_with_port(
+                PORT,
+                Some(identity.tls()),
+                identity.info(),
+                None,
+                Some(ServerConfigV2 {
+                    pin: pin.clone(),
+                    verify_checksums: true,
+                    event_tx: events.clone(),
+                }),
+                WebConfig::default(),
+                stopped,
+            )
+            .await;
+            let server = match started {
+                Ok(handle) => {
+                    stops.push(stop);
+                    Arc::new(handle)
                 }
-            }
-            let server = Arc::new(server.ok_or("Couldn't start receiving.")?);
+                // Something else listens on LocalSend's port.
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse) =>
+                {
+                    return Err(Unstarted::Elsewhere);
+                }
+                Err(e) => {
+                    return Err(Unstarted::Failed(format!(
+                        "Couldn't start receiving: {e:#}"
+                    )));
+                }
+            };
             let port = server.port();
 
             let (found, mut finding) = mpsc::channel(64);

@@ -35,6 +35,20 @@ fn an_identity_is_made_once_and_kept_from_others() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// Linux only: macOS's firewall asks about a test binary that listens on
+/// every address.
+#[cfg(target_os = "linux")]
+#[test]
+fn another_app_on_localsends_port_receives_instead() {
+    // Already held, as by the LocalSend app, is as good.
+    let _held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, PORT));
+    let dir = tempfile::tempdir().unwrap();
+    let identity = Arc::new(Identity::load(dir.path(), "Mac".into()).unwrap());
+    let started = Receiver::start(identity, dir.path().to_path_buf(), None, |_| {});
+    assert_eq!(started.err(), Some(Unstarted::Elsewhere));
+    assert_eq!(receiving_on(), None);
+}
+
 fn register(alias: &str) -> localsend::http::dto_v2::RegisterDtoV2 {
     localsend::http::dto_v2::RegisterDtoV2 {
         alias: alias.into(),
