@@ -70,14 +70,13 @@ impl Jobs {
                     })
                     .collect();
             }
-            // The journal changes when the job ends, and as each item does.
-            // Asked at each change, the owner would spend the job listing
-            // its tasks, which the window asks for once a second.
             let asked = std::time::Instant::now();
             self.changed.recv().map_err(|e| e.to_string())?;
-            while let Some(left) = PAUSE.checked_sub(asked.elapsed()) {
-                let _ = self.changed.recv_timeout(left);
-            }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the journal changes with every item, and the owner would spend the job listing its tasks"
+            )]
+            std::thread::sleep(PAUSE.saturating_sub(asked.elapsed()));
             while self.changed.try_recv().is_ok() {}
         }
     }

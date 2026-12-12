@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MoveFileExW,
@@ -505,50 +505,42 @@ pub fn copy(from: &Path, to: &Path, meter: Option<&Meter>) -> io::Result<()> {
     if meta.is_file() {
         return copy_file(from, to, meta.len(), meter);
     }
-    let (files, queue) = std::sync::mpsc::sync_channel::<(PathBuf, PathBuf, u64)>(256);
-    let queue = Mutex::new(queue);
-    let (stop, failed, large) = (AtomicBool::new(false), Mutex::new(None), Mutex::new(()));
+    let mut files = Vec::new();
+    copy_folder(from, to, &meta, meter, &mut files)?;
+    let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
+    let copy_next = || -> io::Result<()> {
+        while let Some((from, to, len)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if cancelled(meter) {
+                return Err(interrupted());
+            }
+            copy_file(from, to, *len, meter)?;
+        }
+        Ok(())
+    };
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(COPIERS);
-    let walked = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                loop {
-                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                    let Ok((from, to, len)) = next else { break };
-                    if stop.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let _turn = (len >= LARGE)
-                        .then(|| large.lock().unwrap_or_else(PoisonError::into_inner));
-                    if let Err(e) = copy_file(&from, &to, len, meter) {
-                        stop.store(true, Ordering::Relaxed);
-                        failed
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .get_or_insert(e);
-                    }
+                if let Err(e) = copy_next() {
+                    next.store(files.len(), Ordering::Relaxed);
+                    failed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(e);
                 }
             });
         }
-        let walked = copy_folder(from, to, &meta, meter, &stop, &files);
-        drop(files);
-        walked
     });
     match failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
         Some(e) => Err(e),
-        None => walked,
+        None => Ok(()),
     }
 }
 
-/// The most threads copying a folder's files. Two take two thirds of one's
-/// time and eight a little over half; past that nothing more comes
-/// (`docs/performance.md`).
+/// The most threads copying a folder's files (`docs/performance.md`).
 const COPIERS: usize = 8;
-/// A file this long is copied alone: several at once gain nothing, and on a
-/// spinning disk they make it seek between them.
-const LARGE: u64 = 4 << 20;
 
 fn cancelled(meter: Option<&Meter>) -> bool {
     meter.is_some_and(|m| m.cancel.load(Ordering::Relaxed))
@@ -558,19 +550,18 @@ fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "cancelled")
 }
 
-/// Makes the folder `to` and what `from` holds: folders and links here, in
-/// order, and files through `files`, which the copying threads take.
+/// Makes the folder `to` and the folders and links `from` holds, and lists
+/// in `files` the files to copy into them.
 fn copy_folder(
     from: &Path,
     to: &Path,
     meta: &std::fs::Metadata,
     meter: Option<&Meter>,
-    stop: &AtomicBool,
-    files: &std::sync::mpsc::SyncSender<(PathBuf, PathBuf, u64)>,
+    files: &mut Vec<(PathBuf, PathBuf, u64)>,
 ) -> io::Result<()> {
     std::fs::create_dir(to)?;
     for item in std::fs::read_dir(from)? {
-        if cancelled(meter) || stop.load(Ordering::Relaxed) {
+        if cancelled(meter) {
             return Err(interrupted());
         }
         let item = item?;
@@ -580,11 +571,9 @@ fn copy_folder(
         if meta.is_symlink() {
             copy_link(&from, &to, &meta)?;
         } else if meta.is_dir() {
-            copy_folder(&from, &to, &meta, meter, stop, files)?;
+            copy_folder(&from, &to, &meta, meter, files)?;
         } else if meta.is_file() {
-            files
-                .send((from, to, meta.len()))
-                .map_err(|_| interrupted())?;
+            files.push((from, to, meta.len()));
         } else {
             return Err(unavailable("Copying this kind of item"));
         }
@@ -969,7 +958,7 @@ mod tests {
     /// meter sees each byte once, and a path past 260 characters copies.
     #[test]
     fn a_copied_folder_holds_every_file_and_counts_its_bytes() {
-        use std::sync::atomic::AtomicU64;
+        use std::sync::atomic::{AtomicBool, AtomicU64};
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from");
         let deep = from.join("d".repeat(120)).join("e".repeat(120));

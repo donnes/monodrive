@@ -136,10 +136,8 @@ pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
             let inside = folder.join(OsStr::from_bytes(item.name));
             // Folders report no size in bulk, and the journal keeps stamps
             // made with lstat's, so a folder's comes from lstat. Folders are
-            // about one item in ten. On Windows a folder's size is zero
-            // either way, and asking would open each one.
-            #[cfg(unix)]
-            let size = if item.kind == Kind::Dir {
+            // about one item in ten. Windows reports a folder's as zero.
+            let size = if cfg!(unix) && item.kind == Kind::Dir {
                 match std::fs::symlink_metadata(&inside) {
                     Ok(meta) => meta.size(),
                     Err(_) => return Ok(()),
@@ -147,8 +145,6 @@ pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
             } else {
                 item.size
             };
-            #[cfg(windows)]
-            let size = item.size;
             stamp.entries += 1;
             stamp.size += size;
             let (seconds, nanoseconds) = item.modified;
