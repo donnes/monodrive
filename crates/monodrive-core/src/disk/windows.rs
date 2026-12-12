@@ -11,7 +11,7 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, MOVEFILE_COPY_ALLOWED, MoveFileExW,
+    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, MoveFileExW,
 };
 
 fn unavailable(what: &str) -> io::Error {
@@ -21,8 +21,8 @@ fn unavailable(what: &str) -> io::Error {
     )
 }
 
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain([0]).collect()
+fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain([0]).collect()
 }
 
 fn path_of(c: &CString) -> &Path {
@@ -160,7 +160,7 @@ pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
     let original = std::path::absolute(path).map_err(fail)?;
     let bin = bin_for(&original)
         .ok_or_else(|| format!("{}: its drive has no Recycle Bin.", path.display()))?;
-    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    make_bin(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let ext = match original.extension() {
         Some(ext) if !meta.is_dir() => format!(".{}", ext.to_string_lossy()),
         _ => String::new(),
@@ -266,8 +266,84 @@ pub(super) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
 /// lists as the Trash; made when it's missing, as Explorer does on first use.
 pub fn home_trash() -> Option<PathBuf> {
     let bin = bin_for(Path::new(&std::env::var_os("USERPROFILE")?))?;
-    let _ = std::fs::create_dir_all(&bin);
+    let _ = make_bin(&bin);
     Some(bin)
+}
+
+/// Makes this user's folder in a Recycle Bin, and the bin, as Explorer
+/// does: hidden, and the user's folder open only to them, the system and
+/// administrators. Explorer won't use one others can open, and deletes for
+/// good instead.
+fn make_bin(bin: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    if bin.is_dir() {
+        return Ok(());
+    }
+    let (Some(top), Some(sid)) = (bin.parent(), user_sid()) else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    match std::fs::create_dir(top) {
+        Ok(()) => hide(top)?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let sddl = wide(format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
+    ));
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: the string is NUL-terminated; the call allocates `descriptor`,
+    // which is freed below.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: the path is NUL-terminated, and `attributes` and the
+    // descriptor it points to outlive the call.
+    let made = unsafe { CreateDirectoryW(wide(bin).as_ptr(), &attributes) } != 0;
+    let error = io::Error::last_os_error();
+    // SAFETY: allocated by the conversion above, and used no more.
+    unsafe { LocalFree(descriptor) };
+    if made {
+        hide(bin)
+    } else if error.kind() == io::ErrorKind::AlreadyExists {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+fn hide(dir: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW,
+    };
+    // SAFETY: the path is NUL-terminated and outlives the call.
+    if unsafe {
+        SetFileAttributesW(
+            wide(dir).as_ptr(),
+            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(super) fn find_in_trash(
@@ -284,12 +360,82 @@ pub(super) fn find_in_trash(
 
 /// Without `MOVEFILE_REPLACE_EXISTING`, the move fails when `to` exists.
 pub(super) fn rename_excl(from: &CString, to: &CString) -> io::Result<()> {
-    let (from, to) = (wide(path_of(from)), wide(path_of(to)));
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_COPY_ALLOWED) } != 0 {
-        Ok(())
+    move_new(path_of(from), path_of(to))
+}
+
+/// The volume `path` is on, through folder mounts and junctions: a hash of
+/// its volume's name, or of its share's root. A `link` other than a mounted
+/// volume, such as a junction, is on its folder's.
+pub(super) fn volume(path: &Path, link: bool) -> io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, GetFinalPathNameByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    };
+    let hash = |id: &str| {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        id.to_lowercase().hash(&mut hash);
+        hash.finish()
+    };
+    let opened = if link {
+        if let Some(name) = volume_name(path.as_os_str()) {
+            return Ok(hash(&name));
+        }
+        path.parent().unwrap_or(path)
     } else {
-        Err(io::Error::last_os_error())
+        path
+    };
+    let file = File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(opened)?;
+    let mut name = vec![0u16; 1024];
+    let mut read = |kind| {
+        // SAFETY: the handle is open, and the call writes within `name`.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+                kind,
+            )
+        } as usize;
+        (len > 0 && len < name.len()).then(|| String::from_utf16_lossy(&name[..len]))
+    };
+    // `\\?\Volume{…}\…` on a local volume, `\\?\UNC\server\share\…` on a share.
+    let id = match read(VOLUME_NAME_GUID) {
+        Some(path) => path.split_inclusive('}').next().map(str::to_owned),
+        None => read(VOLUME_NAME_DOS).map(|path| {
+            let parts = if path.starts_with(r"\\?\UNC\") { 6 } else { 4 };
+            path.split('\\').take(parts).collect::<Vec<_>>().join("\\")
+        }),
+    };
+    id.map(|id| hash(&id)).ok_or_else(io::Error::last_os_error)
+}
+
+/// The name of the volume mounted at `mount`, as `\\?\Volume{…}`; `None`
+/// where none is, as at a share or an ordinary folder.
+fn volume_name(mount: &OsStr) -> Option<String> {
+    let mut mount = mount.to_owned();
+    if !mount.as_encoded_bytes().ends_with(b"\\") {
+        mount.push("\\");
     }
+    let mut name = [0u16; 64];
+    // SAFETY: the path is NUL-terminated, and the call writes within `name`.
+    let named = unsafe {
+        GetVolumeNameForVolumeMountPointW(
+            wide(&mount).as_ptr(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    } != 0;
+    let len = name.iter().position(|&c| c == 0).unwrap_or(0);
+    named.then(|| {
+        String::from_utf16_lossy(&name[..len])
+            .trim_end_matches('\\')
+            .to_owned()
+    })
 }
 
 /// Copies `from` to the new path `to`, folders whole, never replacing `to`.
@@ -477,6 +623,84 @@ mod tests {
             if std::fs::rename(&self.landed, &self.original).is_ok() {
                 forget_trashed(&self.landed);
             }
+        }
+    }
+
+    /// The access `descriptor` grants, in SDDL, as Windows writes it.
+    fn sddl(descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR) -> String {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+        let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+        // SAFETY: the descriptor is valid; the call allocates `text`, freed
+        // below.
+        unsafe {
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            sddl
+        }
+    }
+
+    #[test]
+    fn a_recycle_bin_monodrive_makes_admits_only_its_user_the_system_and_administrators() {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+        let dir = tempfile::tempdir().unwrap();
+        let sid = user_sid().unwrap();
+        let bin = dir.path().join("$Recycle.Bin").join(sid);
+        make_bin(&bin).unwrap();
+        let (mut made, mut expected) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let wanted = wide(format!(
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
+        ));
+        // SAFETY: the strings are NUL-terminated; both calls allocate the
+        // descriptors they return, freed below.
+        unsafe {
+            let read = GetNamedSecurityInfoW(
+                wide(&bin).as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut made,
+            );
+            assert_eq!(read, 0);
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wanted.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut expected,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+        }
+        // Windows writes some accounts by alias, as `LA` for the built-in
+        // Administrator, so both sides are written by Windows.
+        assert_eq!(sddl(made), sddl(expected));
+        // SAFETY: allocated above, and used no more.
+        unsafe {
+            LocalFree(made);
+            LocalFree(expected);
         }
     }
 

@@ -376,7 +376,8 @@ fn shell_open(file: &Path, class: &str) -> std::io::Result<()> {
     if opened { Ok(()) } else { Err(error) }
 }
 
-/// Windows protects each type's default with a hash only Settings writes.
+/// Never offered: Windows protects each type's default with a hash only
+/// Settings writes.
 pub fn make_default(app: &Path, _like: &Path) -> Result<(), String> {
     Err(format!(
         "{}: Windows lets only Settings change the default app.",

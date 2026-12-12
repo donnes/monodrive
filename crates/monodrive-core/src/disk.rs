@@ -329,26 +329,17 @@ pub fn volume(path: &Path) -> io::Result<u64> {
     std::fs::symlink_metadata(path).map(|meta| meta.dev())
 }
 
-/// The volume `path` is on: its drive letter, or a hash of its share.
+/// The volume `path` is on, as a link to it is: through folders mounted
+/// from other volumes and junctions to them, a share for a server's files.
 #[cfg(windows)]
 pub fn volume(path: &Path) -> io::Result<u64> {
-    use std::path::{Component, Prefix};
-    std::fs::symlink_metadata(path)?;
-    let absolute = std::path::absolute(path)?;
-    let Some(Component::Prefix(prefix)) = absolute.components().next() else {
-        return Err(io::Error::other("a path with no drive"));
-    };
-    Ok(match prefix.kind() {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-            u64::from(letter.to_ascii_uppercase())
-        }
-        _ => {
-            use std::hash::{Hash, Hasher};
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            prefix.as_os_str().hash(&mut hash);
-            hash.finish()
-        }
-    })
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let meta = std::fs::symlink_metadata(path)?;
+    platform::volume(
+        &std::path::absolute(path)?,
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+    )
 }
 
 /// `name` as a volume compares names: whatever its Unicode normalization,

@@ -73,11 +73,80 @@ fn drive(letter: char, system: Option<&Path>) -> Option<Volume> {
 /// Explorer ejects only drives that eject or unplug, and disconnects shares.
 pub(crate) const FIXED_DISKS_EJECT: bool = false;
 
+/// Disconnects a mapped share as Explorer does, so it isn't mapped again at
+/// the next sign-in. Ejects a drive's media once nothing has files open on
+/// it, which for a USB drive means it can be unplugged. Never forces.
 pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
-    Err(format!(
-        "{}: ejecting isn't available on Windows yet",
-        volume.name
-    ))
+    let letter: Vec<u16> = volume.mount.as_os_str().encode_wide().take(2).collect();
+    let ejected = if volume.network {
+        disconnect(&letter)
+    } else {
+        eject(&letter)
+    };
+    ejected.map_err(|e| format!("{}: {e}", volume.name))
+}
+
+fn disconnect(letter: &[u16]) -> io::Result<()> {
+    use windows_sys::Win32::NetworkManagement::WNet::{
+        CONNECT_UPDATE_PROFILE, WNetCancelConnection2W,
+    };
+    let name: Vec<u16> = letter.iter().copied().chain([0]).collect();
+    // SAFETY: the name is NUL-terminated and outlives the call.
+    match unsafe { WNetCancelConnection2W(name.as_ptr(), CONNECT_UPDATE_PROFILE, 0) } {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+fn eject(letter: &[u16]) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_EJECT_MEDIA,
+        IOCTL_STORAGE_MEDIA_REMOVAL, PREVENT_MEDIA_REMOVAL,
+    };
+    let device = format!(r"\\.\{}", String::from_utf16_lossy(letter));
+    let drive = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(device)?;
+    let control = |code: u32, input: Option<&PREVENT_MEDIA_REMOVAL>| {
+        let (data, size) = input.map_or((std::ptr::null(), 0), |input| {
+            (
+                std::ptr::from_ref(input).cast(),
+                size_of::<PREVENT_MEDIA_REMOVAL>() as u32,
+            )
+        });
+        let mut returned = 0u32;
+        // SAFETY: the handle is open, and `data` holds `size` bytes for the call.
+        let done = unsafe {
+            DeviceIoControl(
+                drive.as_raw_handle(),
+                code,
+                data,
+                size,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if done == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+    control(FSCTL_LOCK_VOLUME, None)
+        .map_err(|_| io::Error::other("a program has files open on it."))?;
+    control(FSCTL_DISMOUNT_VOLUME, None)?;
+    control(
+        IOCTL_STORAGE_MEDIA_REMOVAL,
+        Some(&PREVENT_MEDIA_REMOVAL {
+            PreventMediaRemoval: false,
+        }),
+    )?;
+    control(IOCTL_STORAGE_EJECT_MEDIA, None)
 }
 
 /// Calls `changed` on its own thread when a drive letter comes or goes, by

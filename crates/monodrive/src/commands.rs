@@ -37,6 +37,7 @@ actions!(
         PageUp,
         PageDown,
         OpenSelected,
+        OpenFromList,
         FocusSearch,
         SearchContents,
         SearchThisFolder,
@@ -847,6 +848,15 @@ pub fn all() -> Vec<Command> {
         keys_only: true,
         ..command(title, Go, keys, BROWSER, action)
     }));
+    // Enter opens in the list alone, so it still presses a button.
+    if cfg!(windows) {
+        commands.push(Command {
+            keys_only: true,
+            ..command("Open from the List", File, &["enter"], LIST, || {
+                Box::new(OpenFromList)
+            })
+        });
+    }
 
     let absent = if cfg!(target_os = "macos") {
         Vec::new()

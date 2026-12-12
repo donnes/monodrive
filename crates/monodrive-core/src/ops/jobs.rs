@@ -543,6 +543,8 @@ pub(super) struct Entry {
     copied: Arc<AtomicU64>,
     /// An extraction's archive, read once while the job runs.
     pub(super) archive: Option<Arc<Archive>>,
+    /// The volume its items go to, once an item has asked.
+    into_volume: Option<Option<u64>>,
 }
 
 /// An item a job thread takes, and the job's switches it watches.
@@ -587,6 +589,7 @@ impl Entry {
             cancel: Arc::default(),
             copied: Arc::default(),
             archive: None,
+            into_volume: None,
         }
     }
 
@@ -599,6 +602,7 @@ impl Entry {
         self.state = State::Queued;
         self.cancel = Arc::default();
         self.archive = None;
+        self.into_volume = None;
         for (work, fresh) in self.work.iter_mut().zip(&mut self.fresh) {
             *fresh = work.untouched();
             if *fresh {
@@ -631,6 +635,7 @@ impl Entry {
         let ran = self.state.active();
         self.state = state;
         self.archive = None;
+        self.into_volume = None;
         ran.then(|| (self.run, self.title(), self.run_steps()))
     }
 
@@ -1013,9 +1018,7 @@ pub(super) fn run(shared: &Shared, op: u64) {
         return;
     };
     let tally = |path: &Path| disk::tally(path).map_or(0, |(_, bytes)| bytes);
-    let into_volume = crate::paths::canonical(&spec.into)
-        .and_then(|into| disk::volume(&into))
-        .ok();
+    let into_volume = into_volume(shared, op, &spec.into);
     let archive = match spec.kind {
         Kind::Extract => opened(shared, op, &spec).ok(),
         _ => None,
@@ -1107,6 +1110,21 @@ pub(super) struct Item<'a> {
     pub(super) index: usize,
     pub(super) spec: &'a Spec,
     pub(super) work: Work,
+}
+
+/// The volume a job's items go to, which its folder may link to, found once
+/// while the job runs.
+fn into_volume(shared: &Shared, op: u64, into: &Path) -> Option<u64> {
+    if let Some(known) = shared.lock().job_mut(op).and_then(|job| job.into_volume) {
+        return known;
+    }
+    let found = crate::paths::canonical(into)
+        .and_then(|into| disk::volume(&into))
+        .ok();
+    if let Some(job) = shared.lock().job_mut(op) {
+        job.into_volume = Some(found);
+    }
+    found
 }
 
 /// An extraction's archive, read once and kept while the job runs.
@@ -1306,9 +1324,9 @@ impl Item<'_> {
         };
         self.work.to = Some(to.clone());
         // The destination folder may be a link to another volume.
-        let into_volume = crate::paths::canonical(into).and_then(|into| disk::volume(&into));
-        let same_volume = disk::volume(&source).ok() == into_volume.ok();
-        let result = if self.spec.kind == Kind::Move && same_volume {
+        let same_volume = self.spec.kind == Kind::Move
+            && disk::volume(&source).ok() == into_volume(self.shared, self.op, into);
+        let result = if same_volume {
             self.move_here(id, stamp, &to, replacing)
         } else {
             self.work.bytes = disk::tally(&source).map_or(self.work.bytes, |(_, bytes)| bytes);

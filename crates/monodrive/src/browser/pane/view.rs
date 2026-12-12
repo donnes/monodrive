@@ -19,6 +19,7 @@ use super::{
 };
 use crate::background::Look;
 use crate::commands::Eject;
+use crate::commands::OpenFromList;
 use crate::format::format_bytes;
 use crate::goto::{GotoEvent, GotoView};
 use crate::home;
@@ -953,6 +954,11 @@ impl Pane {
                 }))
                 .on_action(
                     cx.listener(|this, _: &OpenSelected, window, cx| {
+                        this.open_selection(window, cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &OpenFromList, window, cx| {
                         this.open_selection(window, cx)
                     }),
                 )

@@ -1046,7 +1046,6 @@ fn at(seconds: i64) -> SystemTime {
 }
 
 /// A DOS date and time, which ZIP stores in local time.
-#[cfg(windows)]
 fn from_dos(date: u16, time: u16) -> Option<SystemTime> {
     use chrono::{Local, NaiveDate, TimeZone};
     let day = NaiveDate::from_ymd_opt(
@@ -1063,27 +1062,6 @@ fn from_dos(date: u16, time: u16) -> Option<SystemTime> {
         .from_local_datetime(&local)
         .earliest()?
         .timestamp()))
-}
-
-/// A DOS date and time, which ZIP stores in local time.
-#[cfg(unix)]
-fn from_dos(date: u16, time: u16) -> Option<SystemTime> {
-    if date == 0 {
-        return None;
-    }
-    // SAFETY: an all-zero tm is valid, and mktime only reads and fixes it.
-    let seconds = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        tm.tm_year = 80 + i32::from(date >> 9);
-        tm.tm_mon = i32::from((date >> 5) & 0xF) - 1;
-        tm.tm_mday = i32::from(date & 0x1F);
-        tm.tm_hour = i32::from(time >> 11);
-        tm.tm_min = i32::from((time >> 5) & 0x3F);
-        tm.tm_sec = i32::from(time & 0x1F) * 2;
-        tm.tm_isdst = -1;
-        libc::mktime(&mut tm)
-    };
-    (seconds != -1).then(|| at(seconds))
 }
 
 /// A path's parts as a volume compares names (see `disk::name_key`). What

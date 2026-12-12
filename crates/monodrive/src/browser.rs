@@ -148,9 +148,6 @@ pub fn bind(cx: &mut App) {
             KeyBinding::new("home", ScrollToTop, Some("FileList")),
             #[cfg(not(windows))]
             KeyBinding::new("end", ScrollToBottom, Some("FileList")),
-            // Enter opens in the list alone, so it still presses a button.
-            #[cfg(windows)]
-            KeyBinding::new("enter", OpenSelected, Some("FileList")),
             #[cfg(windows)]
             KeyBinding::new("home", SelectFirst, Some("FileList")),
             #[cfg(windows)]

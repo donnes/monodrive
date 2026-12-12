@@ -244,8 +244,9 @@ impl ContextMenu {
         if cfg!(target_os = "macos") {
             rows.push(row("Other…".into(), None, Some(Choice::Other), true));
         }
-        // Its default is by type, so one file says which type.
-        if self.files.len() == 1 && !offered.apps.is_empty() {
+        // Its default is by type, so one file says which type. Windows
+        // lets only Settings change it.
+        if !cfg!(windows) && self.files.len() == 1 && !offered.apps.is_empty() {
             let title = "Always Open With…".into();
             rows.push(row(title, None, Some(Choice::Always), false));
         }

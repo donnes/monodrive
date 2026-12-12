@@ -654,7 +654,6 @@ fn write_all_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
 
 /// `seconds` as a DOS time and date in local time, which ZIP keeps; 1980
 /// for what it can't hold.
-#[cfg(windows)]
 fn to_dos(seconds: i64) -> (u16, u16) {
     use chrono::{Datelike, Local, Timelike};
     let Some(t) = chrono::DateTime::from_timestamp(seconds, 0)
@@ -665,22 +664,5 @@ fn to_dos(seconds: i64) -> (u16, u16) {
     };
     let time = (t.hour() << 11) | (t.minute() << 5) | (t.second().min(59) / 2);
     let date = ((t.year() as u32 - 1980) << 9) | (t.month() << 5) | t.day();
-    (time as u16, date as u16)
-}
-
-/// `seconds` as a DOS time and date in local time, which ZIP keeps; 1980
-/// for what it can't hold.
-#[cfg(unix)]
-fn to_dos(seconds: i64) -> (u16, u16) {
-    // SAFETY: an all-zero tm is valid, and localtime_r writes only into it.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        (!libc::localtime_r(&seconds, &mut tm).is_null()).then_some(tm)
-    };
-    let Some(tm) = tm.filter(|tm| (80..=207).contains(&tm.tm_year)) else {
-        return (0, 1 << 5 | 1);
-    };
-    let time = (tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec.min(59) / 2);
-    let date = ((tm.tm_year - 80) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday;
     (time as u16, date as u16)
 }
