@@ -1142,7 +1142,7 @@ fn copy_and_paste_carry_files_through_the_pasteboard(cx: &mut TestAppContext) {
     let owned = own(cx);
     let (browser, cx) = browse(&project, cx);
     press(cx, "down down down cmd-c");
-    let on_board = cx.update(|_, cx| cx.global::<Pasteboard>().files());
+    let on_board = cx.update(|_, cx| cx.global::<Pasteboard>().files(cx));
     assert_eq!(on_board, [project.join("a.txt")]);
     // Pasted where it is, it's duplicated.
     press(cx, "cmd-v");

@@ -630,7 +630,7 @@ impl Pane {
 fn clipboard(cx: &App) -> Option<Clipped> {
     let files = cx
         .try_global::<Pasteboard>()
-        .map(Pasteboard::files)
+        .map(|board| board.files(cx))
         .unwrap_or_default();
     if !files.is_empty() {
         return Some(Clipped::Ready(Outgoing::Files(files)));

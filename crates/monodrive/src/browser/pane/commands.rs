@@ -345,7 +345,7 @@ impl Pane {
         let Some(board) = cx.try_global::<Pasteboard>().filter(|_| !chosen.is_empty()) else {
             return;
         };
-        board.write_files(&chosen);
+        board.write_files(&chosen, cx);
         let what = match chosen.as_slice() {
             [one] => jobs::quoted(one),
             many => format!("{} items", many.len()),
@@ -363,7 +363,7 @@ impl Pane {
         let Some(board) = cx.try_global::<Pasteboard>() else {
             return;
         };
-        let paths = board.files();
+        let paths = board.files(cx);
         let into = self.folder().to_path_buf();
         self.send(paths, into, moving, window, cx);
     }
