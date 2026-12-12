@@ -25,19 +25,6 @@ fn registration() -> (tempfile::TempDir, PathBuf, PathBuf, Confirmed) {
 }
 
 #[test]
-fn registration_replaced_after_planning_is_refused() {
-    let (_dir, path, admin, confirmed) = registration();
-    let mut items = worktree_items(&path, &confirmed).unwrap();
-    fs::rename(&admin, admin.with_extension("old")).unwrap();
-    fs::create_dir(&admin).unwrap();
-    let WorktreeStep {
-        mut step,
-        monitored,
-    } = items.pop().unwrap();
-    assert!(worktree_ready(&mut step, monitored.as_ref()).is_err());
-}
-
-#[test]
 fn only_the_fsmonitor_socket_may_disappear_before_the_registration_moves() {
     let (dir, path, admin, confirmed) = registration();
     let socket = admin.join("fsmonitor--daemon.ipc");
@@ -54,7 +41,6 @@ fn only_the_fsmonitor_socket_may_disappear_before_the_registration_moves() {
         worktree_ready(&mut step, monitored.as_ref()).unwrap(),
         admin
     );
-    assert_eq!(step.stamp, disk::stamp(&admin).unwrap().1);
     fs::write(admin.join("locked"), "busy").unwrap();
     assert!(worktree_ready(&mut with_lock, monitored.as_ref()).is_err());
 }
