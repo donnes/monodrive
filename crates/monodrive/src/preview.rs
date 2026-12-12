@@ -975,13 +975,13 @@ impl PreviewView {
         }
         let surface = canvas(
             |_, _, _| {},
-            move |bounds: Bounds<Pixels>, _, window, _| {
+            move |bounds: Bounds<Pixels>, _, window, cx| {
                 if covered {
                     return;
                 }
                 let mut player = player.borrow_mut();
                 if player.is_none() {
-                    *player = Player::new(&path, video, window);
+                    *player = Player::new(&path, video, window, cx);
                 }
                 if let Some(player) = player.as_ref() {
                     player.reframe(&framing);
@@ -1289,8 +1289,8 @@ pub(super) fn give_back_image(image: Arc<RenderImage>, cx: &mut App) {
     cx.defer(move |cx| cx.drop_image(image, None));
 }
 
-/// Whether this platform hosts the native views that play media and draw
-/// web pages and everything else Quick Look reads.
+/// Whether this platform hosts the native views that draw web pages and
+/// everything else Quick Look reads.
 const NATIVE_VIEWS: bool = cfg!(target_os = "macos");
 
 fn read(path: &Path, side: u32) -> Body {
@@ -1298,6 +1298,9 @@ fn read(path: &Path, side: u32) -> Body {
     let kind = match preview::classify(path) {
         // Without a web view, a page is its source.
         Kind::Html if !NATIVE_VIEWS => Kind::Text,
+        // mpv plays what AVFoundation can't.
+        Kind::Unplayable if !NATIVE_VIEWS && Player::available() => Kind::Video,
+        Kind::Video | Kind::Audio if !Player::available() => Kind::System,
         kind => kind,
     };
     match kind {
@@ -1305,7 +1308,7 @@ fn read(path: &Path, side: u32) -> Body {
         Kind::NeedsAccess => notice("Needs Full Disk Access to preview."),
         // What the installed thumbnailer draws: a PDF's first page, a video's
         // frame.
-        Kind::Unplayable | Kind::Video | Kind::Audio | Kind::System if !NATIVE_VIEWS => {
+        Kind::Unplayable | Kind::System if !NATIVE_VIEWS => {
             let drawn = thumbnails::generate(path, side, &|| false)
                 .ok()
                 .and_then(crate::thumbnails::render_image);

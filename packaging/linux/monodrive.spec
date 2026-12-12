@@ -22,6 +22,7 @@ Requires: hicolor-icon-theme
 Requires: xdg-utils
 Recommends: mesa-vulkan-drivers
 Recommends: ffmpegthumbnailer
+Recommends: mpv-libs
 Suggests: git
 Suggests: openssh-clients
 
