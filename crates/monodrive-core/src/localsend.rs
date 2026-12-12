@@ -12,7 +12,7 @@ mod tests;
 
 pub use messages::{KEPT, Message, Messages};
 pub use nearby::{Nearby, look, merged};
-pub use receive::{Ended, Event, Offer, Receiver};
+pub use receive::{Ended, Event, Offer, Receiver, Unstarted};
 pub use send::{Cancel, Outgoing, Progress, SendError, Sent, Update, send, spawn_send};
 
 use localsend::discovery::DeviceIdentity;

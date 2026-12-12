@@ -11,7 +11,7 @@ use crate::preferences::Preferences;
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, EventEmitter, Global};
 use monodrive_core::localsend::{
     self as core, Cancel, Device, Ended, Event, Identity, Message, Messages, Nearby, Offer,
-    Outgoing, Progress, Receiver, SendError, Update,
+    Outgoing, Progress, Receiver, SendError, Unstarted, Update,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,7 +20,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub enum Receiving {
     Off,
     Starting,
-    On { port: u16 },
+    On {
+        port: u16,
+    },
+    /// Another app, such as the LocalSend app, receives here.
+    Elsewhere,
     Failed(String),
 }
 
@@ -294,7 +298,8 @@ impl LocalSend {
                                     receiver.announce();
                                 }
                             }
-                            Err(why) => this.receiving = Receiving::Failed(why),
+                            Err(Unstarted::Elsewhere) => this.receiving = Receiving::Elsewhere,
+                            Err(Unstarted::Failed(why)) => this.receiving = Receiving::Failed(why),
                         }
                         cx.notify();
                         true
@@ -634,6 +639,7 @@ impl LocalSend {
         if self.lookers > 1 {
             return;
         }
+        self.receive_if_free(cx);
         self.scanning = true;
         if let Some(receiver) = &self.receiver {
             receiver.announce();
@@ -664,6 +670,15 @@ impl LocalSend {
         });
     }
 
+    /// Tries LocalSend's port again once the app that had it may have quit.
+    fn receive_if_free(&mut self, cx: &mut Context<Self>) {
+        if self.receiving == Receiving::Elsewhere
+            && let Some((pin, folder)) = self.applied.clone()
+        {
+            self.start_receiving(pin, folder, cx);
+        }
+    }
+
     pub fn stop_looking(&mut self) {
         self.lookers = self.lookers.saturating_sub(1);
         if self.lookers == 0 {
@@ -676,6 +691,7 @@ impl LocalSend {
     /// Looks again: asks the subnets, and announces this Mac if it's
     /// receiving.
     pub fn scan(&mut self, cx: &mut Context<Self>) {
+        self.receive_if_free(cx);
         if let Some(nearby) = &mut self.nearby {
             nearby.scan();
         }

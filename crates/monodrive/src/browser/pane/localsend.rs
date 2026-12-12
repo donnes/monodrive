@@ -826,6 +826,10 @@ impl Pane {
                     false,
                 )
             }
+            Receiving::Elsewhere => (
+                "Another app receives LocalSend files here.".to_string(),
+                false,
+            ),
             Receiving::Failed(why) => (why.clone(), true),
         };
         div()
