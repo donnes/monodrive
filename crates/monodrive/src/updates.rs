@@ -368,12 +368,21 @@ impl Updates {
             (Stage::Installing(_), Some(release)) => format!("Installing {}…", release.version),
             (_, Some(_)) => "Update ready to download".into(),
             (Stage::Checking, None) => "Checking for updates…".into(),
-            (_, None) if self.app == Some(None) => {
-                "This copy isn't a signed release, so it can't update itself.".into()
-            }
+            (_, None) if self.app == Some(None) => cant_update().into(),
             (_, None) if self.error.is_some() => "Couldn't check for updates.".into(),
             (_, None) => format!("Monodrive {VERSION} is up to date."),
         }
+    }
+}
+
+/// Why this copy can't update itself.
+fn cant_update() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "This copy isn't a signed release, so it can't update itself."
+    } else if monodrive_core::DEV {
+        "This is a dev build, so it can't update itself."
+    } else {
+        "Update this copy the way you installed it."
     }
 }
 
