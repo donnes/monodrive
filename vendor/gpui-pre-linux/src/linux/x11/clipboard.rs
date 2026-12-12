@@ -12,6 +12,8 @@
  * The project to which this file belongs is licensed under either of
  * the Apache 2.0 or the MIT license at the licensee's choice. The terms
  * and conditions of the chosen license apply to this file.
+ *
+ * Modified by Monodrive to read and write lists of files.
  */
 
 // More info about using the clipboard on X11:
@@ -47,7 +49,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use gpui::{ClipboardItem, Image, ImageFormat, hash};
+use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat, hash};
 use strum::IntoEnumIterator;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -78,7 +80,9 @@ x11rb::atom_manager! {
         TEXT_MIME_UNKNOWN: b"text/plain",
 
         // HTML: b"text/html",
-        // URI_LIST: b"text/uri-list",
+        // Modified by Monodrive: copied files, as other file managers take them.
+        URI_LIST: b"text/uri-list",
+        GNOME_COPIED_FILES: b"x-special/gnome-copied-files",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
         JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
@@ -994,6 +998,41 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
+    // Modified by Monodrive: files, offered as the URI list most apps read,
+    // GNOME's own list, and their paths as text.
+    pub(crate) fn set_paths(
+        &self,
+        paths: &[std::path::PathBuf],
+        selection: ClipboardKind,
+        wait: WaitConfig,
+    ) -> Result<()> {
+        let uris: Vec<String> = paths
+            .iter()
+            .filter_map(|path| url::Url::from_file_path(path).ok())
+            .map(String::from)
+            .collect();
+        let text = paths
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let data = vec![
+            ClipboardData {
+                bytes: format!("{}\r\n", uris.join("\r\n")).into_bytes(),
+                format: self.inner.atoms.URI_LIST,
+            },
+            ClipboardData {
+                bytes: format!("copy\n{}", uris.join("\n")).into_bytes(),
+                format: self.inner.atoms.GNOME_COPIED_FILES,
+            },
+            ClipboardData {
+                bytes: text.into_bytes(),
+                format: self.inner.atoms.UTF8_STRING,
+            },
+        ];
+        self.inner.write(data, selection, wait)
+    }
+
     fn image_format_atom(&self, format: ImageFormat) -> Atom {
         match format {
             ImageFormat::Png => self.inner.atoms.PNG__MIME,
@@ -1039,16 +1078,37 @@ impl Clipboard {
 
         // image formats first, as they are more specific, and read will return the first
         // format that the contents can be converted to
+        // Modified by Monodrive: files before both.
         let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
+        format_atoms.push(self.inner.atoms.URI_LIST);
+        format_atoms.push(self.inner.atoms.GNOME_COPIED_FILES);
         format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
         format_atoms.extend_from_slice(text_format_atoms);
 
-        let result = self.inner.read(&format_atoms, selection)?;
+        let mut result = self.inner.read(&format_atoms, selection)?;
 
         log::trace!(
             "read clipboard as format {:?}",
             self.inner.atom_name(result.format)
         );
+
+        if result.format == self.inner.atoms.URI_LIST
+            || result.format == self.inner.atoms.GNOME_COPIED_FILES
+        {
+            let list = String::from_utf8_lossy(&result.bytes);
+            let paths = list
+                .lines()
+                .filter_map(|line| url::Url::parse(line.trim()).ok())
+                .filter_map(|url| url.to_file_path().ok())
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                return Ok(ClipboardItem::from(ClipboardEntry::ExternalPaths(
+                    ExternalPaths(paths.into()),
+                )));
+            }
+            // Links to anything but files read as the text beside them.
+            result = self.inner.read(&format_atoms[2..], selection)?;
+        }
 
         for (format_atom, image_format) in image_entries {
             if result.format == format_atom {
