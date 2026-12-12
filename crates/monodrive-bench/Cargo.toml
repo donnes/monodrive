@@ -5,22 +5,26 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The platform, workload and archives suites build on Linux too, and the
-# workload suite on Windows; the other Monodrive suites are macOS only. A
-# signed-off exception to the no-cfg rule (2026-10-30), for this crate alone.
+# The platform, core and workload suites build everywhere, and the archives
+# suite on Linux too; the other Monodrive suites are macOS only. A signed-off
+# exception to the no-cfg rule (2026-10-30), for this crate alone.
 [dependencies]
+monodrive-core.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde.workspace = true
 serde_json.workspace = true
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-monodrive-core.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fsearch.workspace = true
 rayon = "1"
 unicode-normalization = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

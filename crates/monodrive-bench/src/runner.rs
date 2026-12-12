@@ -143,8 +143,13 @@ fn suite(plan: &Plan, out: &Path, runners: &[Runner], suite: Suite) -> Result<Su
 /// Runs `plan` and writes `results.json`, returning its path.
 pub fn run(plan: &Plan) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&plan.out).map_err(|e| format!("{}: {e}", plan.out.display()))?;
-    let out =
-        std::fs::canonicalize(&plan.out).map_err(|e| format!("{}: {e}", plan.out.display()))?;
+    // Not canonical on Windows, which would make it a `\\?\` path that
+    // diskpart and the shell can't take.
+    #[cfg(unix)]
+    let out = std::fs::canonicalize(&plan.out);
+    #[cfg(windows)]
+    let out = std::path::absolute(&plan.out);
+    let out = out.map_err(|e| format!("{}: {e}", plan.out.display()))?;
     let mut runners = vec![Runner {
         build: Build {
             label: "this".into(),
@@ -161,11 +166,7 @@ pub fn run(plan: &Plan) -> Result<PathBuf, String> {
             binary: binary.clone(),
         });
     }
-    let started = Command::new("date")
-        .args(["-u", "+%Y-%m-%d %H:%M UTC"])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
+    let started = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
     let mut results = Results {
         version: format::RESULTS,
         started,

@@ -7,7 +7,6 @@
 pub mod archives;
 #[cfg(target_os = "macos")]
 pub mod compare;
-#[cfg(target_os = "macos")]
 pub mod core;
 #[cfg(target_os = "macos")]
 pub mod frames;
@@ -15,9 +14,7 @@ pub mod frames;
 pub mod launch;
 #[cfg(target_os = "macos")]
 pub mod mcp;
-#[cfg(unix)]
 pub mod owner;
-#[cfg(unix)]
 pub mod platform;
 #[cfg(target_os = "macos")]
 pub mod search;
@@ -30,9 +27,7 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suite {
-    #[cfg(unix)]
     Platform,
-    #[cfg(target_os = "macos")]
     Core,
     #[cfg(target_os = "macos")]
     Search,
@@ -68,16 +63,19 @@ impl Suite {
             Suite::Launch,
         ];
         #[cfg(all(unix, not(target_os = "macos")))]
-        return vec![Suite::Platform, Suite::Workload, Suite::Archives];
+        return vec![
+            Suite::Platform,
+            Suite::Core,
+            Suite::Workload,
+            Suite::Archives,
+        ];
         #[cfg(windows)]
-        return vec![Suite::Workload];
+        return vec![Suite::Platform, Suite::Core, Suite::Workload];
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            #[cfg(unix)]
             Suite::Platform => "platform",
-            #[cfg(target_os = "macos")]
             Suite::Core => "core",
             #[cfg(target_os = "macos")]
             Suite::Search => "search",
@@ -99,9 +97,7 @@ impl Suite {
 
     pub fn parse(name: &str) -> Result<Suite, String> {
         match name {
-            #[cfg(unix)]
             "platform" => Ok(Suite::Platform),
-            #[cfg(target_os = "macos")]
             "core" => Ok(Suite::Core),
             #[cfg(target_os = "macos")]
             "search" => Ok(Suite::Search),
@@ -136,9 +132,8 @@ impl Suite {
                 let tree = fixture.join(platform::TREE);
                 crate::tree::write(&tree, &nodes).map_err(|e| format!("{}: {e}", tree.display()))
             }
-            #[cfg(all(unix, not(target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Suite::Platform => Ok(()),
-            #[cfg(target_os = "macos")]
             Suite::Core => core::prepare(fixture, seed, made.tree),
             #[cfg(target_os = "macos")]
             Suite::Search => search::prepare(fixture, seed),
@@ -161,9 +156,7 @@ impl Suite {
     /// One round, as `run-one` measures it.
     pub fn round(self, fixture: &Path) -> Result<Vec<Measured>, String> {
         match self {
-            #[cfg(unix)]
             Suite::Platform => platform::round(fixture),
-            #[cfg(target_os = "macos")]
             Suite::Core => core::round(fixture),
             #[cfg(target_os = "macos")]
             Suite::Search => search::round(fixture),
@@ -187,7 +180,7 @@ impl Suite {
     /// image. The runner deletes `fixture` itself.
     pub fn finish(self, fixture: &Path) -> Result<(), String> {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Suite::Core => core::finish(fixture),
             #[cfg(target_os = "macos")]
             Suite::Compare => compare::finish(fixture),
@@ -231,18 +224,38 @@ pub fn walk_count(dir: &Path) -> std::io::Result<usize> {
 }
 
 /// A short path that leads to `target`, a folder in a fixture. A Unix
-/// socket's path can't pass 103 bytes, and the owner's socket sits deep in
-/// the fixture, or under `HOME` for the MCP server. Only the link is in /tmp;
-/// the files stay in the fixture. Dropping it removes the link.
-#[cfg(unix)]
+/// socket's path can't pass 103 bytes (107 on Windows), and the owner's
+/// socket sits deep in the fixture, or under `HOME` for the MCP server. Only
+/// the link is in the temp folder: a symlink on macOS, and on Windows a
+/// junction, which needs no privilege. The files stay in the fixture.
+/// Dropping it removes the link.
 pub struct ShortPath(std::path::PathBuf);
 
-#[cfg(unix)]
 impl ShortPath {
+    #[cfg(unix)]
     pub fn to(target: &Path, name: &str) -> Result<Self, String> {
         let link = std::path::PathBuf::from(format!("/tmp/mdb-{}-{name}", std::process::id()));
         std::os::unix::fs::symlink(target, &link)
             .map_err(|e| format!("{}: {e}", link.display()))?;
+        Ok(Self(link))
+    }
+
+    #[cfg(windows)]
+    pub fn to(target: &Path, name: &str) -> Result<Self, String> {
+        let link = std::env::temp_dir().join(format!("mdb-{}-{name}", std::process::id()));
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(target)
+            .output()
+            .map_err(|e| format!("mklink: {e}"))?;
+        if !made.status.success() {
+            return Err(format!(
+                "{}: {}",
+                link.display(),
+                String::from_utf8_lossy(&made.stderr).trim()
+            ));
+        }
         Ok(Self(link))
     }
 
@@ -251,14 +264,18 @@ impl ShortPath {
     }
 }
 
-#[cfg(unix)]
 impl Drop for ShortPath {
     fn drop(&mut self) {
+        // A junction goes as a folder does, leaving what it leads to.
         #[expect(
             clippy::disallowed_methods,
             reason = "the benchmark's own link, never the user's files"
         )]
-        let _ = std::fs::remove_file(&self.0);
+        let _ = if cfg!(windows) {
+            std::fs::remove_dir(&self.0)
+        } else {
+            std::fs::remove_file(&self.0)
+        };
     }
 }
 

@@ -45,14 +45,19 @@ pub fn load(path: &Path) -> Result<Budgets, String> {
     toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Each budget's status in `results`, from the build labeled "this".
+/// Each budget's status in `results`, from the build labeled "this" on a
+/// Mac: the budgets are a Mac's, and a run on Linux or Windows merged into
+/// the same results isn't judged against them.
 pub fn judge(budgets: &Budgets, results: &Results) -> Vec<(Budget, Status)> {
     budgets
         .budgets
         .iter()
         .map(|budget| {
             let found = budget.bench.split_once('/').and_then(|(suite, bench)| {
-                let run = results.suites.iter().find(|run| run.suite == suite)?;
+                let run = results
+                    .suites
+                    .iter()
+                    .find(|run| run.suite == suite && run.conditions.os == "macos")?;
                 let series = run
                     .benches
                     .iter()
@@ -84,6 +89,10 @@ mod tests {
     use crate::measure::Sample;
 
     fn results(wall: &[f64], load: f64) -> Results {
+        results_on("macos", wall, load)
+    }
+
+    fn results_on(os: &str, wall: &[f64], load: f64) -> Results {
         Results {
             version: crate::format::RESULTS,
             started: String::new(),
@@ -91,6 +100,7 @@ mod tests {
             suites: vec![SuiteRun {
                 suite: "core".into(),
                 conditions: crate::conditions::Conditions {
+                    os: os.into(),
                     load_before: load,
                     ..crate::conditions::tests::quiet()
                 },
@@ -156,6 +166,11 @@ mod tests {
         assert_eq!(
             judged(&[41., 45., 1.], 9.)[0],
             Status::NotJudged { median_ms: 41. }
+        );
+        // A Mac's budget says nothing about a PC.
+        assert_eq!(
+            judge(&budgets, &results_on("windows", &[90.], 1.))[0].1,
+            Status::Missing
         );
     }
 

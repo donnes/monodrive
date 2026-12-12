@@ -517,10 +517,11 @@ fn conditions(page: &mut String, run: &SuiteRun) {
             "Machine",
             format!("{} ({}), {} cores", c.hostname, c.model, c.cores),
         ),
-        ("OS", format!("{} {}", c.os, c.macos_build)),
+        ("OS", format!("{} {}", os_name(&c.os), c.macos_build)),
         ("Build", format!("{}, {}", c.commit, c.profile)),
         ("Volume", c.volume_format.clone()),
         ("Encryption", c.file_vault.clone()),
+        ("Scanning", c.scanner.clone()),
         ("Power", c.power.clone()),
         (
             "Thermal",
@@ -528,13 +529,20 @@ fn conditions(page: &mut String, run: &SuiteRun) {
         ),
         (
             "Load",
-            format!("{:.1} before, {:.1} after", c.load_before, c.load_after),
+            if c.load_before.is_nan() {
+                String::new()
+            } else {
+                format!("{:.1} before, {:.1} after", c.load_before, c.load_after)
+            },
         ),
         (
             "Rounds",
             format!("{} measured after one warm-up", run.rounds),
         ),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    {
         let _ = write!(page, "<dt>{name}</dt><dd>{}</dd>", escape(&value));
     }
     page.push_str("</dl></details>");
@@ -567,29 +575,56 @@ fn budget_table(page: &mut String, judged: &[(Budget, Status)]) {
     page.push_str("</table></div>");
 }
 
-/// Platform results from two machines, side by side. They come from separate
-/// runs on different hardware, so there's no verdict, only medians.
+/// What `os` is called.
+fn os_name(os: &str) -> &str {
+    match os {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+/// A run's machine, as its tables head it.
+fn machine(run: &SuiteRun) -> String {
+    format!(
+        "{} ({})",
+        run.conditions.hostname,
+        os_name(&run.conditions.os)
+    )
+}
+
+fn median_of_this(run: &SuiteRun, bench: &str) -> String {
+    run.benches
+        .iter()
+        .find(|b| b.bench == bench)
+        .and_then(|b| b.series.iter().find(|s| s.build == "this"))
+        .and_then(summary)
+        .map_or_else(|| "–".to_string(), |s| ms(s.median))
+}
+
+/// A suite's results from several machines, for what every machine measured.
+/// They come from separate runs on different hardware, so there's no verdict,
+/// only medians. Each run's own section above has the rest.
 fn across_machines(page: &mut String, runs: &[&SuiteRun]) {
+    let everywhere = |bench: &str| {
+        runs.iter()
+            .all(|run| run.benches.iter().any(|b| b.bench == bench))
+    };
+    let label = |bench: &Bench| format!("{}, {}", bench.group, bench.title);
     let _ = write!(
         page,
         r#"<h2>{} across machines, different hardware</h2><p class="sub">Separate runs on different machines: medians side by side, with no verdict.</p><div class="panel scroll"><table><tr><th>What</th>"#,
         escape(&runs[0].suite)
     );
     for run in runs {
-        let _ = write!(page, "<th>{}</th>", escape(&run.conditions.hostname));
+        let _ = write!(page, "<th>{}</th>", escape(&machine(run)));
     }
     page.push_str("</tr>");
-    for bench in &runs[0].benches {
-        let _ = write!(page, "<tr><td>{}</td>", escape(&bench.title));
+    for bench in runs[0].benches.iter().filter(|b| everywhere(&b.bench)) {
+        let _ = write!(page, "<tr><td>{}</td>", escape(&label(bench)));
         for run in runs {
-            let median = run
-                .benches
-                .iter()
-                .find(|b| b.bench == bench.bench)
-                .and_then(|b| b.series.iter().find(|s| s.build == "this"))
-                .and_then(summary)
-                .map_or_else(|| "–".to_string(), |s| ms(s.median));
-            let _ = write!(page, "<td>{median}</td>");
+            let _ = write!(page, "<td>{}</td>", median_of_this(run, &bench.bench));
         }
         page.push_str("</tr>");
     }
@@ -644,7 +679,7 @@ pub fn render(results: &Results, judged: &[(Budget, Status)], saved: Option<&Res
             page,
             r#"<h2>{}</h2><p class="sub">On {}.</p>"#,
             escape(&run.suite),
-            escape(&run.conditions.hostname)
+            escape(&machine(run))
         );
         for note in &run.notes {
             let _ = write!(page, r#"<p class="sub">{}</p>"#, escape(note));
@@ -751,8 +786,12 @@ pub fn markdown(results: &Results) -> String {
         let c = &run.conditions;
         let _ = writeln!(
             out,
-            "Medians of {} rounds a build, the builds taking turns on one {}, {} cores, macOS {}. A change counts only when a 95% bootstrap interval on the ratio of medians clears even, so among this many results one or two can come out faster or slower by chance; a real change repeats on the next push. The budgets in `benchmarks/budgets.toml` are for an M3 Pro-class Mac, so this table doesn't judge them.",
-            run.rounds, c.model, c.cores, c.macos_build
+            "Medians of {} rounds a build, the builds taking turns on one {}, {} cores, {} {}. A change counts only when a 95% bootstrap interval on the ratio of medians clears even, so among this many results one or two can come out faster or slower by chance; a real change repeats on the next push. The budgets in `benchmarks/budgets.toml` are for an M3 Pro-class Mac, so this table doesn't judge them.",
+            run.rounds,
+            c.model,
+            c.cores,
+            os_name(&c.os),
+            c.macos_build
         );
     }
     out
@@ -787,6 +826,63 @@ pub fn write(results_json: &Path, saved: Option<&Path>) -> Result<PathBuf, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs on a Mac and a PC share a table for what both measured, and
+    /// each platform's own results get a table of their own.
+    #[test]
+    fn machines_are_compared_on_what_all_of_them_measured() {
+        use crate::measure::Sample;
+        let bench = |id: &str, group: &str| Bench {
+            bench: id.into(),
+            title: "1 thread".into(),
+            group: group.into(),
+            items: None,
+            cache: Cache::Warm,
+            series: vec![Series {
+                build: "this".into(),
+                variant: String::new(),
+                warmup: None,
+                samples: vec![Sample {
+                    wall_ms: 2.,
+                    cpu_ms: None,
+                    instructions: None,
+                    cycles: None,
+                }],
+                checks: vec![],
+                peaks: Vec::new(),
+            }],
+        };
+        let run = |host: &str, os: &str, own: Bench| SuiteRun {
+            suite: "platform".into(),
+            conditions: crate::conditions::Conditions {
+                hostname: host.into(),
+                os: os.into(),
+                ..crate::conditions::tests::quiet()
+            },
+            rounds: 1,
+            notes: vec![],
+            benches: vec![bench("stat/1", "Stat"), own],
+        };
+        let results = Results {
+            version: crate::format::RESULTS,
+            started: String::new(),
+            builds: vec![],
+            suites: vec![
+                run("mac", "macos", bench("clone/1", "Clone a file")),
+                run(
+                    "pc",
+                    "windows",
+                    bench("copyfile/1", "Copy a file with CopyFileW"),
+                ),
+            ],
+        };
+        let page = render(&results, &[], None);
+        let across = &page[page.find("across machines").unwrap()..];
+        assert!(
+            across.contains("Stat, 1 thread") && !across.contains("Clone"),
+            "{across}"
+        );
+    }
 
     #[test]
     fn no_clear_difference_gets_no_multiplier() {

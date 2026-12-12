@@ -26,8 +26,19 @@ pub struct Conditions {
     pub thermal: String,
     #[serde(default)]
     pub spotlight: String,
+    /// On Windows, whether Defender scans files as they're written and run.
+    #[serde(default)]
+    pub scanner: String,
+    /// NaN where there's no load average, as on Windows, which JSON writes
+    /// as null.
+    #[serde(deserialize_with = "nan_if_null")]
     pub load_before: f64,
+    #[serde(deserialize_with = "nan_if_null")]
     pub load_after: f64,
+}
+
+fn nan_if_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
 }
 
 fn output(program: &str, args: &[&str]) -> String {
@@ -50,6 +61,86 @@ pub fn load() -> f64 {
     f64::NAN
 }
 
+/// What Windows reports: the processor, the build, the volume's file system,
+/// whether Defender scans in real time, and the power source. Windows has
+/// no load average, so a run there is never called noisy for its load.
+#[cfg(windows)]
+fn windows(dir: &Path, conditions: &mut Conditions) {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    conditions.model = output(
+        "reg",
+        &[
+            "query",
+            r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            "/v",
+            "ProcessorNameString",
+        ],
+    )
+    .lines()
+    .find_map(|line| line.split_once("REG_SZ"))
+    .map_or_else(|| "unknown".into(), |(_, name)| name.trim().to_string());
+    let ver = output("cmd", &["/d", "/c", "ver"]);
+    conditions.macos_build = ver
+        .split_once("Version ")
+        .map_or(ver.as_str(), |(_, number)| number.trim_end_matches(']'))
+        .to_string();
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let (mut root, mut format) = ([0u16; 1024], [0u16; 64]);
+    // SAFETY: NUL-terminated input and buffers of the lengths passed.
+    let named = unsafe {
+        GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(
+                root.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                format.as_mut_ptr(),
+                format.len() as u32,
+            ) != 0
+    };
+    conditions.volume_format = if named {
+        let len = format.iter().position(|&c| c == 0).unwrap_or(0);
+        std::ffi::OsString::from_wide(&format[..len])
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        "unknown".into()
+    };
+    conditions.file_vault = "not checked: BitLocker's state needs an administrator".into();
+    conditions.scanner = match output(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-Command",
+            "(Get-MpComputerStatus).RealTimeProtectionEnabled",
+        ],
+    )
+    .as_str()
+    {
+        "True" => "Defender real-time protection on".into(),
+        "False" => "Defender real-time protection off".into(),
+        other => format!("unknown: {other}"),
+    };
+    let mut power: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes only into `power`.
+    conditions.power = if unsafe { GetSystemPowerStatus(&mut power) } == 0 {
+        "unknown".into()
+    } else if power.BatteryFlag == 128 {
+        "AC Power, no battery".into()
+    } else if power.ACLineStatus == 0 {
+        "Battery Power".into()
+    } else {
+        "AC Power".into()
+    };
+}
+
+#[cfg(not(windows))]
+fn windows(_dir: &Path, _conditions: &mut Conditions) {}
+
 /// Load past this share of the cores makes a run noisy.
 const BUSY_SHARE: f64 = 0.25;
 
@@ -65,7 +156,11 @@ impl Conditions {
                 "release"
             }
             .to_string(),
-            hostname: output("hostname", &["-s"]),
+            hostname: if cfg!(windows) {
+                std::env::var("COMPUTERNAME").unwrap_or_default()
+            } else {
+                output("hostname", &["-s"])
+            },
             os: std::env::consts::OS.to_string(),
             model: String::new(),
             cores: std::thread::available_parallelism().map_or(0, usize::from),
@@ -75,6 +170,7 @@ impl Conditions {
             power: String::new(),
             thermal: String::new(),
             spotlight: String::new(),
+            scanner: String::new(),
             load_before: load(),
             load_after: f64::NAN,
         };
@@ -102,6 +198,8 @@ impl Conditions {
                 .to_string();
             conditions.thermal = output("pmset", &["-g", "therm"]);
             conditions.spotlight = output("mdutil", &["-s", &dir_text]);
+        } else if cfg!(windows) {
+            windows(dir, &mut conditions);
         } else {
             conditions.volume_format = output("findmnt", &["-no", "FSTYPE", "-T", &dir_text]);
             let source = output("findmnt", &["-no", "SOURCE", "-T", &dir_text]);
@@ -171,6 +269,7 @@ pub mod tests {
             power: "Now drawing from 'AC Power'".into(),
             thermal: String::new(),
             spotlight: String::new(),
+            scanner: String::new(),
             load_before: 1.,
             load_after: 2.,
         }

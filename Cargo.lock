@@ -3809,6 +3809,7 @@ dependencies = [
 name = "monodrive-bench"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "fsearch",
  "libc",
  "monodrive-core",
@@ -3818,6 +3819,7 @@ dependencies = [
  "tempfile",
  "toml 1.1.4+spec-1.1.0",
  "unicode-normalization",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

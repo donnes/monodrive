@@ -5,7 +5,8 @@
 #                                                results.json and report.html to target/bench/<time>
 #   scripts/bench --against <commit> [suite...]  the same, alternating with a build of <commit>
 #   scripts/bench report <results.json> [saved]  rewrites a run's report, beside a saved run's medians
-#   scripts/bench linux [results.json]           the platform and workload suites on donnes-pc, merged into a run
+#   scripts/bench linux [results.json]           the suites Linux runs, on donnes-pc, merged into a run
+#   scripts/bench windows [results.json]         the suites Windows runs, on $BENCH_WINDOWS_HOST, merged into a run
 #   scripts/bench search-real                    name search on a copy of this Mac's real index
 #   scripts/bench spotlight prepare [entries] [seed] | wait | run [rounds] | clean
 #                                                name search against Spotlight, find and fd
@@ -130,11 +131,61 @@ linux() {
     ssh "$host" "mkdir -p $remote && find $remote -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +"
     git archive HEAD | ssh "$host" "tar -x -C $remote"
     ssh "$host" "cd $remote && echo \"Load: \$(cat /proc/loadavg)\" && cargo build --release --locked -p monodrive-bench >&2 && \
-        target/release/monodrive-bench run platform workload --rounds $rounds --out target/bench/linux-$stamp >&2"
+        target/release/monodrive-bench run --rounds $rounds --out target/bench/linux-$stamp >&2"
     out=$(out_dir)-linux
     mkdir -p "$out"
     scp -q "$host:$remote/target/bench/linux-$stamp/results.json" "$out/results.json"
     ssh "$host" "rm -rf $remote/target/bench/linux-$stamp"
+    if [ $# -ge 1 ]; then
+        "$tool" merge "$1" "$out/results.json"
+    else
+        "$tool" report "$out/results.json"
+    fi
+}
+
+# The suites Windows runs, on a Windows PC, as an administrator, which
+# the core suite's VHDX needs and an ssh login to an administrator's account
+# is. The remote shell may be cmd or PowerShell, so the script goes to
+# PowerShell on stdin.
+windows() {
+    local host=${BENCH_WINDOWS_HOST:?Set BENCH_WINDOWS_HOST to the PC to ssh to.}
+    local stamp commit out ssh=(ssh) scp=(scp -q)
+    if [ -n "${BENCH_WINDOWS_SSH_CONFIG:-}" ]; then
+        ssh+=(-F "$BENCH_WINDOWS_SSH_CONFIG")
+        scp+=(-F "$BENCH_WINDOWS_SSH_CONFIG")
+    fi
+    stamp=$(date +%Y%m%d-%H%M%S)
+    commit=$(git rev-parse --short HEAD)
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo "Commit first: the PC builds $commit, not uncommitted changes." >&2
+        exit 1
+    fi
+    echo "Building $commit on $host."
+    out=$(out_dir)-windows
+    mkdir -p "$out"
+    git archive -o "$out/checkout.tar" HEAD
+    "${ssh[@]}" "$host" "powershell -NoProfile -Command New-Item -ItemType Directory -Force .cache/monodrive-bench | Out-Null"
+    "${scp[@]}" "$out/checkout.tar" "$host:.cache/monodrive-bench/checkout.tar"
+    rm "$out/checkout.tar"
+    # A checkout of its own that keeps its build between runs, and a fixture
+    # folder inside it that the run removes.
+    "${ssh[@]}" "$host" "powershell -NoProfile -Command -" <<POWERSHELL
+\$ErrorActionPreference = 'Stop'
+\$env:Path = "\$HOME\\.cargo\\bin;\$env:Path"
+\$cache = Join-Path \$HOME '.cache\\monodrive-bench'
+\$remote = Join-Path \$cache 'checkout'
+New-Item -ItemType Directory -Force \$remote | Out-Null
+Get-ChildItem -Force \$remote | Where-Object Name -ne 'target' | Remove-Item -Recurse -Force
+tar -x -f (Join-Path \$cache 'checkout.tar') -C \$remote
+Remove-Item (Join-Path \$cache 'checkout.tar')
+Set-Location \$remote
+cargo build --release --locked -p monodrive-bench 2>&1 | Out-Host
+if (\$LASTEXITCODE) { exit 1 }
+target\\release\\monodrive-bench.exe run --rounds $rounds --out target\\bench\\windows-$stamp 2>&1 | Out-Host
+if (\$LASTEXITCODE) { exit 1 }
+POWERSHELL
+    "${scp[@]}" "$host:.cache/monodrive-bench/checkout/target/bench/windows-$stamp/results.json" "$out/results.json"
+    "${ssh[@]}" "$host" "powershell -NoProfile -Command Remove-Item -Recurse -Force .cache/monodrive-bench/checkout/target/bench/windows-$stamp"
     if [ $# -ge 1 ]; then
         "$tool" merge "$1" "$out/results.json"
     else
@@ -212,7 +263,7 @@ spotlight() {
         rm -f "$image"
         ;;
     *)
-        sed -n 2,12p "$0" >&2
+        sed -n 2,13p "$0" >&2
         exit 1
         ;;
     esac
@@ -247,11 +298,15 @@ linux)
     build linux
     linux "${@:2}"
     ;;
+windows)
+    build windows
+    windows "${@:2}"
+    ;;
 spotlight)
     spotlight "${@:2}"
     ;;
 --against)
-    [ $# -ge 2 ] || { sed -n 2,12p "$0" >&2; exit 1; }
+    [ $# -ge 2 ] || { sed -n 2,13p "$0" >&2; exit 1; }
     commit=$2
     shift 2
     built=$(baseline "$commit" "$@")
@@ -263,7 +318,7 @@ spotlight)
     "$tool" run "$@" --rounds "$rounds" --out "$out" --against "$against" --against-commit "$short"
     ;;
 -h | --help | help)
-    sed -n 2,12p "$0" >&2
+    sed -n 2,13p "$0" >&2
     ;;
 *)
     build "$@"
