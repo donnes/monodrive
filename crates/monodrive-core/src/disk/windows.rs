@@ -1,7 +1,7 @@
 //! Windows' side of `disk`: the Recycle Bin, renames that never replace
-//! through `MoveFileExW`, plain copies, file ids from open handles, and
-//! `LockFileEx` through std's file locks. Extended attributes and clones
-//! aren't available on Windows.
+//! through `MoveFileExW`, copies through `CopyFileExW` on a few threads,
+//! file ids from open handles, and `LockFileEx` through std's file locks.
+//! Extended attributes and clones aren't available on Windows.
 
 use super::{Lock, Meter};
 use std::ffi::{CString, OsStr};
@@ -9,7 +9,8 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MoveFileExW,
 };
@@ -23,6 +24,20 @@ fn unavailable(what: &str) -> io::Error {
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// `path` for a Win32 call that std doesn't make for us, absolute and
+/// verbatim (`\\?\`), as std passes its own, so one past 260 characters
+/// works.
+fn wide_long(path: &Path) -> io::Result<Vec<u16>> {
+    let absolute = std::path::absolute(path)?;
+    let text = absolute.as_os_str().encode_wide();
+    let verbatim: Vec<u16> = match absolute.as_os_str().as_encoded_bytes() {
+        [b'\\', b'\\', b'?' | b'.', b'\\', ..] => text.collect(),
+        [b'\\', b'\\', ..] => r"\\?\UNC".encode_utf16().chain(text.skip(1)).collect(),
+        _ => r"\\?\".encode_utf16().chain(text).collect(),
+    };
+    Ok(verbatim.into_iter().chain([0]).collect())
 }
 
 fn path_of(c: &CString) -> &Path {
@@ -127,6 +142,26 @@ fn bin_for(path: &Path) -> Option<PathBuf> {
     Some(root.join("$Recycle.Bin").join(user_sid()?))
 }
 
+/// The Recycle Bin for the item at `item`, which is its folder's. A
+/// selection trashed together shares a folder, and asking Windows which
+/// volume a path is on costs more than the move, so the last answer is kept
+/// for a moment.
+fn bin_beside(item: &Path) -> Option<PathBuf> {
+    const KEPT: std::time::Duration = std::time::Duration::from_secs(2);
+    static LAST: Mutex<Option<(PathBuf, PathBuf, std::time::Instant)>> = Mutex::new(None);
+    let folder = item.parent()?;
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((asked, bin, at)) = last.as_ref()
+        && asked == folder
+        && at.elapsed() < KEPT
+    {
+        return Some(bin.clone());
+    }
+    let bin = bin_for(folder)?;
+    *last = Some((folder.to_path_buf(), bin.clone(), std::time::Instant::now()));
+    Some(bin)
+}
+
 /// Whether `dir` is a user's folder in a Recycle Bin.
 pub fn in_recycle_bin(dir: &Path) -> bool {
     dir.parent()
@@ -167,13 +202,14 @@ pub(crate) fn trashed_name(path: &Path) -> Option<String> {
 
 /// Moves `path` into its drive's Recycle Bin as Explorer does: as `$R` and
 /// six random characters, with the `$I` record Explorer's Restore reads
-/// written first. Fails rather than deleting when the drive has none.
+/// written first, and like Explorer without waiting for the disk to keep
+/// it. Fails rather than deleting when the drive has none.
 pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
     use std::io::Write as _;
     let fail = |e: io::Error| format!("{}: {e}", path.display());
     let meta = std::fs::symlink_metadata(path).map_err(fail)?;
     let original = std::path::absolute(path).map_err(fail)?;
-    let bin = bin_for(&original)
+    let bin = bin_beside(&original)
         .ok_or_else(|| format!("{}: its drive has no Recycle Bin.", path.display()))?;
     make_bin(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let ext = match original.extension() {
@@ -197,8 +233,7 @@ pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
             bin.join(format!("$R{tag}{ext}")),
             bin.join(format!("$I{tag}{ext}")),
         );
-        let written = File::create_new(&info)
-            .and_then(|mut f| f.write_all(&record).and_then(|()| f.sync_all()));
+        let written = File::create_new(&info).and_then(|mut f| f.write_all(&record));
         match written {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("{}: {e}", info.display())),
@@ -455,38 +490,176 @@ fn volume_name(mount: &OsStr) -> Option<String> {
 
 /// Copies `from` to the new path `to`, folders whole, never replacing `to`.
 /// A link is copied as a link to the same target, as on macOS and Linux; a
-/// junction becomes a folder symlink. A `meter` can stop it partway and sees
-/// the bytes copied so far.
+/// junction becomes a folder symlink. A folder's files go a few at a time,
+/// since most of a small file's cost on Windows is opening and closing it.
+/// A `meter` can stop it partway, a file partway too, and sees the bytes
+/// copied so far.
 pub fn copy(from: &Path, to: &Path, meter: Option<&Meter>) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
-    if meter.is_some_and(|m| m.cancel.load(Ordering::Relaxed)) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    if cancelled(meter) {
+        return Err(interrupted());
     }
     if meta.is_symlink() {
-        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
-        let target = std::fs::read_link(from)?;
-        if meta.file_type().is_symlink_dir() {
-            symlink_dir(target, to)
-        } else {
-            symlink_file(target, to)
-        }
-    } else if meta.is_dir() {
-        std::fs::create_dir(to)?;
-        for item in std::fs::read_dir(from)? {
-            let item = item?;
-            copy(&item.path(), &to.join(item.file_name()), meter)?;
-        }
-        std::fs::set_permissions(to, meta.permissions())
-    } else if meta.is_file() {
-        std::fs::File::create_new(to)?;
-        let copied = std::fs::copy(from, to)?;
-        if let Some(m) = meter {
-            m.copied.fetch_add(copied, Ordering::Relaxed);
+        return copy_link(from, to, &meta);
+    }
+    if meta.is_file() {
+        return copy_file(from, to, meta.len(), meter);
+    }
+    let mut files = Vec::new();
+    copy_folder(from, to, &meta, meter, &mut files)?;
+    let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
+    let copy_next = || -> io::Result<()> {
+        while let Some((from, to, len)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if cancelled(meter) {
+                return Err(interrupted());
+            }
+            copy_file(from, to, *len, meter)?;
         }
         Ok(())
+    };
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(COPIERS);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                if let Err(e) = copy_next() {
+                    next.store(files.len(), Ordering::Relaxed);
+                    failed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(e);
+                }
+            });
+        }
+    });
+    match failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// The most threads copying a folder's files (`docs/performance.md`).
+const COPIERS: usize = 8;
+
+fn cancelled(meter: Option<&Meter>) -> bool {
+    meter.is_some_and(|m| m.cancel.load(Ordering::Relaxed))
+}
+
+fn interrupted() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+}
+
+/// Makes the folder `to` and the folders and links `from` holds, and lists
+/// in `files` the files to copy into them.
+fn copy_folder(
+    from: &Path,
+    to: &Path,
+    meta: &std::fs::Metadata,
+    meter: Option<&Meter>,
+    files: &mut Vec<(PathBuf, PathBuf, u64)>,
+) -> io::Result<()> {
+    std::fs::create_dir(to)?;
+    for item in std::fs::read_dir(from)? {
+        if cancelled(meter) {
+            return Err(interrupted());
+        }
+        let item = item?;
+        // Read with the listing, so no item is opened to ask what it is.
+        let meta = item.metadata()?;
+        let (from, to) = (item.path(), to.join(item.file_name()));
+        if meta.is_symlink() {
+            copy_link(&from, &to, &meta)?;
+        } else if meta.is_dir() {
+            copy_folder(&from, &to, &meta, meter, files)?;
+        } else if meta.is_file() {
+            files.push((from, to, meta.len()));
+        } else {
+            return Err(unavailable("Copying this kind of item"));
+        }
+    }
+    std::fs::set_permissions(to, meta.permissions())
+}
+
+fn copy_link(from: &Path, to: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+    let target = std::fs::read_link(from)?;
+    if meta.file_type().is_symlink_dir() {
+        symlink_dir(target, to)
+    } else if meta.file_type().is_symlink_file() {
+        symlink_file(target, to)
     } else {
         Err(unavailable("Copying this kind of item"))
     }
+}
+
+/// Copies the file `from`, `len` bytes long, to the new file `to`, with its
+/// times, attributes and other streams, as `CopyFileExW` does.
+fn copy_file(from: &Path, to: &Path, len: u64, meter: Option<&Meter>) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_REQUEST_ABORTED, HANDLE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    };
+    struct Progress<'a> {
+        meter: &'a Meter<'a>,
+        seen: std::cell::Cell<u64>,
+    }
+    impl Progress<'_> {
+        fn reached(&self, total: u64) {
+            let more = total.saturating_sub(self.seen.replace(total));
+            self.meter.copied.fetch_add(more, Ordering::Relaxed);
+        }
+    }
+    unsafe extern "system" fn step(
+        _file_size: i64,
+        transferred: i64,
+        _stream_size: i64,
+        _stream_transferred: i64,
+        _stream: u32,
+        _reason: u32,
+        _source: HANDLE,
+        _target: HANDLE,
+        data: *const std::ffi::c_void,
+    ) -> u32 {
+        // SAFETY: `data` is the `Progress` below, which outlives the copy.
+        let progress = unsafe { &*data.cast::<Progress>() };
+        progress.reached(transferred.max(0) as u64);
+        if progress.meter.cancel.load(Ordering::Relaxed) {
+            PROGRESS_CANCEL
+        } else {
+            PROGRESS_CONTINUE
+        }
+    }
+    let (from, to) = (wide_long(from)?, wide_long(to)?);
+    let progress = meter.map(|meter| Progress {
+        meter,
+        seen: std::cell::Cell::new(0),
+    });
+    // SAFETY: both paths are NUL-terminated, and `progress` outlives the
+    // call, which is the only time `step` runs.
+    let copied = unsafe {
+        CopyFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            progress.as_ref().map(|_| step as _),
+            progress
+                .as_ref()
+                .map_or(std::ptr::null(), |p| std::ptr::from_ref(p).cast()),
+            std::ptr::null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    if copied == 0 {
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(code) if code == ERROR_REQUEST_ABORTED as i32 => interrupted(),
+            _ => error,
+        });
+    }
+    if let Some(progress) = &progress {
+        progress.reached(len);
+    }
+    Ok(())
 }
 
 pub fn free(path: &Path) -> io::Result<u64> {
@@ -611,8 +784,32 @@ impl Drop for Watch {
     }
 }
 
+/// Makes what was written to `file` reach the disk before anything written
+/// after this does, without waiting for the disk to say it kept it: NTFS
+/// writes the file's data and metadata out and skips the flush of the
+/// disk's own cache, which is most of a full sync's cost. A file system
+/// that can't takes the full sync.
 pub(crate) fn barrier(file: &File) -> io::Result<()> {
-    file.sync_data()
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    // SAFETY: an all-zero status block is valid, and the call only fills it.
+    let mut status = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for the call, which takes no parameters.
+    let flushed = unsafe {
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &mut status,
+        )
+    };
+    if flushed >= 0 {
+        Ok(())
+    } else {
+        file.sync_data()
+    }
 }
 
 pub(crate) fn xattr(_path: &CString, _name: &std::ffi::CStr, _max: usize) -> Option<Vec<u8>> {
@@ -755,6 +952,56 @@ mod tests {
             std::fs::read_to_string(to.join("dist/index.js")).unwrap(),
             "x"
         );
+    }
+
+    /// Every file lands whole, though they're copied a few at a time, the
+    /// meter sees each byte once, and a path past 260 characters copies.
+    #[test]
+    fn a_copied_folder_holds_every_file_and_counts_its_bytes() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let deep = from.join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        let mut bytes = 0;
+        for i in 0..200usize {
+            let text = "x".repeat(i * 37);
+            bytes += text.len() as u64;
+            let folder = if i % 2 == 0 { &from } else { &deep };
+            std::fs::write(folder.join(format!("file {i}.txt")), text).unwrap();
+        }
+        let to = dir.path().join("to");
+        let (copied, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+        let meter = Meter {
+            copied: &copied,
+            cancel: &cancel,
+        };
+        copy(&from, &to, Some(&meter)).unwrap();
+        assert_eq!(copied.load(Ordering::Relaxed), bytes);
+        for i in 0..200usize {
+            let rest = deep.strip_prefix(&from).unwrap();
+            let folder = if i % 2 == 0 {
+                to.clone()
+            } else {
+                to.join(rest)
+            };
+            let text = std::fs::read_to_string(folder.join(format!("file {i}.txt"))).unwrap();
+            assert_eq!(text.len(), i * 37, "file {i}");
+        }
+
+        // Stopped, it copies nothing more and says so.
+        cancel.store(true, Ordering::Relaxed);
+        let stopped = copy(&from, &dir.path().join("again"), Some(&meter));
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        // A file already there is never replaced.
+        cancel.store(false, Ordering::Relaxed);
+        let (file, there) = (from.join("file 2.txt"), dir.path().join("there.txt"));
+        std::fs::write(&there, "mine").unwrap();
+        assert_eq!(
+            copy(&file, &there, None).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "mine");
     }
 
     #[test]

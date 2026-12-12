@@ -136,8 +136,8 @@ pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
             let inside = folder.join(OsStr::from_bytes(item.name));
             // Folders report no size in bulk, and the journal keeps stamps
             // made with lstat's, so a folder's comes from lstat. Folders are
-            // about one item in ten.
-            let size = if item.kind == Kind::Dir {
+            // about one item in ten. Windows reports a folder's as zero.
+            let size = if cfg!(unix) && item.kind == Kind::Dir {
                 match std::fs::symlink_metadata(&inside) {
                     Ok(meta) => meta.size(),
                     Err(_) => return Ok(()),
@@ -306,6 +306,23 @@ pub fn tally(path: &Path) -> io::Result<(u64, u64)> {
         })?;
     }
     Ok(tally)
+}
+
+/// Whether `file` and the item at `path` are on one volume, where a
+/// `barrier` on one orders it ahead of a change to the other. Windows
+/// names a volume only through an open handle.
+pub(crate) fn same_volume(file: &File, path: &Path) -> bool {
+    #[cfg(unix)]
+    let volumes = (
+        file.metadata().map(|meta| meta.dev()),
+        std::fs::metadata(path).map(|meta| meta.dev()),
+    );
+    #[cfg(windows)]
+    let volumes = (
+        platform::open_file_id(file).map(|id| id.dev),
+        platform::file_id(path).map(|id| id.dev),
+    );
+    matches!(volumes, (Ok(a), Ok(b)) if a == b)
 }
 
 /// Replaces the file at `path` with `bytes` whole. They're written under a
