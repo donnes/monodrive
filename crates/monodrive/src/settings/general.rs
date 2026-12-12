@@ -444,22 +444,32 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![
-            group(
-                "Notifications",
+        let mut notification_rows = vec![row(
+            "Allow notifications",
+            None,
+            self.allow_notifications(p, cx),
+        )];
+        // Linux desktops have no one notifications page to send people to.
+        if cfg!(target_os = "macos") {
+            notification_rows.push(row(
+                "Banners and sounds",
                 None,
-                vec![
-                    row("Allow notifications", None, self.allow_notifications(p, cx)),
-                    row("Banners and sounds", None, self.system_notifications(cx)),
-                ],
-            ),
+                self.system_notifications(cx),
+            ));
+        }
+        vec![
+            group("Notifications", None, notification_rows),
             group(
                 "LocalSend",
                 None,
                 vec![
                     row(
                         "Offers from devices",
-                        Some("Accept or decline from the notification. Plays AirDrop's chime."),
+                        Some(if cfg!(target_os = "macos") {
+                            "Accept or decline from the notification. Plays AirDrop's chime."
+                        } else {
+                            "Accept or decline from the notification."
+                        }),
                         self.notify_toggle(
                             "notify-localsend-offers",
                             "Offers from devices",
