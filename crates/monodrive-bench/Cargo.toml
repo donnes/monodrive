@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The platform, core and workload suites build everywhere, and the archives
-# suite on Linux too; the other Monodrive suites are macOS only. A signed-off
+# The platform, core and workload suites build everywhere, the archives
+# suite on Linux too and the compare suite on Windows too; the other
+# Monodrive suites are macOS only. A signed-off
 # exception to the no-cfg rule (2026-10-30), for this crate alone.
 [dependencies]
 monodrive-core.workspace = true
@@ -24,6 +25,7 @@ rayon = "1"
 unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Threading"] }
 
 [dev-dependencies]

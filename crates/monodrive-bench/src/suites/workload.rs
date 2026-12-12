@@ -112,7 +112,7 @@ fn measured(
 
 fn child(command: &mut Command) -> Result<measure::Sample, String> {
     let (sample, ran) = measure::child(command)?;
-    if ran.success {
+    if ran.success() {
         Ok(sample)
     } else {
         Err(format!("{command:?} failed"))

@@ -172,13 +172,19 @@ fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
 /// doesn't list it. Making one takes an administrator, as `diskpart` does.
 #[cfg(windows)]
 fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
-    let image = fixture.join(IMAGE);
+    vhdx(&fixture.join(IMAGE), "MDBenchTrash", volume)
+}
+
+/// Makes the NTFS VHDX `image`, which grows as it's written, and mounts it
+/// in the folder `mount`, at no drive letter.
+#[cfg(windows)]
+pub(super) fn vhdx(image: &Path, label: &str, mount: &Path) -> Result<(), String> {
     diskpart(
-        &image,
+        image,
         &format!(
-            "create vdisk file=\"{}\" maximum=4096 type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick label=MDBenchTrash\nremove all noerr\nassign mount=\"{}\"\n",
+            "create vdisk file=\"{}\" maximum=4096 type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick label={label}\nremove all noerr\nassign mount=\"{}\"\n",
             image.display(),
-            volume.display()
+            mount.display()
         ),
     )
 }
@@ -212,12 +218,17 @@ pub fn finish(fixture: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 pub fn finish(fixture: &Path) -> Result<(), String> {
-    let image = fixture.join(IMAGE);
+    detach(&fixture.join(IMAGE))
+}
+
+/// Detaches the VHDX `image` a suite attached, if it made one.
+#[cfg(windows)]
+pub(super) fn detach(image: &Path) -> Result<(), String> {
     if !image.exists() {
         return Ok(());
     }
     diskpart(
-        &image,
+        image,
         &format!(
             "select vdisk file=\"{}\"\ndetach vdisk noerr\n",
             image.display()
@@ -528,7 +539,7 @@ pub(super) fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
 /// Monodrive's own copy, links as links, outside what's measured: NTFS has
 /// no clones, and on Linux it clones where the filesystem can.
 #[cfg(not(target_os = "macos"))]
-fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn clone_into(from: &Path, to: &Path) -> Result<(), String> {
     monodrive_core::disk::copy(from, to, None).map_err(io(to))
 }
 
