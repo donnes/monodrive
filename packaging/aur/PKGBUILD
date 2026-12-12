@@ -12,6 +12,7 @@ license=('MIT')
 depends=('glibc' 'gcc-libs' 'glib2' 'hicolor-icon-theme' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
          'ttf-dejavu' 'vulkan-driver' 'vulkan-icd-loader' 'wayland' 'xdg-utils')
 optdepends=('ffmpegthumbnailer: previews of videos'
+            'mpv: playing video and audio in the preview'
             'papers: previews of PDFs'
             'git: the Worktrees page'
             'openssh: SFTP servers')

@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: Donald Silveira <donnes@users.noreply.github.com>
 Installed-Size: @SIZE@
 Depends: libc6 (>= 2.39), libgcc-s1, libfreetype6, libglib2.0-bin, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, libvulkan1, mesa-vulkan-drivers | vulkan-icd, xdg-utils
-Recommends: ffmpegthumbnailer
+Recommends: ffmpegthumbnailer, libmpv2
 Suggests: git, openssh-client
 Section: utils
 Priority: optional

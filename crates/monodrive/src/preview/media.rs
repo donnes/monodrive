@@ -3,7 +3,7 @@
 //! so GPUI keeps the keyboard. GPUI draws the controls in a strip under it.
 
 use crate::native_view::Host;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{App, Bounds, Pixels, Window};
 use monodrive_core::edits::{self, Clip};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -27,8 +27,13 @@ pub struct Player {
 }
 
 impl Player {
+    /// Whether this system can play anything. AVFoundation always can.
+    pub fn available() -> bool {
+        true
+    }
+
     /// Paused at the start. `None` off the main thread, as in tests.
-    pub fn new(path: &Path, video: bool, window: &Window) -> Option<Self> {
+    pub fn new(path: &Path, video: bool, window: &Window, _cx: &App) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         // SAFETY: on the main thread, with a file URL.
