@@ -603,10 +603,9 @@ fn median_of_this(run: &SuiteRun, bench: &str) -> String {
         .map_or_else(|| "–".to_string(), |s| ms(s.median))
 }
 
-/// A suite's results from several machines. They come from separate runs on
-/// different hardware, so there's no verdict, only medians: one table of
-/// what every machine measured, then one per machine of what only its
-/// platform has, such as a Mac's clones or Windows' `CopyFileW`.
+/// A suite's results from several machines, for what every machine measured.
+/// They come from separate runs on different hardware, so there's no verdict,
+/// only medians. Each run's own section above has the rest.
 fn across_machines(page: &mut String, runs: &[&SuiteRun]) {
     let everywhere = |bench: &str| {
         runs.iter()
@@ -630,30 +629,6 @@ fn across_machines(page: &mut String, runs: &[&SuiteRun]) {
         page.push_str("</tr>");
     }
     page.push_str("</table></div>");
-    for run in runs {
-        let only: Vec<&Bench> = run
-            .benches
-            .iter()
-            .filter(|b| !everywhere(&b.bench))
-            .collect();
-        if only.is_empty() {
-            continue;
-        }
-        let _ = write!(
-            page,
-            r#"<h3>Only on {}</h3><div class="panel scroll"><table><tr><th>What</th><th>Median</th></tr>"#,
-            escape(&machine(run))
-        );
-        for bench in only {
-            let _ = write!(
-                page,
-                "<tr><td>{}</td><td>{}</td></tr>",
-                escape(&label(bench)),
-                median_of_this(run, &bench.bench)
-            );
-        }
-        page.push_str("</table></div>");
-    }
 }
 
 pub fn render(results: &Results, judged: &[(Budget, Status)], saved: Option<&Results>) -> String {
@@ -855,7 +830,7 @@ mod tests {
     /// Runs on a Mac and a PC share a table for what both measured, and
     /// each platform's own results get a table of their own.
     #[test]
-    fn machines_share_what_both_measured_and_keep_their_own_apart() {
+    fn machines_are_compared_on_what_all_of_them_measured() {
         use crate::measure::Sample;
         let bench = |id: &str, group: &str| Bench {
             bench: id.into(),
@@ -903,23 +878,9 @@ mod tests {
         };
         let page = render(&results, &[], None);
         let across = &page[page.find("across machines").unwrap()..];
-        let (shared, own) = across.split_once("Only on").unwrap();
         assert!(
-            shared.contains("<th>mac (macOS)</th><th>pc (Windows)</th>"),
-            "{shared}"
-        );
-        assert!(
-            shared.contains("Stat, 1 thread") && !shared.contains("Clone"),
-            "{shared}"
-        );
-        let (mac, pc) = own.split_once("Only on pc (Windows)").unwrap();
-        assert!(
-            mac.starts_with(" mac (macOS)") && mac.contains("Clone a file, 1 thread"),
-            "{mac}"
-        );
-        assert!(
-            pc.contains("Copy a file with CopyFileW, 1 thread") && !pc.contains("Clone"),
-            "{pc}"
+            across.contains("Stat, 1 thread") && !across.contains("Clone"),
+            "{across}"
         );
     }
 

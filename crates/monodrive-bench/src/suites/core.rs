@@ -122,6 +122,8 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
     }
 
     let volume = fixture.join(VOLUME);
+    std::fs::create_dir(&volume).map_err(io(&volume))?;
+    #[cfg(any(target_os = "macos", windows))]
     attach(fixture, &volume)?;
     let masters = volume.join("masters");
     std::fs::create_dir(&masters).map_err(io(&masters))?;
@@ -136,7 +138,7 @@ pub fn prepare(fixture: &Path, seed: u64, tree_entries: usize) -> Result<(), Str
 }
 
 /// The Trash's own volume: a sparse APFS image, kept out of Finder's sidebar
-/// and Spotlight, attached at `volume`.
+/// and Spotlight, attached at the folder `volume`.
 #[cfg(target_os = "macos")]
 fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
     let image = fixture.join(IMAGE);
@@ -154,7 +156,6 @@ fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
         "MonodriveBenchTrash",
         &image_text,
     ])?;
-    std::fs::create_dir(volume).map_err(io(volume))?;
     hdiutil(&[
         "attach",
         "-quiet",
@@ -171,7 +172,6 @@ fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
 /// doesn't list it. Making one takes an administrator, as `diskpart` does.
 #[cfg(windows)]
 fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
-    std::fs::create_dir(volume).map_err(io(volume))?;
     let image = fixture.join(IMAGE);
     diskpart(
         &image,
@@ -181,13 +181,6 @@ fn attach(fixture: &Path, volume: &Path) -> Result<(), String> {
             volume.display()
         ),
     )
-}
-
-/// The home Trash's filesystem is the fixture's, in a folder `round` points
-/// `XDG_DATA_HOME` into.
-#[cfg(target_os = "linux")]
-fn attach(_fixture: &Path, volume: &Path) -> Result<(), String> {
-    std::fs::create_dir(volume).map_err(io(volume))
 }
 
 /// Runs `script` through `diskpart`, from a file beside `image`.

@@ -204,7 +204,7 @@ fn spawns(scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
             Err(error) => Err(format!("{}: {error}", path.display())),
         }
     };
-    let (sample, done) = measure::here(|| (0..SPAWNS).try_for_each(|_| run(binary)));
+    let (sample, done) = measure::here(|| (0..SPAWNS).try_for_each(|_| run(&binary)));
     done?;
     out.push(measured(
         "spawn/same".into(),
@@ -220,7 +220,7 @@ fn spawns(scratch: &Path, out: &mut Vec<Measured>) -> Result<(), String> {
         .map(|i| scratch.join(format!("fresh-{i}{}", std::env::consts::EXE_SUFFIX)))
         .collect();
     for path in &fresh {
-        std::fs::copy(binary, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::copy(&binary, path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let (sample, done) = measure::here(|| fresh.iter().try_for_each(|path| run(path)));
     done?;

@@ -6,7 +6,6 @@ use super::FILE_BYTES;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PRIVILEGE_NOT_HELD, GENERIC_READ, GENERIC_WRITE, HANDLE,
     INVALID_HANDLE_VALUE,
@@ -169,12 +168,9 @@ pub fn remove_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// A program that exits at once.
-pub fn quick_binary() -> &'static Path {
-    static BINARY: OnceLock<PathBuf> = OnceLock::new();
-    BINARY.get_or_init(|| {
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        Path::new(&root).join(r"System32\hostname.exe")
-    })
+pub fn quick_binary() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&root).join(r"System32\hostname.exe")
 }
 
 pub fn write_at_start(file: &std::fs::File, block: &[u8]) -> io::Result<()> {

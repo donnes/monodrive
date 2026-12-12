@@ -168,11 +168,11 @@ pub fn remove_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// A program that exits at once.
-pub fn quick_binary() -> &'static Path {
+pub fn quick_binary() -> std::path::PathBuf {
     if Path::new("/usr/bin/true").exists() {
-        Path::new("/usr/bin/true")
+        "/usr/bin/true".into()
     } else {
-        Path::new("/bin/true")
+        "/bin/true".into()
     }
 }
 
