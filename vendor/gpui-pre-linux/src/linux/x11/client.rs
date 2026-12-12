@@ -1,3 +1,4 @@
+// Modified by Monodrive to put files on the clipboard.
 use anyhow::{Context as _, anyhow};
 use ashpd::WindowIdentifier;
 use calloop::{
@@ -1846,6 +1847,20 @@ impl X11Client {
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
         let mut state = self.0.borrow_mut();
+        // Modified by Monodrive: files go on the clipboard as files.
+        if let [gpui::ClipboardEntry::ExternalPaths(paths)] = item.entries() {
+            state
+                .clipboard
+                .set_paths(
+                    paths.paths(),
+                    clipboard::ClipboardKind::Clipboard,
+                    clipboard::WaitConfig::None,
+                )
+                .context("X11: Failed to write files to clipboard")
+                .log_with_level(log::Level::Debug);
+            state.clipboard_item.replace(item);
+            return;
+        }
         state
             .clipboard
             .set_text(
