@@ -145,7 +145,7 @@ impl Browser {
             };
             self.show_in_pane(&preview, cx);
             self.preview = Some(preview);
-            self.previewing_fetched = true;
+            self.fetched_from = self.pane().read(cx).remote_folder().cloned();
             return;
         }
         if self.quick_look.is_none() {
@@ -444,7 +444,7 @@ impl Browser {
     pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) -> bool {
         // The panel also closes itself, on Esc or its close button.
         let in_panel = std::mem::take(&mut self.in_panel);
-        self.previewing_fetched = false;
+        self.fetched_from = None;
         let open = self.preview.take().is_some()
             && (!in_panel || self.quick_look.as_ref().is_none_or(|panel| panel.is_open()));
         if in_panel && let Some(panel) = &self.quick_look {
@@ -472,8 +472,11 @@ impl Browser {
         if preview.as_ref() == Some(shown) && !moved_pane {
             return;
         }
-        // A server's file stays while its server's folder does.
-        if self.previewing_fetched && !moved_pane && self.pane().read(cx).showing_remote() {
+        // A server's file stays while the folder it came from does.
+        if !moved_pane
+            && self.fetched_from.is_some()
+            && self.pane().read(cx).remote_folder() == self.fetched_from.as_ref()
+        {
             return;
         }
         // Unsaved changes stay on screen wherever the selection or keys go, and

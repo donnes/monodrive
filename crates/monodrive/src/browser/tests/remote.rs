@@ -162,14 +162,39 @@ fn space_on_a_server_file_downloads_it_into_the_pane_preview(cx: &mut TestAppCon
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert_eq!(previewed(cx).as_deref(), Some("remote text"));
-    assert!(in_pane(&browser, cx, |pane, _| pane.preview.is_some()));
+    // Drawn in the server folder's place.
+    assert!(cx.debug_bounds("preview-name").is_some());
+    // Space again plays or pauses there rather than fetching it again.
+    let view = |cx: &mut VisualTestContext| {
+        browser.read_with(cx, |browser, _| {
+            browser
+                .previewing
+                .as_ref()
+                .map(|(_, view)| view.entity_id())
+        })
+    };
+    let open = view(cx);
+    press(cx, "space");
+    cx.run_until_parked();
+    assert_eq!(view(cx), open);
     // It isn't the selection's, so moving the selection keeps it, and Esc
     // closes it.
     press(cx, "up");
     assert_eq!(previewed(cx).as_deref(), Some("remote text"));
     press(cx, "escape");
     assert_eq!(previewed(cx), None);
-    assert!(in_pane(&browser, cx, |pane, _| pane.preview.is_none()));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-name").is_none());
+    // Another of the server's folders closes it.
+    press(cx, "down space");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(previewed(cx).as_deref(), Some("remote text"));
+    press(cx, "cmd-up");
+    cx.run_until_parked();
+    assert!(in_pane(&browser, cx, |pane, _| pane.showing_remote()));
+    assert_eq!(previewed(cx), None);
 }
 
 /// The text on the clipboard.

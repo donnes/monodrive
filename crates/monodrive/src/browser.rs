@@ -284,8 +284,9 @@ pub struct Browser {
     in_panel: bool,
     /// `preview` is in this pane.
     previewing: Option<(gpui::WeakEntity<Pane>, Entity<PreviewView>)>,
-    /// `preview` is a server's file in the pane, not what's selected.
-    previewing_fetched: bool,
+    /// The server folder `preview` came from when it's a file fetched from
+    /// there, not what's selected.
+    fetched_from: Option<monodrive_core::remote::RemotePath>,
     /// A file from a server, downloaded to preview, until the next frame
     /// shows it.
     look_at: Option<PathBuf>,
@@ -521,7 +522,7 @@ impl Browser {
             quick_look: None,
             in_panel: false,
             previewing: None,
-            previewing_fetched: false,
+            fetched_from: None,
             look_at: None,
             fetching: None,
             sidebar: {
@@ -1641,7 +1642,7 @@ impl Render for Browser {
                         if this.drag.active() {
                             return this.spring_now(window, cx);
                         }
-                        if this.pane().read(cx).showing_remote() {
+                        if this.previewing.is_none() && this.pane().read(cx).showing_remote() {
                             return this
                                 .pane()
                                 .update(cx, |pane, cx| pane.remote_open(true, cx));

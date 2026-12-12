@@ -846,7 +846,9 @@ impl Pane {
         use crate::browser::{
             ExtendNext, ExtendPrevious, PageDown, PageUp, ScrollToBottom, ScrollToTop,
         };
+        let preview = self.preview.clone().filter(|view| view.read(cx).ready());
         let body = match &self.remote.listing {
+            _ if let Some(preview) = preview => preview.into_any_element(),
             Listing::Listed if self.remote.entries.is_empty() => {
                 remote_note("This folder is empty.").into_any_element()
             }
