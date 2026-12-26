@@ -121,7 +121,7 @@ pub fn walk_folder(folder: str, how: Walking, say: |u64| -> ()) -> Walked needs 
             if kind == UNREAD {
                 let why = monodrive.read_string(mut rows)
                 short = true
-                if how.keeps { scan.unreadable.push("${plain_path(if name == "" { dir.clone() } else { std.path.join(dir, name) })}: $why") }
+                if how.keeps { scan.unreadable.push("${if name == "" { plain_path(dir) } else { plain_path(std.path.join(dir, name)) }}: $why") }
                 met += 1
                 continue
             }

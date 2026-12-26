@@ -24,7 +24,8 @@ thread waits, decodes or shapes what grows with the user's files.
   callers.
 - **Stopping.** The window's `Dismiss` cancels a request's run. A call underway
   stops where core looks at its `Progress`, and it and every later one fail
-  with `Cancelled`, which ends the lane's work on it. Logic never polls. A scan
+  with `Cancelled`, which ends the lane's work on it, except those that give
+  something back, such as stopping a program (`Ask::releases`). Logic never polls. A scan
   whose findings so far are worth showing takes `Run::scan`'s progress instead:
   `core.Calls.stop` ends it early, and its answer still arrives.
 - **Changing files.** An ask that leads to a change holds the finished
