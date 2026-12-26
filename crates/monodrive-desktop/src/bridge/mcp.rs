@@ -4,8 +4,8 @@
 use super::{Answer, Run, json, lock};
 use crate::service::Pending;
 use monodrive_core::{
-    Origin, edits, localsend,
-    mcp::{Code, Session, ToolError, local},
+    Origin, edits,
+    mcp::{Session, ToolError, local},
     ops, places,
 };
 use serde::{Deserialize, Serialize};
@@ -62,15 +62,6 @@ pub(super) enum Ask {
     Find { name: String, limit: usize },
     /// Searches the session's index, starting it on first use.
     SearchIndex { query: String, limit: usize },
-    /// Looks for nearby LocalSend devices using the session's identity.
-    LocalsendLook { wait_seconds: u64 },
-    /// Sends files or text to a LocalSend device using the session's identity.
-    LocalsendSend {
-        device: localsend::Device,
-        paths: Option<Vec<PathBuf>>,
-        text: Option<String>,
-        pin: Option<String>,
-    },
     /// Why `line` isn't JSON.
     Misread { line: String },
     /// Ejects the volume mounted at `path` for whoever asked.
@@ -171,13 +162,6 @@ struct SearchHit {
 struct SearchResult {
     entries: Vec<SearchHit>,
     error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct WireSent {
-    files: usize,
-    bytes: u64,
-    declined: usize,
 }
 
 /// Runs `ask` over the session `Open` started.
@@ -314,64 +298,6 @@ impl Ask {
                     },
                 };
                 json(&result)
-            }),
-            Self::LocalsendLook { wait_seconds } => with(run, |session| {
-                let outcome = session
-                    .localsend()
-                    .map(|identity| localsend::look(identity, Duration::from_secs(wait_seconds)));
-                tried(outcome)
-            }),
-            Self::LocalsendSend {
-                device,
-                paths,
-                text,
-                pin,
-            } => with(run, |session| {
-                let outcome = (|| -> Result<WireSent, ToolError> {
-                    let outgoing = match (paths, text) {
-                        (Some(paths), None) => localsend::Outgoing::Files(paths),
-                        (None, Some(text)) => localsend::Outgoing::Text(text),
-                        _ => return Err(ToolError::invalid("Pass either paths or text.")),
-                    };
-                    let identity = session.localsend()?;
-                    let sent = localsend::send(
-                        &identity,
-                        &device,
-                        &outgoing,
-                        pin.as_deref(),
-                        |_| {},
-                        &localsend::Cancel::new(),
-                    )
-                    .map_err(|e| {
-                        let code = match &e {
-                            localsend::SendError::Nothing => Code::InvalidArgument,
-                            localsend::SendError::NotFound(_) => Code::NotFound,
-                            localsend::SendError::Declined => Code::PermissionDenied,
-                            localsend::SendError::Pin { .. } => Code::AuthRequired,
-                            localsend::SendError::Busy | localsend::SendError::TooManyTries => {
-                                Code::Busy
-                            }
-                            localsend::SendError::Unreachable(_)
-                            | localsend::SendError::NoAnswer => Code::Unreachable,
-                            localsend::SendError::Cancelled | localsend::SendError::Failed(_) => {
-                                Code::Failed
-                            }
-                        };
-                        let error = ToolError::new(code, e.says(&device.alias));
-                        match e {
-                            localsend::SendError::NotFound(path) => {
-                                error.at(path.display().to_string())
-                            }
-                            _ => error,
-                        }
-                    })?;
-                    Ok(WireSent {
-                        files: sent.files,
-                        bytes: sent.bytes,
-                        declined: sent.declined,
-                    })
-                })();
-                tried(outcome)
             }),
             Self::Misread { line } => {
                 let read = serde_json::from_str::<Value>(&line);

@@ -10,11 +10,13 @@ test "a lane answers in order beside the window, tells every window what they al
         let desk = d.desk
         let requests = std.sync.Channel.unbounded<Request>()
         let waiting = std.sync.Channel.unbounded<Request>()
+        let ls_ch = std.sync.Channel.unbounded<LocalSendActorMsg>()
         let replies = std.sync.Channel.unbounded<Reply>()
         let lanes = Lanes {
             desk, analysis: requests.sink(), scans: waiting.sink(), names: waiting.sink(), plans: waiting.sink(), folders: waiting.sink()
             shares: waiting.sink(), places: waiting.sink(), searches: waiting.sink(), servers: requests.sink(), clouds: waiting.sink()
             saves: requests.sink(), changes: waiting.sink(), previews: waiting.sink(), updates: requests.sink(), launcher: waiting.sink()
+            localsend: ls_ch.sink()
         }
         scope {
             let analysis = fork { work_lane(desk, requests, replies) }
@@ -44,6 +46,7 @@ test "a lane answers in order beside the window, tells every window what they al
         }
         std.sync.Channel.release(move requests)
         std.sync.Channel.release(move waiting)
+        std.sync.Channel.release(move ls_ch)
         std.sync.Channel.release(move replies)
     }
 }
@@ -60,11 +63,13 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
         let folders = std.sync.Channel.unbounded<Request>()
         // Lanes nothing works on, as when each waits for its server.
         let stuck = std.sync.Channel.unbounded<Request>()
+        let ls_ch = std.sync.Channel.unbounded<LocalSendActorMsg>()
         let replies = std.sync.Channel.unbounded<Reply>()
         let lanes = Lanes {
             desk, analysis: stuck.sink(), scans: stuck.sink(), names: stuck.sink(), plans: stuck.sink(), folders: folders.sink()
             shares: stuck.sink(), places: stuck.sink(), searches: stuck.sink(), servers: stuck.sink(), clouds: stuck.sink()
             saves: stuck.sink(), changes: stuck.sink(), previews: stuck.sink(), updates: stuck.sink(), launcher: stuck.sink()
+            localsend: ls_ch.sink()
         }
         let b = browser(1, dir, dir, Settings {})
         b.side.locations = [SidePlace { id: "nas", kind: .Drive, name: "NAS", own: "NAS", path: "/net/nas", network: true }]
@@ -86,6 +91,7 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
         assert stuck.len() == slow.len() + 1 && local != share
         std.sync.Channel.release(move folders)
         std.sync.Channel.release(move stuck)
+        std.sync.Channel.release(move ls_ch)
         std.sync.Channel.release(move replies)
     }
 }

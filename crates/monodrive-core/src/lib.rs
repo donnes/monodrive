@@ -121,7 +121,7 @@ pub fn support_dir() -> Option<std::path::PathBuf> {
 
 /// The installed app's folder in `data_home`, for dev builds to read shared
 /// state from without writing there.
-pub(crate) fn installed_support_dir() -> Option<std::path::PathBuf> {
+pub fn installed_support_dir() -> Option<std::path::PathBuf> {
     Some(data_home()?.join(INSTALLED))
 }
 

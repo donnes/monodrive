@@ -34,6 +34,7 @@ pub enum Ask {
     Changes { ask: ChangesAsk }
     Disk { ask: DiskAsk }
     Files { ask: FilesAsk }
+    LocalSend { ask: LocalSendAsk }
     Markdown { ask: MarkdownAsk }
     Mcp { ask: McpAsk }
     Names { ask: NamesAsk }

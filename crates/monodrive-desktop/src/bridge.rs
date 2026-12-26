@@ -7,6 +7,7 @@ mod browse;
 mod changes;
 mod disk;
 mod files;
+mod localsend;
 mod markdown;
 mod mcp;
 mod names;
@@ -20,7 +21,7 @@ mod sharing;
 mod space;
 
 use crate::{
-    changes as ops_client, localsend,
+    changes as ops_client,
     onboarding::IndexGate,
     platform,
     service::{Event, PagesEvent, Pending, Sender},
@@ -53,6 +54,7 @@ enum Ask {
     Changes { ask: changes::Ask },
     Disk { ask: disk::Ask },
     Files { ask: files::Ask },
+    LocalSend { ask: localsend::Ask },
     Markdown { ask: markdown::Ask },
     Mcp { ask: mcp::Ask },
     Names { ask: names::Ask },
@@ -93,7 +95,7 @@ fn allowed(path: &Path) -> Result<&Path, String> {
 pub(crate) struct Desk {
     replies: Sender,
     gate: Arc<IndexGate>,
-    localsend: Arc<localsend::Service>,
+    localsend: localsend::State,
     settings: settings::State,
     sizes: Arc<Sizes>,
     client: Mutex<Option<ops::Client>>,
@@ -183,14 +185,13 @@ impl Desk {
     pub(crate) fn new(
         replies: Sender,
         gate: Arc<IndexGate>,
-        localsend: Arc<localsend::Service>,
         sizes: Arc<Sizes>,
         window: Arc<AtomicU64>,
     ) -> Self {
         Self {
             replies,
             gate,
-            localsend,
+            localsend: localsend::State::default(),
             settings: settings::State::default(),
             sizes,
             client: Mutex::default(),
@@ -268,6 +269,7 @@ impl Desk {
                 Ask::Changes { ask } => ask.answer(&run),
                 Ask::Disk { ask } => ask.answer(),
                 Ask::Files { ask } => ask.answer(&run),
+                Ask::LocalSend { ask } => ask.answer(&run),
                 Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Mcp { ask } => ask.answer(&run),
                 Ask::Names { ask } => ask.answer(),
@@ -310,6 +312,7 @@ pub(crate) fn open(desk: Arc<Desk>) -> u64 {
 
 pub(crate) fn close(id: u64) {
     if let Some(desk) = lock(&DESKS).remove(&id) {
+        desk.localsend.shutdown();
         for stop in lock(&desk.runs).values() {
             stop.now();
         }
@@ -342,7 +345,6 @@ extern "C" fn monodrive_core_open() -> u64 {
     open(Arc::new(Desk::new(
         Sender::new(|_, _| {}),
         IndexGate::system(),
-        Arc::default(),
         Arc::default(),
         Arc::default(),
     )))

@@ -65,6 +65,13 @@ fn App.add(mut app: App, move here: Location) {
     b.updates = app.windows[0].updates.clone()
     b.updates.popover = false
     b.updates.peek = false
+    b.localsend.alias = app.windows[0].localsend.alias.clone()
+    b.localsend.receiving = app.windows[0].localsend.receiving.clone()
+    b.localsend.devices = app.windows[0].localsend.devices.clone()
+    b.localsend.scanning = app.windows[0].localsend.scanning
+    b.localsend.offers = app.windows[0].localsend.offers.clone()
+    b.localsend.transfers = app.windows[0].localsend.transfers.clone()
+    b.localsend.messages = app.windows[0].localsend.messages.clone()
     b.index_status = app.windows[0].index_status.clone()
     b.load(0, 0)
     app.next += 1
@@ -966,7 +973,7 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>, lanes: Lanes) needs { Nat
     }
 }
 
-fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
     core.Calls.threads(THREADS)
     let desktop = Desktop.open()
     let desk = desktop.desk
@@ -986,10 +993,12 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let for_previews = std.sync.Channel.unbounded<Request>()
     let for_updates = std.sync.Channel.unbounded<Request>()
     let for_launcher = std.sync.Channel.unbounded<Request>()
+    let for_localsend = std.sync.Channel.unbounded<LocalSendActorMsg>()
     let lanes = Lanes {
         desk, analysis: for_analysis.sink(), scans: for_scans.sink(), names: for_names.sink(), plans: for_plans.sink(), folders: for_folders.sink()
         shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink(), clouds: for_clouds.sink()
         saves: for_saves.sink(), changes: for_changes.sink(), previews: for_previews.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
+        localsend: for_localsend.sink()
     }
     scope {
         let analysis = fork { work_lane(desk, for_analysis, replies) }
@@ -1002,15 +1011,20 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         let searches = fork { work_lane(desk, for_searches, replies) }
         let servers = fork { work_lane(desk, for_servers, replies) }
         let clouds = fork { work_lane(desk, for_clouds, replies) }
-        let saves = fork { work_lane(desk, for_saves, replies) }
+        let saves = fork { work_lane_ls(desk, for_saves, replies, move for_localsend.sink()) }
         let changes = fork { work_lane(desk, for_changes, replies) }
         let previews = fork { work_lane(desk, for_previews, replies) }
         let updates = fork { work_lane(desk, for_updates, replies) }
-        let launcher = fork { work_lane(desk, for_launcher, replies) }
+        let launcher = fork { work_lane_ls(desk, for_launcher, replies, move for_localsend.sink()) }
+        let ls_actor = fork { run_localsend_actor(desk, for_localsend, replies) }
+        let ls_pump = fork { pump_localsend_events(desk, move for_localsend.sink()) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
+        let _ = lanes.localsend.try_send(.Shutdown)
         lanes.close()
         saves.join_ok()
         changes.join_ok()
+        ls_actor.join_ok()
+        ls_pump.join_ok()
         desktop.close()
         // A lane can be waiting for Git, which only the process's end stops.
         std.sys.Process.exit(status)
@@ -1043,6 +1057,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     std.sync.Channel.release(move for_previews)
     std.sync.Channel.release(move for_updates)
     std.sync.Channel.release(move for_launcher)
+    std.sync.Channel.release(move for_localsend)
     std.sync.Channel.release(move replies)
     0
 }
@@ -1059,6 +1074,9 @@ priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: La
         app.apply(move reply)
         if app.quit { return 0 }
     }
+    let _ = lanes.localsend.try_send(.FollowSettings {
+        settings: app.windows[0].prefs.clone(), home: app.windows[0].home.clone()
+    })
     app.blurs = Native.desktop_blurs() == 1
     let room = Native.screen_size()
     if room != 0 { app.screen = .Some(ui.Size { w: (room >> 32u64).to_f32(), h: (room & 0xffffffffu64).to_f32() }) }

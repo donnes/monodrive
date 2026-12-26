@@ -1015,23 +1015,66 @@ test "Blood's server and Rust's say the same for worktrees, repos, commands and 
 }
 
 /// Mock `Core` for LocalSend MCP tools so device discovery and send replies are
-/// tested deterministically without touching the network.
-layer MockLocalSendCore(desk: u64, run: u64, m: MadeUp): core.Core needs { core.Calls } {
+/// tested deterministically through Blood's real `ls_look_blocking` and
+/// `ls_send_blocking` without touching the network.
+priv struct MockLsState {
+    events: Vec<core.LsEvent> = []
+}
+
+layer MockLocalSendCore(desk: u64, run: u64, m: MadeUp, move state: std.sync.Mutex<MockLsState>): core.Core needs { core.Calls } {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
-            .Mcp { ask: .LocalsendLook { .. } } => {
-                let devices: Vec<core.McpDevice> = [core.McpDevice {
-                    alias: "Sam's iPhone", fingerprint: "AABBCC11", kind: .Phone
-                    model: .Some("iPhone"), host: "192.168.1.9", port: 53317, https: true
-                }]
-                std.bytes.of_str(std.json.encode(core.Tried.Done { value: move devices }))
+            .LocalSend { ask: .SupportPaths } => std.bytes.of_str(std.json.encode(core.LsSupportPaths {
+                support: .Some("${m.dir}/support"), installed: .None, dev: false
+            }))
+            .LocalSend { ask: .ComputerName } => std.bytes.of_str("\"TestBox\"")
+            .LocalSend { ask: .LocalInterfaces } => std.bytes.of_str("[[\"en0\",\"192.168.1.2\"]]")
+            .LocalSend { ask: .StartMulticast { .. } | .StopMulticast { .. } | .StopProbe { .. } | .ForgetCancel { .. } } => std.bytes.of_str("true")
+            .LocalSend { ask: .ProbeHosts { scan_id, .. } } => {
+                state.with { mut s =>
+                    s.events.push(.ProbeHit {
+                        scan_id, host: "192.168.1.9", port: 53317
+                        info: core.LsPeerInfo { alias: "Sam's iPhone", fingerprint: "AABBCC11", kind: .Phone, model: .Some("iPhone") }
+                    })
+                    s.events.push(.ProbeDone { scan_id })
+                }
+                std.bytes.of_str("true")
             }
-            .Mcp { ask: .LocalsendSend { text: .Some(_), .. } } => std.bytes.of_str(std.json.encode(core.Tried.Done {
-                value: core.WireSent { files: 1, bytes: 5, declined: 0 }
-            }))
-            .Mcp { ask: .LocalsendSend { .. } } => std.bytes.of_str(std.json.encode(core.Tried.Done {
-                value: core.WireSent { files: 2, bytes: 42, declined: 1 }
-            }))
+            .LocalSend { ask: .CheckDevice { check_id, .. } } => {
+                state.with { mut s =>
+                    s.events.push(.Checked {
+                        check_id, info: .Some(core.LsPeerInfo { alias: "Sam's iPhone", fingerprint: "AABBCC11", kind: .Phone, model: .Some("iPhone") })
+                    })
+                }
+                std.bytes.of_str("true")
+            }
+            .LocalSend { ask: .PrepareUpload { op_id, files, .. } } => {
+                let is_msg = files.len() == 1 && files[0].preview.is_some()
+                state.with { mut s =>
+                    if is_msg {
+                        s.events.push(.Prepared { op_id, outcome: .Ok { status: 204, session_id: .None, files: [] } })
+                    } else {
+                        // Accept the first 2 files and decline the 3rd.
+                        let accepted: Vec<core.Pair<str, str>> = [
+                            core.Pair { a: files[0].id.clone(), b: "t0" }
+                            core.Pair { a: files[1].id.clone(), b: "t1" }
+                        ]
+                        s.events.push(.Prepared { op_id, outcome: .Ok { status: 200, session_id: .Some("sess-1"), files: move accepted } })
+                    }
+                }
+                std.bytes.of_str("true")
+            }
+            .LocalSend { ask: .UploadFile { op_id, .. } } => {
+                state.with { mut s => s.events.push(.Uploaded { op_id, error: .None }) }
+                std.bytes.of_str("true")
+            }
+            .LocalSend { ask: .NextEvent { .. } } => {
+                let next: Option<core.LsEvent> = state.with { mut s =>
+                    let removed = try s.events.remove(0)
+                    if removed is .Ok(ev) { .Some(move ev) } else { .None }
+                }
+                std.bytes.of_str(std.json.encode(next))
+            }
             _ => { provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? } }
         }
     }
@@ -1043,11 +1086,14 @@ test "LocalSend MCP tools list devices, remember fingerprints case-insensitively
         defer std.r#test.TempDir.close(move tmp)?
         let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
         m.file("support/settings.json", "{\"localsend\":true}")?
-        m.file("home/doc.txt", "hello")?
+        m.file("home/a.txt", "012345678901234567890")?
+        m.file("home/b.txt", "012345678901234567890")?
+        m.file("home/c.txt", "declined")?
         let desk = core.Calls.open()
         defer core.Calls.close(desk)
         core.Calls.begin(desk, 1)
-        provide { MockLocalSendCore(desk, 1, m) } {
+        let mock_state = std.sync.Mutex.new(MockLsState {})
+        provide { MockLocalSendCore(desk, 1, m, move mock_state) } {
             let session = McpSession.open(.Some(.All))?
             let listed = session.handle(call_line("localsend_devices", "{\"wait_seconds\":1}"))? ?? ""
             assert listed.contains("Sam's iPhone (phone, iPhone) AABBCC11") && listed.contains("\"port\":53317")
@@ -1055,10 +1101,10 @@ test "LocalSend MCP tools list devices, remember fingerprints case-insensitively
             let sent_text = session.handle(call_line("localsend_send", "{\"fingerprint\":\"aabbcc11\",\"text\":\"hello\"}"))? ?? ""
             assert sent_text.contains("Sent the text to Sam's iPhone.") && sent_text.contains("\"to\":\"Sam's iPhone\"")
 
-            let sent_files = session.handle(call_line("localsend_send", "{\"fingerprint\":\"AABBCC11\",\"paths\":[\"${m.home}/doc.txt\"]}"))? ?? ""
+            let sent_files = session.handle(call_line("localsend_send", "{\"fingerprint\":\"AABBCC11\",\"paths\":[\"${m.home}/a.txt\",\"${m.home}/b.txt\",\"${m.home}/c.txt\"]}"))? ?? ""
             assert sent_files.contains("Sent 2 files (42 bytes) to Sam's iPhone, 1 declined.")
 
-            let both = session.handle(call_line("localsend_send", "{\"fingerprint\":\"AABBCC11\",\"paths\":[\"${m.home}/doc.txt\"],\"text\":\"hi\"}"))? ?? ""
+            let both = session.handle(call_line("localsend_send", "{\"fingerprint\":\"AABBCC11\",\"paths\":[\"${m.home}/a.txt\"],\"text\":\"hi\"}"))? ?? ""
             assert both.contains("Pass either paths or text.") && both.contains("invalid_argument")
 
             let neither = session.handle(call_line("localsend_send", "{\"fingerprint\":\"AABBCC11\"}"))? ?? ""

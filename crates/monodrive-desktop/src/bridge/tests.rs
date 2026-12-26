@@ -8,7 +8,6 @@ pub(super) fn desk() -> Desk {
         IndexGate::system(),
         Arc::default(),
         Arc::default(),
-        Arc::default(),
     )
 }
 

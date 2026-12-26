@@ -20,6 +20,8 @@ struct McpSession {
     client: Option<str> = .None
     /// What dry runs planned, oldest first, so a confirm runs only that.
     plans: Vec<KeptPlan> = []
+    /// This computer's LocalSend identity, loaded on the first LocalSend tool.
+    localsend_id: Option<core.LsIdentity> = .None
     /// The LocalSend devices this session listed, which it may send to.
     nearby: Vec<core.McpDevice> = []
     /// Read on the first request that needs them, since their schemas are

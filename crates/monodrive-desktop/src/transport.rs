@@ -1,5 +1,4 @@
 use crate::bridge::{self, Desk};
-use crate::localsend;
 use crate::service::{Event, Request, Sender, Shared, Task, Worker};
 use serde::Serialize;
 use std::{
@@ -92,7 +91,6 @@ struct Desktop {
     network: Queue,
     launcher: Queue,
     analysis: Queue,
-    localsend: Arc<localsend::Service>,
     replies: mpsc::Receiver<Vec<u8>>,
     pending: Option<Vec<u8>>,
     running: HashMap<u64, Weak<AtomicBool>>,
@@ -117,7 +115,6 @@ impl Desktop {
         let core = Arc::new(Desk::new(
             sender.clone(),
             Arc::clone(&shared.gate),
-            Arc::clone(&shared.localsend),
             Arc::clone(&shared.sizes),
             window.clone(),
         ));
@@ -133,7 +130,6 @@ impl Desktop {
             analysis: Queue::open("analysis", sender.clone(), &shared)?,
             launcher: Queue::open("launch", sender.clone(), &shared)?,
             network: Queue::open("servers", sender, &shared)?,
-            localsend: Arc::clone(&shared.localsend),
             replies,
             pending: None,
             running: HashMap::new(),
@@ -177,13 +173,7 @@ impl Desktop {
             | Task::Finder { .. }
             | Task::Feedback { .. }
             | Task::QuickLook { .. }
-            | Task::Notify { .. }
-            | Task::LocalSend {
-                task:
-                    localsend::Task::ChooseFiles { .. }
-                    | localsend::Task::ChooseFolder
-                    | localsend::Task::ReadPicture { .. },
-            } => &self.launcher,
+            | Task::Notify { .. } => &self.launcher,
             Task::SettingsOp { .. }
             | Task::Picture { .. }
             | Task::PdfPage { .. }
@@ -227,7 +217,6 @@ impl Desktop {
 
     fn close(self) {
         bridge::close(self.desk);
-        self.localsend.shutdown();
         for request in self.running.values() {
             cancel_request(request);
         }

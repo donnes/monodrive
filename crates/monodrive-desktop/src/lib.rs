@@ -13,7 +13,6 @@ mod edits;
 mod feedback;
 mod file_icons;
 mod finder;
-mod localsend;
 mod media;
 mod notify;
 mod onboarding;

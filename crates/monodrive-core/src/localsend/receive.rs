@@ -669,7 +669,7 @@ pub struct Receiver {
     identity: Arc<Identity>,
     inbox: Arc<Inbox>,
     server: Arc<ServerHandle>,
-    discovery: Arc<discovery::DiscoveryHandle>,
+    discovery: Option<Arc<discovery::DiscoveryHandle>>,
     stops: Vec<oneshot::Sender<()>>,
     port: u16,
 }
@@ -685,13 +685,26 @@ impl Receiver {
         pin: Option<String>,
         tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Receiver, Unstarted> {
+        Self::start_on(identity, save_to, pin, PORT, true, tell)
+    }
+
+    /// Starts receiving on `port` (0 for an ephemeral port), with optional
+    /// multicast discovery. Used with `port = 0, discover = false` in tests.
+    pub fn start_on(
+        identity: Arc<Identity>,
+        save_to: PathBuf,
+        pin: Option<String>,
+        port: u16,
+        discover: bool,
+        tell: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Receiver, Unstarted> {
         let inbox = Inbox::new(identity.fingerprint.clone(), save_to, tell);
         runtime().block_on(async {
             let (events, mut hearing) = mpsc::channel(64);
             let mut stops = Vec::new();
             let (stop, stopped) = oneshot::channel();
             let started = start_with_port(
-                PORT,
+                port,
                 Some(identity.tls()),
                 identity.info(),
                 None,
@@ -724,45 +737,62 @@ impl Receiver {
             };
             let port = server.port();
 
-            let (found, mut finding) = mpsc::channel(64);
-            let (stop, stopped) = oneshot::channel();
-            stops.push(stop);
-            let discovery = Arc::new(
-                discovery::start(
-                    DiscoveryConfig {
-                        group: localsend::multicast::DEFAULT_MULTICAST_GROUP,
-                        group_v6: Some(localsend::multicast::DEFAULT_MULTICAST_GROUP_V6),
-                        port: PORT,
-                        interface_filter: Default::default(),
-                        device: identity.multicast(port),
-                        identity: identity.device_identity(),
-                        timeout: discovery::DEFAULT_DISCOVERY_TIMEOUT,
-                        event_tx: Some(found),
-                    },
-                    stopped,
-                )
-                .await,
-            );
+            let discovery = if discover {
+                let (found, mut finding) = mpsc::channel(64);
+                let (stop, stopped) = oneshot::channel();
+                stops.push(stop);
+                let discovery = Arc::new(
+                    discovery::start(
+                        DiscoveryConfig {
+                            group: localsend::multicast::DEFAULT_MULTICAST_GROUP,
+                            group_v6: Some(localsend::multicast::DEFAULT_MULTICAST_GROUP_V6),
+                            port: PORT,
+                            interface_filter: Default::default(),
+                            device: identity.multicast(port),
+                            identity: identity.device_identity(),
+                            timeout: discovery::DEFAULT_DISCOVERY_TIMEOUT,
+                            event_tx: Some(found),
+                        },
+                        stopped,
+                    )
+                    .await,
+                );
+                let inbox_ = inbox.clone();
+                tokio::spawn(async move {
+                    while let Some(event) = finding.recv().await {
+                        if let DiscoveryEvent::Discovered { device }
+                        | DiscoveryEvent::Updated { device } = event
+                            && let Some(device) = seen(&inbox_, device)
+                        {
+                            (inbox_.tell)(Event::Seen(device));
+                        }
+                    }
+                });
+                let discovery_ = discovery.clone();
+                tokio::spawn(async move { discovery_.announce().await });
+                Some(discovery)
+            } else {
+                None
+            };
 
             let (inbox_, discovery_) = (inbox.clone(), discovery.clone());
             tokio::spawn(async move {
                 while let Some(event) = hearing.recv().await {
-                    if let ServerEventV2::Register { ip, info } = &event {
-                        discovery_
-                            .observe_inbound(DiscoveredDevice {
-                                alias: info.alias.clone(),
-                                version: info.version.clone(),
-                                device_model: info.device_model.clone(),
-                                device_type: info.device_type.clone(),
-                                fingerprint: info.fingerprint.clone(),
-                                channel: discovery::DeviceChannel::Http(discovery::HttpChannel {
-                                    host: ip.to_string(),
-                                    port: info.port,
-                                    protocol: info.protocol,
-                                }),
-                                download: info.download,
-                            })
-                            .await;
+                    if let (ServerEventV2::Register { ip, info }, Some(d)) = (&event, &discovery_) {
+                        d.observe_inbound(DiscoveredDevice {
+                            alias: info.alias.clone(),
+                            version: info.version.clone(),
+                            device_model: info.device_model.clone(),
+                            device_type: info.device_type.clone(),
+                            fingerprint: info.fingerprint.clone(),
+                            channel: discovery::DeviceChannel::Http(discovery::HttpChannel {
+                                host: ip.to_string(),
+                                port: info.port,
+                                protocol: info.protocol,
+                            }),
+                            download: info.download,
+                        })
+                        .await;
                     }
                     if let ServerEventV2::ListenerFailed { .. } = &event {
                         let _ = RECEIVING_ON.compare_exchange(
@@ -775,20 +805,9 @@ impl Receiver {
                     inbox_.handle(event);
                 }
             });
-            let inbox_ = inbox.clone();
-            tokio::spawn(async move {
-                while let Some(event) = finding.recv().await {
-                    if let DiscoveryEvent::Discovered { device }
-                    | DiscoveryEvent::Updated { device } = event
-                        && let Some(device) = seen(&inbox_, device)
-                    {
-                        (inbox_.tell)(Event::Seen(device));
-                    }
-                }
-            });
-            let discovery_ = discovery.clone();
-            tokio::spawn(async move { discovery_.announce().await });
-            RECEIVING_ON.store(port, Ordering::Relaxed);
+            if discover {
+                RECEIVING_ON.store(port, Ordering::Relaxed);
+            }
             Ok(Receiver {
                 identity,
                 inbox,
@@ -806,8 +825,9 @@ impl Receiver {
 
     /// Tells devices nearby this Mac is here, which they answer.
     pub fn announce(&self) {
-        let discovery = self.discovery.clone();
-        runtime().spawn(async move { discovery.announce().await });
+        if let Some(discovery) = self.discovery.clone() {
+            runtime().spawn(async move { discovery.announce().await });
+        }
     }
 
     /// Accepts or declines offer `id`. Accepting reads and makes folders,
@@ -851,7 +871,9 @@ impl Receiver {
         let (server, discovery) = (self.server.clone(), self.discovery.clone());
         runtime().block_on(async move {
             server.wait_stopped().await;
-            discovery.wait_stopped().await;
+            if let Some(discovery) = discovery {
+                discovery.wait_stopped().await;
+            }
         });
     }
 

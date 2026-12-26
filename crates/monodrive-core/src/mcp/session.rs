@@ -78,6 +78,7 @@ pub struct Session {
     /// Each opened on the first tool that needs it; each session its own.
     pub(super) remote: Connections,
     /// This Mac's LocalSend identity, read on the first LocalSend tool.
+    #[cfg(feature = "rules")]
     localsend: Option<Arc<crate::localsend::Identity>>,
     /// The LocalSend devices this session listed, which it may send to.
     #[cfg(feature = "rules")]
@@ -149,6 +150,7 @@ impl Session {
             previews: Vec::new(),
             #[cfg(feature = "rules")]
             git: None,
+            #[cfg(feature = "rules")]
             localsend: None,
             #[cfg(feature = "rules")]
             nearby: Vec::new(),
@@ -519,6 +521,7 @@ impl Session {
         }
     }
 
+    #[cfg(feature = "rules")]
     pub fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
         if let Some(identity) = &self.localsend {
             return Ok(identity.clone());

@@ -167,14 +167,7 @@ impl Ask {
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                drop(was);
-                if run
-                    .desk
-                    .localsend
-                    .follow_settings(&saved, &run.desk.replies)
-                {
-                    run.desk.replies.post(0, Event::PlacesChanged);
-                }
+                let _ = (was, saved);
                 json(&true)
             }
             Self::Remember { support, session } => {

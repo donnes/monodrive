@@ -1,7 +1,7 @@
 namespace monodrive
 
-/// The lanes' threads and the window's.
-const THREADS: u64 = 16
+/// The lanes' threads, LocalSend's actor + event pump, and the window's.
+const THREADS: u64 = 18
 
 /// Where requests go. Blood answers some itself, away from the window's
 /// thread: a lane takes one at a time, in order, so what waits on the same
@@ -31,10 +31,12 @@ linear struct Lanes {
     updates: std.sync.Sink<Request>
     /// What opens another app or a dialog.
     launcher: std.sync.Sink<Request>
+    /// App-wide LocalSend state task.
+    localsend: std.sync.Sink<LocalSendActorMsg>
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, updates, launcher } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, updates, launcher, localsend } = move lanes
     std.sync.Sink.release(move analysis)
     std.sync.Sink.release(move scans)
     std.sync.Sink.release(move names)
@@ -50,6 +52,7 @@ fn Lanes.close(move lanes: Lanes) {
     std.sync.Sink.release(move previews)
     std.sync.Sink.release(move updates)
     std.sync.Sink.release(move launcher)
+    std.sync.Sink.release(move localsend)
 }
 
 /// False when nothing took `request`.
@@ -87,8 +90,11 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
         .CloudSpace => queue(lanes.desk, lanes.clouds, request)
         .Change { .. } | .Jobs | .Restorable { .. } | .Pages { task: .OverviewClean { .. } | .OverviewTrashRow { .. } } => queue(lanes.desk, lanes.changes, request)
         .Details { .. } => queue(lanes.desk, lanes.previews, request)
-        .Share { .. } | .Pages { task: .CloudDownload { .. } | .CloudProgress { .. } | .CloudRemove { .. } | .OverviewRemoveDownload { .. } } =>
+        .Share { .. } | .Pages { task: .CloudDownload { .. } | .CloudProgress { .. } | .CloudRemove { .. } | .OverviewRemoveDownload { .. } }
+        | .LocalSend { task: .ChooseFiles { .. } | .ChooseFolder | .ReadPicture { .. } } =>
             queue(lanes.desk, lanes.launcher, request)
+        .LocalSend { task } =>
+            lanes.localsend.try_send(.Task { reply_id: request.id, task: task.clone() }) is .Ok(_)
         _ => submit(request)
     }
 }
@@ -110,6 +116,78 @@ fn work_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.C
             core.Calls.end(desk, id)
             post(desk, replies, id, move last)
         }
+    }
+}
+
+/// Like `work_lane`, forwarding settings updates and dialog/clipboard results
+/// to the LocalSend actor task.
+fn work_lane_ls(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, move to_localsend: std.sync.Sink<LocalSendActorMsg>) needs { core.Calls, std.sys.Clock } {
+    loop {
+        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => break }
+        let id = request.id
+        provide { core.Native(desk, id) } {
+            let last = match request.task {
+                .Settings { settings } => {
+                    let res = answer(.Settings { settings: settings.clone() }) { move event =>
+                        let to = if event.for_all() { 0u64 } else { id }
+                        post(desk, replies, to, move event)
+                    }
+                    if res is .Done {
+                        let got_env = try core.env()
+                        let home = if got_env is .Ok(env) { env.home } else { "" }
+                        let _ = to_localsend.try_send(.FollowSettings { settings: move settings, home })
+                    }
+                    move res
+                }
+                .LocalSend { task } => answer_localsend_launcher(task, to_localsend)
+                other => answer(other) { move event =>
+                    let to = if event.for_all() { 0u64 } else { id }
+                    post(desk, replies, to, move event)
+                }
+            }
+            core.Calls.end(desk, id)
+            post(desk, replies, id, move last)
+        }
+    }
+    std.sync.Sink.release(move to_localsend)
+}
+
+priv fn answer_localsend_launcher(task: LocalSendTask, to_localsend: std.sync.Sink<LocalSendActorMsg>) -> Event needs { core.Core, std.sys.Clock } {
+    try {
+        match task {
+            .ChooseFiles { device } => {
+                if core.choose_paths(core.ChooseOptions { files: true, directories: true, multiple: true, prompt: "Send" })? is .Some(paths) && !paths.is_empty() {
+                    let _ = to_localsend.try_send(.Task {
+                        reply_id: 0, task: .Send { device: device.clone(), outgoing: .Files { paths: move paths }, pin: .None }
+                    })
+                }
+                .Done
+            }
+            .ChooseFolder => {
+                if core.choose_paths(core.ChooseOptions { files: false, directories: true, multiple: false, prompt: "Choose" })? is .Some(paths) && !paths.is_empty() {
+                    .LocalSend { event: .FolderChosen { path: paths[0].clone() } }
+                } else { .Done }
+            }
+            .ReadPicture { hold } => {
+                let pic = core.ls_read_clipboard_picture()?
+                match pic {
+                    .Some((ext, bytes)) => {
+                        let name = clipboard_picture_name(ext)
+                        let size = bytes.len()
+                        let _ = to_localsend.try_send(.SetPicture { picture: .Some((name.clone(), move bytes)) })
+                        .LocalSend { event: .PictureRead { picture: .Some(.Picture { name: move name, bytes: size }), hold } }
+                    }
+                    .None => {
+                        let _ = to_localsend.try_send(.SetPicture { picture: .None })
+                        .LocalSend { event: .PictureRead { picture: .None, hold } }
+                    }
+                }
+            }
+            _ => .Done
+        }
+    } catch {
+        core.Failure.Said(error) => .Failed { error }
+        core.Failure.Cancelled => .Done
     }
 }
 

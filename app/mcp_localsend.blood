@@ -111,9 +111,59 @@ fn find_nearby_device(nearby: Vec<core.McpDevice>, fingerprint: str) -> Option<c
     .None
 }
 
-fn run_localsend_devices(mut session: McpSession, args: LocalsendDevicesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+priv fn mcp_kind_from_ls(kind: core.LsKind) -> core.McpDeviceKind {
+    match kind {
+        .Phone => .Phone
+        .Computer => .Computer
+        .Browser => .Browser
+        .Headless => .Headless
+        .Server => .Server
+    }
+}
+
+priv fn ls_kind_from_mcp(kind: core.McpDeviceKind) -> core.LsKind {
+    match kind {
+        .Phone => .Phone
+        .Computer => .Computer
+        .Browser => .Browser
+        .Headless => .Headless
+        .Server => .Server
+    }
+}
+
+priv fn mcp_device_from_ls(d: core.LsDevice) -> core.McpDevice {
+    core.McpDevice {
+        alias: d.alias.clone(), fingerprint: d.fingerprint.clone(), kind: mcp_kind_from_ls(d.kind)
+        model: d.model.clone(), host: d.host.clone(), port: d.port, https: d.https
+    }
+}
+
+priv fn ls_device_from_mcp(d: core.McpDevice) -> core.LsDevice {
+    core.LsDevice {
+        alias: d.alias.clone(), fingerprint: d.fingerprint.clone(), kind: ls_kind_from_mcp(d.kind)
+        model: d.model.clone(), host: d.host.clone(), port: d.port, https: d.https
+    }
+}
+
+priv fn session_localsend_identity(mut session: McpSession) -> core.LsIdentity needs { core.Core } fails { ToolError, core.Failure } {
+    if session.localsend_id is .Some(id) { return id.clone() }
+    let loaded = try { core.ls_load_user_identity()? } catch {
+        core.Failure.Said(why) => fail ToolError.from_service(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    session.localsend_id = .Some(loaded.clone())
+    move loaded
+}
+
+fn run_localsend_devices(mut session: McpSession, args: LocalsendDevicesArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let wait = if args.wait_seconds < 1 { 1u64 } else if args.wait_seconds > 10 { 10u64 } else { args.wait_seconds }
-    let devices = core.settled(core.session_localsend_look(wait)?)?
+    let identity = session_localsend_identity(mut session)?
+    let found = try { core.ls_look_blocking(identity, wait)? } catch {
+        core.Failure.Said(why) => fail ToolError.from_service(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    let devices: Vec<core.McpDevice> = []
+    for d in found { devices.push(mcp_device_from_ls(d)) }
     remember_localsend_devices(mut session.nearby, devices)
     let text = if devices.is_empty() {
         "No LocalSend device answered. A device needs LocalSend open on this network. If one has, macOS may be blocking Local Network access for the app that started this agent (System Settings > Privacy & Security > Local Network).\n"
@@ -165,17 +215,35 @@ fn localsend_send_tool() -> ToolSpec {
     }
 }
 
-fn run_localsend_send(session: McpSession, args: LocalsendSendArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_localsend_send(mut session: McpSession, args: LocalsendSendArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let .Some(device) = find_nearby_device(session.nearby, args.fingerprint) else {
         fail ToolError.new(.NotFound, "No device with fingerprint ${args.fingerprint} was listed in this session. localsend_devices lists them.")
     }
-    let (paths, text): (Option<Vec<str>>, Option<str>) = match (args.paths, args.text) {
-        (.Some(given), .None) => (.Some(OwnTool.LocalsendSend.local(given)?), .None)
-        (.None, .Some(msg)) => (.None, .Some(msg.clone()))
+    let (outgoing, is_text): (core.LsOutgoing, bool) = match (args.paths, args.text) {
+        (.Some(given), .None) => (.Files { paths: OwnTool.LocalsendSend.local(given)? }, false)
+        (.None, .Some(msg)) => (.Text { text: msg.clone() }, true)
         _ => fail ToolError.new(.InvalidArgument, "Pass either paths or text.")
     }
-    let sent = core.settled(core.session_localsend_send(device, paths, text, args.pin)?)?
-    let reply_text = if text.is_some() {
+    let identity = session_localsend_identity(mut session)?
+    let sent = try {
+        core.ls_send_blocking(identity, ls_device_from_mcp(device), outgoing, args.pin)?
+    } catch {
+        err => {
+            let code: ErrorCode = match err {
+                .Nothing => .InvalidArgument
+                .NotFound { .. } => .NotFound
+                .Declined => .PermissionDenied
+                .Pin { .. } => .AuthRequired
+                .Busy | .TooManyTries => .Busy
+                .Unreachable { .. } | .NoAnswer => .Unreachable
+                .Cancelled | .Failed { .. } => .Failed
+            }
+            let tool_err = ToolError.new(code, err.says(device.alias))
+            if err is .NotFound { path } { tool_err = tool_err.at(path) }
+            fail move tool_err
+        }
+    }
+    let reply_text = if is_text {
         "Sent the text to ${device.alias}.\n"
     } else {
         let declined = if sent.declined == 0 { "" } else { ", ${sent.declined} declined" }

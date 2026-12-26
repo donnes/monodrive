@@ -2,30 +2,49 @@
 //! theirs, through LocalSend's own protocol core (v2.2). The window and the
 //! MCP server both call this.
 
+#[cfg(feature = "rules")]
 mod messages;
+#[cfg(feature = "rules")]
 mod nearby;
+#[cfg(feature = "rules")]
 mod receive;
+#[cfg(feature = "rules")]
 mod send;
+pub mod wire;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 mod tests;
 
+#[cfg(feature = "rules")]
 pub use messages::{KEPT, Message, Messages};
+#[cfg(feature = "rules")]
 pub use nearby::{Nearby, look, merged};
+#[cfg(feature = "rules")]
 pub use receive::{Ended, Event, Offer, Receiver, Unstarted};
+#[cfg(feature = "rules")]
 pub use send::{Cancel, Outgoing, Progress, SendError, Sent, Update, send, spawn_send};
 
+#[cfg(feature = "rules")]
 use localsend::discovery::DeviceIdentity;
+#[cfg(feature = "rules")]
 use localsend::http::client::LsHttpClientV2;
+#[cfg(feature = "rules")]
 use localsend::http::dto_v2::RegisterDtoV2;
+#[cfg(feature = "rules")]
 use localsend::http::server::TlsConfig;
+#[cfg(feature = "rules")]
 use localsend::http::state::ClientInfo;
+#[cfg(feature = "rules")]
 use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType};
+#[cfg(feature = "rules")]
 use localsend::multicast::MulticastDevice;
+#[cfg(feature = "rules")]
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::OnceLock;
+#[cfg(feature = "rules")]
 use std::sync::atomic::{AtomicU16, Ordering};
+#[cfg(feature = "rules")]
 use std::time::Duration;
 
 /// The port LocalSend listens and announces on.
@@ -33,6 +52,7 @@ pub const PORT: u16 = localsend::multicast::DEFAULT_PORT;
 
 /// What other devices show under this computer's name, matching LocalSend's
 /// own app.
+#[cfg(feature = "rules")]
 const MODEL: &str = if cfg!(target_os = "macos") {
     "macOS"
 } else if cfg!(target_os = "linux") {
@@ -44,6 +64,7 @@ const MODEL: &str = if cfg!(target_os = "macos") {
 };
 
 /// How this computer introduces itself to LocalSend peers.
+#[cfg(feature = "rules")]
 fn device_alias(computer: &str) -> String {
     format!("{computer} · Monodrive")
 }
@@ -51,6 +72,7 @@ fn device_alias(computer: &str) -> String {
 /// This computer as LocalSend knows it: a self-signed certificate whose SHA-256
 /// fingerprint identifies it. The window, dev builds and every MCP server share
 /// one, so peers see one device.
+#[cfg(feature = "rules")]
 pub struct Identity {
     /// How other devices see this computer.
     pub alias: String,
@@ -59,6 +81,7 @@ pub struct Identity {
     key_pem: String,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Serialize, Deserialize)]
 struct Saved {
     cert_pem: String,
@@ -66,6 +89,7 @@ struct Saved {
     fingerprint: String,
 }
 
+#[cfg(feature = "rules")]
 impl Identity {
     /// The identity in the support folder, made there on first use. A dev build
     /// reads the installed app's certificate when one exists, so running dev
@@ -125,7 +149,7 @@ impl Identity {
             fingerprint: made.fingerprint,
         };
         let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-        match publish(&path, &bytes) {
+        match publish_private(&path, &bytes) {
             Ok(()) => Ok(Identity {
                 alias,
                 fingerprint: saved.fingerprint,
@@ -210,7 +234,7 @@ impl Identity {
 
 /// Writes `bytes` beside `path` and moves them there whole, never over
 /// another identity.
-fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn publish_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let staging = path.with_extension(format!("json.{}", std::process::id()));
     write_private(&staging, bytes)?;
     crate::disk::rename_new(&staging, path).inspect_err(|_| {
@@ -220,6 +244,33 @@ fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         )]
         let _ = std::fs::remove_file(&staging);
     })
+}
+
+/// Writes `bytes` privately beside `path` and atomically replaces `path`.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let staging = path.with_extension(format!("json.{}", std::process::id()));
+    write_private(&staging, bytes)?;
+    std::fs::rename(&staging, path).inspect_err(|_| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "our own temporary staging copy before rename"
+        )]
+        let _ = std::fs::remove_file(&staging);
+    })
+}
+
+/// What Gatekeeper reads to ask before an app or script from the network
+/// first runs.
+pub fn quarantine(path: &Path) {
+    use crate::os_ext::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let value = format!("0081;{now:08x};Monodrive;");
+    let _ = crate::disk::set_xattr(&path, c"com.apple.quarantine", value.as_bytes());
 }
 
 /// The key never leaves this account.
@@ -275,6 +326,7 @@ pub fn computer_name() -> String {
 }
 
 /// A device that answered, as LocalSend describes it.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Device {
     pub alias: String,
@@ -291,6 +343,7 @@ pub struct Device {
     pub https: bool,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -301,6 +354,7 @@ pub enum Kind {
     Server,
 }
 
+#[cfg(feature = "rules")]
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
@@ -323,6 +377,7 @@ impl Kind {
     }
 }
 
+#[cfg(feature = "rules")]
 impl Device {
     fn protocol(&self) -> ProtocolType {
         if self.https {
@@ -340,6 +395,7 @@ impl Device {
 
 /// What a peer says about itself, cut to one short line: it reaches the
 /// window and agents as it is.
+#[cfg(feature = "rules")]
 fn tidy(text: &str) -> String {
     let line: String = text
         .chars()
@@ -353,10 +409,12 @@ fn tidy(text: &str) -> String {
 }
 
 /// The port this process receives on, 0 while it isn't.
+#[cfg(feature = "rules")]
 static RECEIVING_ON: AtomicU16 = AtomicU16::new(0);
 
 /// Where this Mac takes files, which a send tells the receiver so it can
 /// list this Mac.
+#[cfg(feature = "rules")]
 fn receiving_on() -> Option<u16> {
     match RECEIVING_ON.load(Ordering::Relaxed) {
         0 => None,
@@ -381,6 +439,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 /// What's useful to say when a peer didn't answer. macOS answers "No route
 /// to host" when Local Network access is off for the process, which for an
 /// agent's server is whichever app started the agent.
+#[cfg(feature = "rules")]
 fn unreachable(why: String) -> String {
     let blocked = why.contains("No route to host") || why.contains("os error 65");
     if blocked {

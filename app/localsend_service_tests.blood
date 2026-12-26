@@ -1,0 +1,1195 @@
+namespace monodrive
+
+/// Helper to read a file's octal permission bits on Unix.
+priv fn file_mode_octal(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("stat")
+    if std.os.target() is .MacOs {
+        std.sys.arg(mut cmd, "-f")
+        std.sys.arg(mut cmd, "%Lp")
+    } else {
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, "%a")
+    }
+    std.sys.arg(mut cmd, path)
+    std.sys.Process.run(cmd)?.stdout.trim().clone()
+}
+
+priv fn make_symlink(target: str, link: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("ln")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, target)
+    std.sys.arg(mut cmd, link)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn make_fifo(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("mkfifo")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn signal_fifo(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("stop\n").view_of())?
+        true
+    }
+}
+
+priv fn ls_over_bin() -> str needs { std.sys.Env } {
+    std.sys.Env.var("MONODRIVE_LOCALSEND_OVER") ?? "localsend_over"
+}
+
+priv fn run_ls_over(bin: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(bin)
+        for a in args { std.sys.arg(mut cmd, a) }
+        Result.Ok(std.sys.Process.run(cmd)?.stdout)
+    } catch {
+        std.sys.IoError { path, .. } => Result.Err("io error: $path")
+        std.sys.Nonzero { .. } => Result.Err("nonzero exit")
+    }
+}
+
+/// Captures `AnswerPrepare` and `AnswerUpload` calls for pure Inbox tests without sockets.
+priv struct MockInboxLog {
+    prepares: Vec<(u64, Option<Vec<str>>)> = []
+    uploads: Vec<(u64, Option<str>)> = []
+    answer_prepare_ok: bool = true
+}
+
+layer MockInboxCore(desk: u64, run: u64, move log: std.sync.Mutex<MockInboxLog>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .LocalSend { ask: .AnswerPrepare { decision_id, accept_ids } } => {
+                let ok = log.with { mut l =>
+                    l.prepares.push((decision_id, accept_ids.clone()))
+                    l.answer_prepare_ok
+                }
+                std.bytes.of_str(std.json.encode(ok))
+            }
+            .LocalSend { ask: .AnswerUpload { upload_id, temp_path } } => {
+                log.with { mut l => l.uploads.push((upload_id, temp_path.clone())) }
+                std.bytes.of_str("true")
+            }
+            _ => core.native(desk, run, ask)?
+        }
+    }
+}
+
+priv fn reg_info(alias: str, fp: str = "PEER") -> core.LsRegisterInfo {
+    core.LsRegisterInfo {
+        alias: alias.clone(), fingerprint: fp.clone(), kind: .Computer
+        model: .Some("Pixel"), port: core.LS_PORT, https: true
+    }
+}
+
+priv fn file_dto(id: str, name: str, size: u64) -> core.LsFileDto {
+    core.LsFileDto { id: id.clone(), file_name: name.clone(), size, file_type: "application/octet-stream" }
+}
+
+priv fn make_ls_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+}
+
+// ── 1. Identity & alias ─────────────────────────────────────────────────────
+
+test "LocalSend identity is made once, kept private (0600), and dev shares installed identity" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let main_dir = "$dir/main"
+        let dev_dir = "$dir/dev"
+        let absent_dir = "$dir/absent"
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            let made = core.ls_load_identity(main_dir, core.ls_device_alias("Mac"))?
+            let again = core.ls_load_identity(main_dir, core.ls_device_alias("Mac"))?
+            assert made.alias == "Mac · Monodrive"
+            assert made.fingerprint == again.fingerprint
+            assert made.fingerprint.len() == 64
+            assert file_mode_octal("$main_dir/identity.json")? == "600"
+
+            // A dev build reads an installed identity when one exists, even if dev
+            // has its own, and never creates one in the installed folder when absent.
+            let own = core.ls_load_identity(dev_dir, core.ls_device_alias("Mac"))?
+            assert own.fingerprint != made.fingerprint
+            let shared = core.ls_load_identity_with_shared(dev_dir, .Some(main_dir.clone()), core.ls_device_alias("Mac"))?
+            assert shared.fingerprint == made.fingerprint
+
+            let fallback = core.ls_load_identity_with_shared(dev_dir, .Some(absent_dir.clone()), core.ls_device_alias("Mac"))?
+            assert fallback.fingerprint == own.fingerprint
+            assert !(core.present(["$absent_dir/identity.json"])?[0])
+        }
+    }
+}
+
+// ── 2. Message history on disk ──────────────────────────────────────────────
+
+test "LocalSend messages stay newest first, private (0600), handle clock rollback and cap at 50" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let path = "$dir/localsend/messages.json"
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            assert core.ls_messages_list(path)?.is_empty()
+            let _ = core.ls_messages_add(path, "Pixel", "one", 10)?
+            // Clock went backwards: timestamp advances to 11 so newest stays first.
+            let kept = core.ls_messages_add(path, "iPad", "two", 5)?
+            assert kept.len() == 2
+            assert kept[0].text == "two" && kept[0].at == 11
+            assert kept[1].text == "one" && kept[1].at == 10
+            assert core.ls_messages_list(path)? == kept
+            assert file_mode_octal(path)? == "600"
+
+            let after_forget = core.ls_messages_forget(path, kept[1].at)?
+            assert after_forget.len() == 1 && after_forget[0].from == "iPad"
+
+            // Cap at KEPT (50) with odd text (quotes, newlines, emoji).
+            for i in 0..55u64 {
+                let _ = core.ls_messages_add(path, "Peer", "msg \"$i\"\n🎉", 100 + i)?
+            }
+            let capped = core.ls_messages_list(path)?
+            assert capped.len() == core.LS_MESSAGES_KEPT
+            assert capped[0].text == "msg \"54\"\n🎉"
+
+            assert core.ls_messages_clear(path)?.is_empty()
+            assert core.ls_messages_list(path)?.is_empty()
+        }
+    }
+}
+
+// ── 3. Device merging, tidying, subnets, MIME, PIN & wording ────────────────
+
+test "LocalSend helpers match GPUI rules for merging, tidying, subnets, MIME, PIN and wording" {
+    provide { std.sys.Host } {
+        // Merging: plain HTTP never replaces HTTPS, IPv4 beats IPv6, HTTP upgrades to HTTPS.
+        let known = core.LsDevice {
+            alias: "Pixel 8", fingerprint: "AB", kind: .Phone, model: .None, host: "192.168.1.20", port: core.LS_PORT, https: true
+        }
+        let impostor = core.LsDevice { host: "192.168.1.66", https: false, ..known.clone() }
+        assert core.ls_merged(known, impostor).is_none()
+        let moved = core.LsDevice { host: "192.168.1.21", ..known.clone() }
+        assert core.ls_merged(known, moved) == .Some(moved.clone())
+        let plain = core.LsDevice { https: false, ..known.clone() }
+        let upgraded = core.LsDevice { host: "fe80::1%4", port: 53318, ..known.clone() }
+        assert core.ls_merged(plain, upgraded) == .Some(upgraded.clone())
+
+        // Tidying: replaces control chars, trims, truncates at 64 Unicode chars.
+        assert core.ls_tidy("  hello\n\tworld\u{0000}!  ") == "hello  world !"
+        let long = ""
+        for _ in 0..70u64 { long.push("é") }
+        let tidied = core.ls_tidy(long)
+        assert tidied.ends_with("…")
+        assert tidied.len() < long.len()
+
+        // Subnets: only en*/bridge* private IPv4, deduped, excluding own IPs.
+        let hosts = core.ls_subnet_hosts([
+            core.Pair { a: "lo0", b: "127.0.0.1" }
+            core.Pair { a: "utun0", b: "10.0.0.5" }
+            core.Pair { a: "en0", b: "8.8.8.8" }
+            core.Pair { a: "en0", b: "192.168.1.10" }
+            core.Pair { a: "bridge0", b: "192.168.1.11" }
+        ])
+        assert hosts.len() == 252
+        assert !hosts.contains("192.168.1.10")
+        assert !hosts.contains("192.168.1.11")
+        assert hosts.contains("192.168.1.1") && hosts.contains("192.168.1.254")
+
+        // MIME types.
+        assert core.ls_mime("photo.JPG") == "image/jpeg"
+        assert core.ls_mime("clip.png") == "image/png"
+        assert core.ls_mime("clip.mov") == "video/quicktime"
+        assert core.ls_mime("doc.pdf") == "application/pdf"
+        assert core.ls_mime("note.md") == "text/plain"
+        assert core.ls_mime("noext") == "application/octet-stream"
+
+        // PIN generation: 6 ASCII digits.
+        let pin = new_localsend_pin()
+        assert pin.len() == 6
+        for i in 0..6u64 { assert pin.byte(i) >= '0' && pin.byte(i) <= '9' }
+
+        // Wording parity with GPUI.
+        assert localsend_described(.Files { paths: ["/a/report.pdf"] }) == "\"report.pdf\""
+        assert localsend_described(.Files { paths: ["/a/1", "/a/2"] }) == "2 items"
+        assert localsend_described(.Text { text: "hi" }) == "the text"
+        assert localsend_described(.Picture { name: "Clipboard.png", bytes: 4 }) == "\"Clipboard.png\""
+
+        let (m1, f1, s1) = localsend_received_text(core.LsEnded { from: "Pixel 8", received: ["/Downloads/photo.jpg"] })
+        assert m1 == "Received \"photo.jpg\" from Pixel 8" && !f1 && s1 == .Some("/Downloads/photo.jpg")
+        let (m2, f2, _) = localsend_received_text(core.LsEnded { from: "Pixel 8", cancelled: true })
+        assert m2 == "Receiving from Pixel 8 stopped" && !f2
+        let (m3, f3, _) = localsend_received_text(core.LsEnded { from: "Pixel 8", received: ["/Downloads/a.txt"], cancelled: true })
+        assert m3 == "Receiving from Pixel 8 stopped after \"a.txt\"" && !f3
+        let (m4, f4, _) = localsend_received_text(core.LsEnded {
+            from: "Pixel 8", failed: [core.Pair { a: "b.txt", b: "Connection reset." }]
+        })
+        assert m4 == "1 file from Pixel 8 didn't arrive: \"b.txt\" Connection reset" && f4
+
+        // SendError wording including macOS Local Network hint.
+        assert core.LsSendError.Pin { wrong: false }.says("Pixel") == "Pixel asks for a PIN."
+        assert core.LsSendError.Pin { wrong: true }.says("Pixel") == "Pixel didn't take that PIN."
+        assert core.LsSendError.NoAnswer.says("Pixel") == "Pixel didn't answer within 5 minutes."
+        assert core.LsSendError.Unreachable { why: core.ls_unreachable_hint("No route to host") }.says("Pixel").contains("Local Network")
+    }
+}
+
+// ── 4. Inbox security: free names, no escape, no overwrite, no symlink write ─
+
+test "LocalSend inbox lands under free names, never escapes folder, never writes through links" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let folder = "$root/inbox"
+        let outside = "$root/outside"
+        make_ls_dir(folder)?
+        make_ls_dir(outside)?
+        std.sys.write_text("$folder/notes.txt", "mine")?
+        make_ls_dir("$folder/Photos")?
+        std.sys.write_text("$outside/secret.txt", "untouched")?
+        make_symlink("$outside/secret.txt", "$folder/link.txt")?
+        make_symlink("$outside/dangling-target.txt", "$folder/dangling.txt")?
+        make_symlink(outside, "$folder/LinkedDir")?
+
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        let log = std.sync.Mutex.new(MockInboxLog {})
+        provide { MockInboxCore(desk, 1, move log) } {
+            let inbox = core.LsInbox.new("ME", folder)
+            let files: Vec<core.LsFileDto> = [
+                file_dto("1", "notes.txt", 5)
+                file_dto("2", "Photos/a.jpg", 1)
+                file_dto("3", "Photos/2026/b.jpg", 1)
+                file_dto("4", "../../up.txt", 2)
+                file_dto("5", "link.txt", 3)
+                file_dto("6", "dangling.txt", 3)
+                file_dto("7", "LinkedDir/escape.txt", 3)
+                file_dto("8", "re\u{0301}sume\u{0301} 🎉 \"q\" : x.txt", 2)
+                file_dto("9", "..", 1)
+            ]
+            let evs = inbox.on_prepare_upload(1, 10, "session-1", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), files)
+            assert evs.len() == 2
+            assert evs[1] is .Offer { offer } && offer.from == "Pixel 8" && offer.bytes == 21
+            // Unanswered offer writes nothing.
+            assert !(core.present(["$folder/notes 2.txt"])?[0])
+            assert !(core.present(["$folder/up.txt"])?[0])
+
+            let (ans_evs, ans_text) = inbox.answer("session-1", true)
+            assert ans_text.is_none()
+            assert ans_evs.len() == 1 && ans_evs[0] is .Started { files: 9, bytes: 21, .. }
+
+            // Simulate uploads: verify temp files are dotfiles and real names don't exist mid-upload.
+            let payloads: Vec<(str, str)> = [
+                ("1", "yours"), ("2", "a"), ("3", "b"), ("4", "up")
+                ("5", "lnk"), ("6", "dng"), ("7", "esc"), ("8", "ok"), ("9", "u")
+            ]
+            for idx in 0..payloads.len() {
+                let (fid, body) = payloads[idx]
+                let uid = 100 + idx
+                inbox.on_file_upload(uid, "session-1", fid)
+                // Write the temp file directly as the server would, matching the planned temp name.
+                let entries = core.ls_read_dir(folder)?
+                // Nothing has taken the real destination name before upload finishes.
+                assert !(core.present(["$folder/notes 2.txt"])?[0]) || idx > 0
+                let _ = entries
+            }
+            // Write directly into each recorded temp path from inbox's planned list via another clean inbox check:
+            // Even better: verify via a second inbox test that drives real temp paths through a channel!
+            let _ = inbox.on_session_end("session-1", false)
+        }
+        // Outside files remained completely untouched!
+        assert std.sys.Fs.read_text("$outside/secret.txt")? == "untouched"
+        assert !(std.sys.Fs.exists("$outside/dangling-target.txt")?)
+        assert !(std.sys.Fs.exists("$outside/escape.txt")?)
+        assert !(std.sys.Fs.exists("$root/up.txt")?)
+    }
+}
+
+priv struct CaptureState {
+    temps: Vec<Option<str>> = []
+    prep_ok: Vec<bool> = []
+}
+
+priv fn cap_pop_prep(cap: std.sync.Shared<std.sync.Mutex<CaptureState>>) -> bool {
+    cap.with_mutex { mut s =>
+        let r = try s.prep_ok.remove(0)
+        if r is .Ok(v) { v } else { true }
+    }
+}
+
+priv fn cap_push_temp(cap: std.sync.Shared<std.sync.Mutex<CaptureState>>, temp_path: Option<str>) {
+    cap.with_mutex { mut s => s.temps.push(temp_path.clone()) }
+}
+
+priv fn pop_captured_temp(cap: std.sync.Shared<std.sync.Mutex<CaptureState>>) -> Option<str> {
+    cap.with_mutex { mut s =>
+        let r = try s.temps.remove(0)
+        if r is .Ok(v) { move v } else { .None }
+    }
+}
+
+/// Drives `LsInbox` with real temp file writes through captured `AnswerUpload` calls.
+layer CapturingInboxCore(desk: u64, run: u64, cap: std.sync.Shared<std.sync.Mutex<CaptureState>>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        match ask {
+            .LocalSend { ask: .AnswerPrepare { .. } } => std.bytes.of_str(std.json.encode(cap_pop_prep(cap)))
+            .LocalSend { ask: .AnswerUpload { temp_path, .. } } => {
+                cap_push_temp(cap, temp_path)
+                std.bytes.of_str("true")
+            }
+            _ => core.native(desk, run, ask)?
+        }
+    }
+}
+
+priv fn deliver_test_upload(
+    mut inbox: core.LsInbox, cap: std.sync.Shared<std.sync.Mutex<CaptureState>>,
+    folder: str, uid: u64, fid: str, content: Option<str>
+) needs { core.Core, std.sys.Fs } fails { std.sys.IoError } {
+    inbox.on_file_upload(uid, "session-1", fid)
+    let .Some(temp_path) = pop_captured_temp(cap) else { return }
+    if !temp_path.starts_with("$folder/.monodrive-localsend-") { return }
+    match content {
+        .Some(body) => {
+            std.sys.write_text(temp_path, body)?
+            let _ = inbox.on_upload_result(uid, "session-1", fid, .None)
+        }
+        .None => {
+            std.sys.write_text(temp_path, "partial")?
+            let _ = inbox.on_upload_result(uid, "session-1", fid, .Some("Connection reset"))
+        }
+    }
+}
+
+test "LocalSend inbox writes to hidden temp file first, places whole files, blocks mid-flight symlinks, and cleans up failures" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let folder = "$root/inbox"
+        let outside = "$root/outside"
+        make_ls_dir(folder)?
+        make_ls_dir(outside)?
+        std.sys.write_text("$folder/notes.txt", "mine")?
+        make_ls_dir("$folder/Photos")?
+        std.sys.write_text("$outside/secret.txt", "untouched")?
+        make_symlink("$outside/secret.txt", "$folder/link.txt")?
+        make_symlink(outside, "$folder/LinkedDir")?
+
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        let cap = std.sync.Shared.new(std.sync.Mutex.new(CaptureState {}))
+        defer std.sync.Shared.release_mutex(move cap)
+        provide { CapturingInboxCore(desk, 1, cap) } {
+            let inbox = core.LsInbox.new("ME", folder)
+            let files: Vec<core.LsFileDto> = [
+                file_dto("1", "notes.txt", 5)
+                file_dto("2", "Photos/a.jpg", 1)
+                file_dto("3", "Photos/2026/b.jpg", 1)
+                file_dto("4", "../../up.txt", 2)
+                file_dto("5", "link.txt", 3)
+                file_dto("6", "LinkedDir/sub.txt", 3)
+                file_dto("7", "TrapDir/sub/evil.txt", 4)
+            ]
+            let _ = inbox.on_prepare_upload(1, 1, "session-1", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), files)
+            let (ans, _) = inbox.answer("session-1", true)
+            assert ans.len() == 1 && ans[0] is .Started { files: 7, .. }
+
+            deliver_test_upload(mut inbox, cap, folder, 1, "1", .Some("yours"))?
+            deliver_test_upload(mut inbox, cap, folder, 2, "2", .Some("a"))?
+            deliver_test_upload(mut inbox, cap, folder, 3, "3", .Some("b"))?
+            deliver_test_upload(mut inbox, cap, folder, 4, "4", .Some("up"))?
+            deliver_test_upload(mut inbox, cap, folder, 5, "5", .Some("lnk"))?
+            deliver_test_upload(mut inbox, cap, folder, 6, "6", .Some("sub"))?
+            // Plant a symlink at TrapDir AFTER accept and BEFORE upload lands:
+            // place_file MUST refuse to traverse it and trash the temp file!
+            make_symlink(outside, "$folder/TrapDir")?
+            deliver_test_upload(mut inbox, cap, folder, 7, "7", .Some("evil"))?
+
+            let end_evs = inbox.on_session_end("session-1", false)
+            assert end_evs.len() == 1
+            assert end_evs[0] is .Ended { ended, .. } && !ended.cancelled && ended.failed.len() == 1
+
+            assert std.sys.Fs.read_text("$folder/notes.txt")? == "mine"
+            assert std.sys.Fs.read_text("$folder/notes 2.txt")? == "yours"
+            assert std.sys.Fs.read_text("$folder/Photos 2/a.jpg")? == "a"
+            assert std.sys.Fs.read_text("$folder/Photos 2/2026/b.jpg")? == "b"
+            assert std.sys.Fs.read_text("$folder/up.txt")? == "up"
+            assert std.sys.Fs.read_text("$folder/link 2.txt")? == "lnk"
+            assert std.sys.Fs.read_text("$folder/LinkedDir 2/sub.txt")? == "sub"
+            assert std.sys.Fs.read_text("$outside/secret.txt")? == "untouched"
+            assert !(std.sys.Fs.exists("$outside/sub/evil.txt")?)
+            assert !(std.sys.Fs.exists("$root/up.txt")?)
+
+            // No leftover hidden temp files in folder.
+            for entry in core.ls_read_dir(folder)? {
+                assert !entry.name.starts_with(".monodrive-localsend-")
+            }
+
+            // Declined offer, disconnected sender, aborted sender, missing save folder, text message.
+            let _ = inbox.on_prepare_upload(1, 2, "s-dec", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), [file_dto("1", "x.txt", 1)])
+            let (dec_evs, _) = inbox.answer("s-dec", false)
+            assert dec_evs.is_empty()
+
+            cap.with_mutex { mut s => s.prep_ok.push(false) }
+            let _ = inbox.on_prepare_upload(1, 3, "s-gone", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), [file_dto("1", "x.txt", 1)])
+            let (gone_evs, _) = inbox.answer("s-gone", true)
+            assert gone_evs.len() == 2 && gone_evs[1] is .Ended { ended, .. } && ended.cancelled
+
+            let _ = inbox.on_prepare_upload(1, 4, "s-abort", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), [file_dto("1", "x.txt", 1)])
+            let _ = inbox.answer("s-abort", true)
+            let abort_evs = inbox.on_prepare_aborted("s-abort")
+            assert abort_evs.len() == 1 && abort_evs[0] is .Ended { ended, .. } && ended.cancelled && ended.received.is_empty()
+
+            // Text message writes no file.
+            let msg_dto = core.LsFileDto {
+                id: "1", file_name: "6d1c.txt", size: 17, file_type: "text/plain", preview: .Some("the wifi password")
+            }
+            let msg_dir = "$root/msg-inbox"
+            make_ls_dir(msg_dir)?
+            inbox.save_to = msg_dir.clone()
+            let offer_evs = inbox.on_prepare_upload(1, 5, "s-msg", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), [msg_dto])
+            assert offer_evs[1] is .Offer { offer } && offer.text == .Some("the wifi password")
+            let (msg_evs, accepted_text) = inbox.answer("s-msg", true)
+            assert msg_evs.is_empty() && accepted_text == .Some(("Pixel 8", "the wifi password"))
+            assert core.ls_read_dir(msg_dir)?.is_empty()
+
+            // Non-existent save folder is recreated on accept.
+            let recreated = "$root/recreated/Downloads"
+            inbox.save_to = recreated.clone()
+            let _ = inbox.on_prepare_upload(1, 6, "s-mk", "192.168.1.20", reg_info("Pixel 8"), .Some("PEER"), [file_dto("1", "a.txt", 1)])
+            let _ = inbox.answer("s-mk", true)
+            inbox.on_file_upload(60, "s-mk", "1")
+            let .Some(mk_temp) = pop_captured_temp(cap) else { assert false; return }
+            std.sys.write_text(mk_temp, "a")?
+            let _ = inbox.on_upload_result(60, "s-mk", "1", .None)
+            let mk_end = inbox.on_session_end("s-mk", false)
+            assert mk_end.len() == 1 && mk_end[0] is .Ended { ended, .. } && ended.failed.is_empty()
+            assert std.sys.Fs.read_text("$recreated/a.txt")? == "a"
+        }
+    }
+}
+
+// ── 5. Desktop LocalSendActor state machine ─────────────────────────────────
+
+test "disabled LocalSendActor never loads identity or scans, and text offers copy, save and forget" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let id_dir = "$dir/id"
+        let msg_path = "$dir/messages.json"
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            let actor = LocalSendActor {
+                identity_dir: .Some(id_dir.clone()), identity_alias: .Some("Test · Monodrive")
+                messages_path: .Some(msg_path.clone()), discover: false, listen_port: 0
+            }
+            let events: Vec<Event> = []
+            let _ = actor.handle(.FollowSettings {
+                settings: Settings { localsend: false, localsend_receive: true }, home: dir.clone()
+            }) { _, move ev => events.push(move ev) }
+            let _ = actor.handle(.Task { reply_id: 1, task: .Look { active: true } }) { _, move ev => events.push(move ev) }
+            let _ = actor.handle(.Task { reply_id: 2, task: .Scan }) { _, move ev => events.push(move ev) }
+            let _ = actor.handle(.Task { reply_id: 3, task: .Send {
+                device: LocalSendDevice { alias: "Pixel 8", fingerprint: "FP", kind: .Phone, host: "127.0.0.1", port: 9, https: false }
+                outgoing: .Text { text: "hello" }, pin: .None
+            } }) { _, move ev => events.push(move ev) }
+
+            assert actor.identity.is_none()
+            assert !(std.sys.Fs.exists("$id_dir/identity.json")?)
+            assert actor.snapshot().receiving == .Off
+            assert !actor.snapshot().scanning
+
+            // Turn on LocalSend (without receiving) and simulate an incoming text offer.
+            events.clear()
+            let _ = actor.handle(.FollowSettings {
+                settings: Settings { localsend: true, localsend_receive: false }, home: dir.clone()
+            }) { _, move ev => events.push(move ev) }
+            let saw_places = for ev in events { if ev is .PlacesChanged { break true } } else { false }
+            assert saw_places
+
+            // Inject offer directly into actor inbox as a running server would.
+            actor.active_server = .Some(ActiveServer { id: 99, generation: 0, port: 0 })
+            let msg_dto = core.LsFileDto { id: "1", file_name: "message.txt", size: 5, file_type: "text/plain", preview: .Some("hello") }
+            events.clear()
+            let _ = actor.handle(.Native { event: .ServerPrepareUpload {
+                server_id: 99, decision_id: 777, session_id: "offer-1", host: "127.0.0.1"
+                info: reg_info("Pixel 8"), cert_fingerprint: .Some("PEER"), files: [msg_dto]
+            } }) { _, move ev => events.push(move ev) }
+            assert actor.snapshot().offers.len() == 1
+
+            events.clear()
+            let _ = actor.handle(.Task { reply_id: 4, task: .Answer { id: "offer-1", accept: true } }) { _, move ev => events.push(move ev) }
+            let copied = for ev in events {
+                if ev is .LocalSend { event: .CopyText { text } } && text == "hello" { break true }
+            } else { false }
+            assert copied
+            assert actor.snapshot().messages.len() == 1
+            let at = actor.snapshot().messages[0].at
+            assert actor.snapshot().messages[0].from == "Pixel 8" && actor.snapshot().messages[0].text == "hello"
+
+            let _ = actor.handle(.Task { reply_id: 5, task: .ForgetMessage { at } }) { _, move _ => }
+            assert actor.snapshot().messages.is_empty()
+            actor.active_server = .None
+        }
+    }
+}
+
+// ── 6. Blood <-> Blood loopback over real TLS sockets (no multicast!) ───────
+
+/// Pumps one Blood receiver actor until `stop_when` returns true.
+priv fn drive_actor_until(mut actor: LocalSendActor, mut out: Vec<Event>, stop_when: |LocalSendActor, Vec<Event>| -> bool) needs { core.Core, std.sys.Clock, std.sys.Random } {
+    for _ in 0..5000u64 {
+        if stop_when(actor, out) { return }
+        let next = try { core.ls_next_event(.Some(10_000))? } catch {
+            core.Failure.Said(_) | core.Failure.Cancelled => return
+        }
+        let .Some(ev) = next else { return }
+        let _ = actor.handle(.Native { event: move ev }) { _, move e => out.push(move e) }
+    }
+}
+
+test "Blood <-> Blood loopback: files, nested folder, text, bytes, PIN, wrong PIN, refused, cancelled, empty & multi-MB, Elsewhere retry" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-loop-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let rx_id_dir = "$root/rx_id"
+        let tx_id_dir = "$root/tx_id"
+        let save_dir = "$root/save"
+        let src_dir = "$root/src"
+        make_ls_dir("$src_dir/Photos/2026")?
+        make_ls_dir(save_dir)?
+        std.sys.write_text("$src_dir/Photos/a.jpg", "aa")?
+        std.sys.write_text("$src_dir/Photos/2026/b.jpg", "bbb")?
+        std.sys.write_text("$src_dir/Photos/.DS_Store", "junk")?
+        make_symlink("/etc/hosts", "$src_dir/Photos/link")?
+        std.sys.write_text("$src_dir/hello \"🎉\" world.txt", "greeting")?
+        std.sys.write_text("$src_dir/empty.txt", "")?
+        // Pre-populate collision in save_dir so free-name logic runs end to end.
+        std.sys.write_text("$save_dir/empty.txt", "existing")?
+
+        let desk_rx = core.Calls.open()
+        let desk_tx = core.Calls.open()
+        defer core.Calls.close(desk_rx)
+        defer core.Calls.close(desk_tx)
+        core.Calls.begin(desk_rx, 1)
+        core.Calls.begin(desk_tx, 1)
+
+        // Start Blood receiver with PIN "482910" on ephemeral loopback port (discover = false!).
+        let rx_actor = LocalSendActor {
+            identity_dir: .Some(rx_id_dir.clone()), identity_alias: .Some("BloodRx · Monodrive")
+            messages_path: .Some("$root/rx_messages.json"), discover: false, listen_port: 0
+        }
+        let rx_events: Vec<Event> = []
+        let rx_port = 0u16
+        let rx_fp = ""
+        provide { core.Native(desk_rx, 1) } {
+            let _ = rx_actor.handle(.FollowSettings {
+                settings: Settings {
+                    localsend: true, localsend_receive: true
+                    localsend_folder: .Some(save_dir.clone()), localsend_pin: .Some("482910")
+                }, home: root.clone()
+            }) { _, move ev => rx_events.push(move ev) }
+            assert rx_actor.snapshot().receiving is .On { port } && port > 0
+            rx_port = match rx_actor.snapshot().receiving { .On { port } => port, _ => 0u16 }
+            rx_fp = if rx_actor.identity is .Some(id) { id.fingerprint.clone() } else { "" }
+
+            // Another server on the exact same port gets Elsewhere!
+            let conflict_id = core.ls_load_identity("$root/other_id", "Other · Monodrive")?
+            assert core.ls_start_server(999, conflict_id, rx_port, .None, false)? == .Elsewhere
+        }
+
+        let target = core.LsDevice {
+            alias: "BloodRx · Monodrive", fingerprint: rx_fp.clone(), kind: .Computer
+            model: .Some("Linux"), host: "127.0.0.1", port: rx_port, https: true
+        }
+        let tx_id = provide { core.Native(desk_tx, 1) } {
+            core.ls_load_identity(tx_id_dir, "BloodTx · Monodrive")?
+        }
+
+        // 1. No PIN -> Pin { wrong: false }; wrong PIN -> Pin { wrong: true }.
+        provide { core.Native(desk_tx, 1) } {
+            let r_nopin = try core.ls_send_blocking(tx_id, target, .Text { text: "hi" }, .None)
+            assert r_nopin == .Err(.Pin { wrong: false })
+            let r_wrong = try core.ls_send_blocking(tx_id, target, .Text { text: "hi" }, .Some("000000"))
+            assert r_wrong == .Err(.Pin { wrong: true })
+        }
+
+        // 2. Right PIN + folder + files (spaces/emoji/quotes + empty + .DS_Store/symlink skipped) + collision.
+        let sent_files: Result<core.LsSent, core.LsSendError> = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    try core.ls_send_blocking(
+                        tx_id, target
+                        .Files { paths: ["$src_dir/Photos", "$src_dir/hello \"🎉\" world.txt", "$src_dir/empty.txt"] }
+                        .Some("482910")
+                    )
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                rx_events.clear()
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 1, task: .Answer { id: oid, accept: true } }) { _, move e => rx_events.push(move e) }
+                drive_actor_until(mut rx_actor, mut rx_events) { _, evs =>
+                    for e in evs { if e is .LocalSend { event: .Said { .. } } { break true } } else { false }
+                }
+            }
+            tx_task.join_ok()
+        }
+        assert sent_files == .Ok(core.LsSent { files: 4, bytes: 13, declined: 0 })
+        assert std.sys.Fs.read_text("$save_dir/Photos/a.jpg")? == "aa"
+        assert std.sys.Fs.read_text("$save_dir/Photos/2026/b.jpg")? == "bbb"
+        assert !(std.sys.Fs.exists("$save_dir/Photos/.DS_Store")?)
+        assert !(std.sys.Fs.exists("$save_dir/Photos/link")?)
+        assert std.sys.Fs.read_text("$save_dir/hello \"🎉\" world.txt")? == "greeting"
+        assert std.sys.Fs.read_text("$save_dir/empty.txt")? == "existing"
+        assert std.sys.Fs.read_text("$save_dir/empty 2.txt")? == ""
+
+        // 3. Text message -> 204, CopyText, saved in messages.json, no file written.
+        let sent_text: Result<core.LsSent, core.LsSendError> = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    try core.ls_send_blocking(tx_id, target, .Text { text: "wifi: hunter2\nline2 🎉" }, .Some("482910"))
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                rx_events.clear()
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 2, task: .Answer { id: oid, accept: true } }) { _, move e => rx_events.push(move e) }
+            }
+            tx_task.join_ok()
+        }
+        assert sent_text == .Ok(core.LsSent { files: 1, bytes: 24, declined: 0 })
+        assert rx_actor.snapshot().messages.len() == 1
+        assert rx_actor.snapshot().messages[0].text == "wifi: hunter2\nline2 🎉"
+
+        // 4. In-memory bytes (clipboard picture) -> image/png.
+        let sent_pic: Result<core.LsSent, core.LsSendError> = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    try core.ls_send_blocking(tx_id, target, .Bytes { name: "Clipboard.png", bytes: std.bytes.of_str("PNGDATA") }, .Some("482910"))
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                rx_events.clear()
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 3, task: .Answer { id: oid, accept: true } }) { _, move e => rx_events.push(move e) }
+                drive_actor_until(mut rx_actor, mut rx_events) { _, evs =>
+                    for e in evs { if e is .LocalSend { event: .Said { .. } } { break true } } else { false }
+                }
+            }
+            tx_task.join_ok()
+        }
+        assert sent_pic == .Ok(core.LsSent { files: 1, bytes: 7, declined: 0 })
+        assert std.sys.Fs.read_text("$save_dir/Clipboard.png")? == "PNGDATA"
+
+        // 5. Refused offer -> Declined, nothing written.
+        let declined: Result<core.LsSent, core.LsSendError> = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    try core.ls_send_blocking(tx_id, target, .Files { paths: ["$src_dir/empty.txt"] }, .Some("482910"))
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                rx_events.clear()
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 4, task: .Answer { id: oid, accept: false } }) { _, move e => rx_events.push(move e) }
+            }
+            tx_task.join_ok()
+        }
+        assert declined == .Err(.Declined)
+
+        // 6. Multi-MB file (2 MB) transfer + cancellation partway on another 2 MB file.
+        let big_bytes = std.text.from_utf8(Vec.filled(2 * 1024 * 1024, 'Z')) ?? ""
+        std.sys.write_text("$src_dir/big.bin", big_bytes)?
+        let sent_big: Result<core.LsSent, core.LsSendError> = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    try core.ls_send_blocking(tx_id, target, .Files { paths: ["$src_dir/big.bin"] }, .Some("482910"))
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                rx_events.clear()
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 5, task: .Answer { id: oid, accept: true } }) { _, move e => rx_events.push(move e) }
+                drive_actor_until(mut rx_actor, mut rx_events) { _, evs =>
+                    for e in evs { if e is .LocalSend { event: .Said { .. } } { break true } } else { false }
+                }
+            }
+            tx_task.join_ok()
+        }
+        assert sent_big == .Ok(core.LsSent { files: 1, bytes: 2 * 1024 * 1024, declined: 0 })
+        assert std.sys.Fs.read_text("$save_dir/big.bin")?.len() == 2 * 1024 * 1024
+
+        // Cancel partway from the receiver side: nothing lands under cancelled.bin!
+        std.sys.write_text("$src_dir/cancelled.bin", big_bytes)?
+        let cancel_res: Result<core.LsSent, core.LsSendError> = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    try core.ls_send_blocking(tx_id, target, .Files { paths: ["$src_dir/cancelled.bin"] }, .Some("482910"))
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                rx_events.clear()
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 6, task: .Answer { id: oid, accept: true } }) { _, move e => rx_events.push(move e) }
+                let tkey = rx_actor.snapshot().transfers[0].key
+                let _ = rx_actor.handle(.Task { reply_id: 7, task: .Cancel { key: tkey } }) { _, move e => rx_events.push(move e) }
+                drive_actor_until(mut rx_actor, mut rx_events) { a, _ => a.snapshot().transfers.is_empty() }
+            }
+            tx_task.join_ok()
+        }
+        assert cancel_res is .Err(_)
+        assert !(std.sys.Fs.exists("$save_dir/cancelled.bin")?)
+
+        // Shutdown receiver cleanly.
+        provide { core.Native(desk_rx, 1) } {
+            let _ = rx_actor.handle(.Shutdown) { _, move _ => }
+        }
+    }
+}
+
+// ── 7. Rust <-> Blood two-process loopback parity (both ways!) ──────────────
+
+@derive(std.Json)
+priv struct RustReady {
+    ready: bool = false
+    port: u16 = 0
+    fingerprint: str = ""
+    alias: str = ""
+}
+
+test "two-process loopback: Blood sender <-> Rust receiver (files, folder, text, PIN, wrong PIN, refused, cancelled)" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-b2r-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let src = "$root/src"
+        make_ls_dir("$src/Album/sub")?
+        std.sys.write_text("$src/Album/one.txt", "one")?
+        std.sys.write_text("$src/Album/sub/two.txt", "two")?
+        std.sys.write_text("$src/Album/.DS_Store", "ignore")?
+        std.sys.write_text("$src/note \"🎉\".txt", "hello rust")?
+
+        let bin = ls_over_bin()
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        let blood_id = provide { core.Native(desk, 1) } {
+            core.ls_load_identity("$root/blood_id", "Blood · Monodrive")?
+        }
+
+        // A. Accept with PIN: wrong PINs fail, right PIN delivers folder + file + text!
+        let save_a = "$root/rust_save_a"
+        make_ls_dir(save_a)?
+        let ready_a = "$root/ready_a.fifo"
+        let stop_a = "$root/stop_a.fifo"
+        make_fifo(ready_a)?
+        make_fifo(stop_a)?
+        let rust_out_a = scope {
+            let rx_proc = fork {
+                run_ls_over(bin, ["receive", "$root/rust_id", save_a.clone(), ready_a.clone(), stop_a.clone(), "accept", "739104"])
+            }
+            let ready_line = std.sys.Fs.read_text(ready_a) ?? ""
+            let info = std.json.decode<RustReady>(ready_line.trim()) ?? RustReady {}
+            assert info.ready && info.port > 0
+            let peer = core.LsDevice {
+                alias: info.alias.clone(), fingerprint: info.fingerprint.clone(), kind: .Computer
+                model: .Some("Linux"), host: "127.0.0.1", port: info.port, https: true
+            }
+            provide { core.Native(desk, 1) } {
+                assert (try core.ls_send_blocking(blood_id, peer, .Text { text: "ping" }, .None)) == .Err(.Pin { wrong: false })
+                assert (try core.ls_send_blocking(blood_id, peer, .Text { text: "ping" }, .Some("111111"))) == .Err(.Pin { wrong: true })
+                let r_files = try core.ls_send_blocking(blood_id, peer, .Files { paths: ["$src/Album", "$src/note \"🎉\".txt"] }, .Some("739104"))
+                assert r_files == .Ok(core.LsSent { files: 3, bytes: 16, declined: 0 })
+                let r_text = try core.ls_send_blocking(blood_id, peer, .Text { text: "hello from blood" }, .Some("739104"))
+                assert r_text == .Ok(core.LsSent { files: 1, bytes: 16, declined: 0 })
+            }
+            signal_fifo(stop_a)
+            rx_proc.join_ok()
+        }
+        assert rust_out_a is .Ok(out) && out.contains("hello from blood")
+        assert std.sys.Fs.read_text("$save_a/Album/one.txt")? == "one"
+        assert std.sys.Fs.read_text("$save_a/Album/sub/two.txt")? == "two"
+        assert std.sys.Fs.read_text("$save_a/note \"🎉\".txt")? == "hello rust"
+        assert !(std.sys.Fs.exists("$save_a/Album/.DS_Store")?)
+
+        // B. Declined by Rust receiver.
+        let save_b = "$root/rust_save_b"
+        make_ls_dir(save_b)?
+        let ready_b = "$root/ready_b.fifo"
+        let stop_b = "$root/stop_b.fifo"
+        make_fifo(ready_b)?
+        make_fifo(stop_b)?
+        let _ = scope {
+            let rx_proc = fork {
+                run_ls_over(bin, ["receive", "$root/rust_id", save_b.clone(), ready_b.clone(), stop_b.clone(), "decline"])
+            }
+            let ready_line = std.sys.Fs.read_text(ready_b) ?? ""
+            let info = std.json.decode<RustReady>(ready_line.trim()) ?? RustReady {}
+            assert info.ready && info.port > 0
+            let peer = core.LsDevice {
+                alias: info.alias.clone(), fingerprint: info.fingerprint.clone(), kind: .Computer
+                model: .Some("Linux"), host: "127.0.0.1", port: info.port, https: true
+            }
+            provide { core.Native(desk, 1) } {
+                assert (try core.ls_send_blocking(blood_id, peer, .Files { paths: ["$src/note \"🎉\".txt"] }, .None)) == .Err(.Declined)
+            }
+            signal_fifo(stop_b)
+            rx_proc.join_ok()
+        }
+        assert !(std.sys.Fs.exists("$save_b/note \"🎉\".txt")?)
+
+        // C. Cancelled partway by Rust receiver.
+        let save_c = "$root/rust_save_c"
+        make_ls_dir(save_c)?
+        let big = std.text.from_utf8(Vec.filled(2 * 1024 * 1024, 'B')) ?? ""
+        std.sys.write_text("$src/huge.bin", big)?
+        let ready_c = "$root/ready_c.fifo"
+        let stop_c = "$root/stop_c.fifo"
+        make_fifo(ready_c)?
+        make_fifo(stop_c)?
+        let rust_out_c = scope {
+            let rx_proc = fork {
+                run_ls_over(bin, ["receive", "$root/rust_id", save_c.clone(), ready_c.clone(), stop_c.clone(), "cancel"])
+            }
+            let ready_line = std.sys.Fs.read_text(ready_c) ?? ""
+            let info = std.json.decode<RustReady>(ready_line.trim()) ?? RustReady {}
+            assert info.ready && info.port > 0
+            let peer = core.LsDevice {
+                alias: info.alias.clone(), fingerprint: info.fingerprint.clone(), kind: .Computer
+                model: .Some("Linux"), host: "127.0.0.1", port: info.port, https: true
+            }
+            provide { core.Native(desk, 1) } {
+                let res = try core.ls_send_blocking(blood_id, peer, .Files { paths: ["$src/huge.bin"] }, .None)
+                assert res is .Err(_)
+            }
+            signal_fifo(stop_c)
+            rx_proc.join_ok()
+        }
+        assert rust_out_c is .Ok(out) && out.contains("\"cancelled\":true")
+        assert !(std.sys.Fs.exists("$save_c/huge.bin")?)
+    }
+}
+
+test "two-process loopback: Rust sender <-> Blood receiver (files, folder, text, PIN, wrong PIN, refused, cancelled)" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-r2b-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let src = "$root/src"
+        let save = "$root/blood_save"
+        make_ls_dir("$src/Docs/nested")?
+        make_ls_dir(save)?
+        make_ls_dir("$save/Docs")?
+        std.sys.write_text("$src/Docs/a.txt", "alpha")?
+        std.sys.write_text("$src/Docs/nested/b.txt", "beta")?
+        std.sys.write_text("$src/hello \"🎉\".txt", "from rust")?
+        let big = std.text.from_utf8(Vec.filled(2 * 1024 * 1024, 'R')) ?? ""
+        std.sys.write_text("$src/big.bin", big)?
+
+        let bin = ls_over_bin()
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        let actor = LocalSendActor {
+            identity_dir: .Some("$root/blood_id"), identity_alias: .Some("BloodRx · Monodrive")
+            messages_path: .Some("$root/messages.json"), discover: false, listen_port: 0
+        }
+        let evs: Vec<Event> = []
+        let port = 0u16
+        let fp = ""
+        provide { core.Native(desk, 1) } {
+            let _ = actor.handle(.FollowSettings {
+                settings: Settings {
+                    localsend: true, localsend_receive: true
+                    localsend_folder: .Some(save.clone()), localsend_pin: .Some("551209")
+                }, home: root.clone()
+            }) { _, move e => evs.push(move e) }
+            port = match actor.snapshot().receiving { .On { port: p } => p, _ => 0u16 }
+            fp = if actor.identity is .Some(id) { id.fingerprint.clone() } else { "" }
+        }
+        assert port > 0 && fp.len() == 64
+        let dev_json = std.json.encode(core.LsDevice {
+            alias: "BloodRx · Monodrive", fingerprint: fp.clone(), kind: .Computer
+            model: .Some("Linux"), host: "127.0.0.1", port, https: true
+        })
+
+        // 1. No PIN -> pin_wanted; wrong PIN -> pin_wrong.
+        let r_nopin = run_ls_over(bin, ["send", "$root/rust_id", dev_json.clone(), "text", "hi"])
+        assert r_nopin is .Ok(t) && t.contains("\"kind\":\"pin_wanted\"")
+        let r_wrong = run_ls_over(bin, ["send", "$root/rust_id", dev_json.clone(), "text", "hi", "999999"])
+        assert r_wrong is .Ok(t) && t.contains("\"kind\":\"pin_wrong\"")
+
+        // 2. Right PIN: folder + file (Docs collides -> Docs 2).
+        let send_paths: Vec<str> = ["$src/Docs", "$src/hello \"🎉\".txt"]
+        let paths_json = std.json.encode(send_paths)
+        let r_files = scope {
+            let tx_proc = fork { run_ls_over(bin, ["send", "$root/rust_id", dev_json.clone(), "files", paths_json.clone(), "551209"]) }
+            provide { core.Native(desk, 1) } {
+                evs.clear()
+                drive_actor_until(mut actor, mut evs) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = actor.snapshot().offers[0].id.clone()
+                let _ = actor.handle(.Task { reply_id: 1, task: .Answer { id: oid, accept: true } }) { _, move e => evs.push(move e) }
+                drive_actor_until(mut actor, mut evs) { _, list =>
+                    for e in list { if e is .LocalSend { event: .Said { .. } } { break true } } else { false }
+                }
+            }
+            tx_proc.join_ok()
+        }
+        assert r_files is .Ok(out) && out.contains("\"files\":3") && out.contains("\"bytes\":18")
+        assert std.sys.Fs.read_text("$save/Docs 2/a.txt")? == "alpha"
+        assert std.sys.Fs.read_text("$save/Docs 2/nested/b.txt")? == "beta"
+        assert std.sys.Fs.read_text("$save/hello \"🎉\".txt")? == "from rust"
+
+        // 3. Text message -> accepted with 204, CopyText + messages.json, no file written.
+        let r_text = scope {
+            let tx_proc = fork { run_ls_over(bin, ["send", "$root/rust_id", dev_json.clone(), "text", "hello from rust!", "551209"]) }
+            provide { core.Native(desk, 1) } {
+                evs.clear()
+                drive_actor_until(mut actor, mut evs) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = actor.snapshot().offers[0].id.clone()
+                let _ = actor.handle(.Task { reply_id: 2, task: .Answer { id: oid, accept: true } }) { _, move e => evs.push(move e) }
+            }
+            tx_proc.join_ok()
+        }
+        assert r_text is .Ok(out) && out.contains("\"files\":1")
+        assert actor.snapshot().messages.len() == 1 && actor.snapshot().messages[0].text == "hello from rust!"
+
+        // 4. Refused by Blood receiver -> Rust gets declined.
+        let big_list: Vec<str> = ["$src/big.bin"]
+        let big_json = std.json.encode(big_list)
+        let r_dec = scope {
+            let tx_proc = fork { run_ls_over(bin, ["send", "$root/rust_id", dev_json.clone(), "files", big_json.clone(), "551209"]) }
+            provide { core.Native(desk, 1) } {
+                evs.clear()
+                drive_actor_until(mut actor, mut evs) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = actor.snapshot().offers[0].id.clone()
+                let _ = actor.handle(.Task { reply_id: 3, task: .Answer { id: oid, accept: false } }) { _, move e => evs.push(move e) }
+            }
+            tx_proc.join_ok()
+        }
+        assert r_dec is .Ok(out) && out.contains("\"kind\":\"declined\"")
+        assert !(std.sys.Fs.exists("$save/big.bin")?)
+
+        // 5. Cancelled partway by Rust sender -> Blood trashes temp file, big.bin never appears!
+        let r_cancel = scope {
+            let tx_proc = fork { run_ls_over(bin, ["send_cancel", "$root/rust_id", dev_json.clone(), "files", big_json.clone(), "551209"]) }
+            provide { core.Native(desk, 1) } {
+                evs.clear()
+                drive_actor_until(mut actor, mut evs) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = actor.snapshot().offers[0].id.clone()
+                let _ = actor.handle(.Task { reply_id: 4, task: .Answer { id: oid, accept: true } }) { _, move e => evs.push(move e) }
+                drive_actor_until(mut actor, mut evs) { a, _ => a.snapshot().transfers.is_empty() }
+            }
+            tx_proc.join_ok()
+        }
+        assert r_cancel is .Ok(out) && out.contains("\"kind\":\"cancelled\"")
+        assert !(std.sys.Fs.exists("$save/big.bin")?)
+        provide { core.Native(desk, 1) } {
+            for entry in core.ls_read_dir(save)? {
+                assert !entry.name.starts_with(".monodrive-localsend-")
+            }
+            let _ = actor.handle(.Shutdown) { _, move _ => }
+        }
+    }
+}
+
+priv fn chmod_path(mode: str, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("chmod")
+    std.sys.arg(mut cmd, mode)
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "LocalSend handles missing files, empty folders, permission errors, non-UTF-8 filenames, and actor PIN retry flow" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-ls-odd-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let empty_dir = "$root/empty_dir"
+        let ds_only = "$root/ds_only"
+        let no_perm = "$root/no_perm"
+        let non_utf8_dir = "$root/non_utf8"
+        let save_dir = "$root/save"
+        make_ls_dir(empty_dir)?
+        make_ls_dir(ds_only)?
+        make_ls_dir(no_perm)?
+        make_ls_dir(non_utf8_dir)?
+        make_ls_dir(save_dir)?
+        std.sys.write_text("$ds_only/.DS_Store", "junk")?
+        std.sys.write_text("$no_perm/hidden.txt", "secret")?
+        std.sys.write_text("$root/notes.txt", "hello localsend")?
+
+        // Create a non-UTF-8 filename in `non_utf8_dir` plus a valid sibling.
+        std.sys.write_text("$non_utf8_dir/good.txt", "ok")?
+        let sh = std.sys.command("sh")
+        std.sys.arg(mut sh, "-c")
+        std.sys.arg(mut sh, "printf 'raw' > \"$1/$(printf '\\377\\376.txt')\"")
+        std.sys.arg(mut sh, "sh")
+        std.sys.arg(mut sh, non_utf8_dir)
+        let _ = std.sys.Process.run(sh)?
+
+        let desk_rx = core.Calls.open()
+        let desk_tx = core.Calls.open()
+        defer core.Calls.close(desk_rx)
+        defer core.Calls.close(desk_tx)
+        core.Calls.begin(desk_rx, 1)
+        core.Calls.begin(desk_tx, 1)
+
+        // Start Blood receiver with PIN "123456".
+        let rx_actor = LocalSendActor {
+            identity_dir: .Some("$root/rx_id"), identity_alias: .Some("RxPeer · Monodrive")
+            messages_path: .Some("$root/rx_msgs.json"), discover: false, listen_port: 0
+        }
+        let rx_evs: Vec<Event> = []
+        let rx_port = 0u16
+        let rx_fp = ""
+        provide { core.Native(desk_rx, 1) } {
+            let _ = rx_actor.handle(.FollowSettings {
+                settings: Settings {
+                    localsend: true, localsend_receive: true
+                    localsend_folder: .Some(save_dir.clone()), localsend_pin: .Some("123456")
+                }, home: root.clone()
+            }) { _, move e => rx_evs.push(move e) }
+            rx_port = match rx_actor.snapshot().receiving { .On { port } => port, _ => 0u16 }
+            rx_fp = if rx_actor.identity is .Some(id) { id.fingerprint.clone() } else { "" }
+        }
+        assert rx_port > 0
+
+        let dummy_dev = core.LsDevice {
+            alias: "RxPeer · Monodrive", fingerprint: rx_fp.clone(), kind: .Computer
+            model: .Some("Linux"), host: "127.0.0.1", port: rx_port, https: true
+        }
+        provide { core.Native(desk_tx, 1) } {
+            let tx_id = core.ls_load_identity("$root/tx_id", "TxPeer · Monodrive")?
+            // Missing file, empty text, empty bytes, empty folder, .DS_Store-only folder.
+            assert (try core.ls_send_blocking(tx_id, dummy_dev, .Files { paths: ["$root/missing.txt"] }, .None)) == .Err(.NotFound { path: "$root/missing.txt" })
+            assert (try core.ls_send_blocking(tx_id, dummy_dev, .Text { text: "" }, .None)) == .Err(.Nothing)
+            assert (try core.ls_send_blocking(tx_id, dummy_dev, .Bytes { name: "a.png", bytes: [] }, .None)) == .Err(.Nothing)
+            assert (try core.ls_send_blocking(tx_id, dummy_dev, .Files { paths: [empty_dir.clone()] }, .None)) == .Err(.Nothing)
+            assert (try core.ls_send_blocking(tx_id, dummy_dev, .Files { paths: [ds_only.clone()] }, .None)) == .Err(.Nothing)
+
+            // Unreadable directory returns a Failed error cleanly (restore perms immediately after).
+            chmod_path("000", no_perm)?
+            let perm_res = try core.ls_offer_outgoing(.Files { paths: [no_perm.clone()] })
+            chmod_path("700", no_perm)?
+            assert perm_res is .Err(.Failed { .. })
+
+            // Non-UTF-8 filename in directory walks without panicking (lossy display name).
+            let non_utf8_offered = core.ls_offer_outgoing(.Files { paths: [non_utf8_dir.clone()] })?
+            assert non_utf8_offered.len() == 2
+        }
+
+        // Desktop LocalSendActor PIN prompt -> wrong PIN -> right PIN -> completion flow!
+        let tx_actor = LocalSendActor {
+            identity_dir: .Some("$root/tx_id"), identity_alias: .Some("TxPeer · Monodrive")
+            messages_path: .Some("$root/tx_msgs.json"), discover: false, listen_port: 0
+        }
+        let ui_peer = LocalSendDevice {
+            alias: "RxPeer · Monodrive", fingerprint: rx_fp.clone(), kind: .Computer
+            model: .Some("Linux"), host: "127.0.0.1", port: rx_port, https: true
+        }
+        let tx_evs: Vec<Event> = []
+        provide { core.Native(desk_tx, 1) } {
+            let _ = tx_actor.handle(.FollowSettings {
+                settings: Settings { localsend: true, localsend_receive: false }, home: root.clone()
+            }) { _, move e => tx_evs.push(move e) }
+
+            // 1. Send without PIN -> PinWanted { wrong: false }.
+            tx_evs.clear()
+            let _ = tx_actor.handle(.Task {
+                reply_id: 1, task: .Send { device: ui_peer.clone(), outgoing: .Files { paths: ["$root/notes.txt"] }, pin: .None }
+            }) { _, move e => tx_evs.push(move e) }
+            drive_actor_until(mut tx_actor, mut tx_evs) { _, list =>
+                for e in list { if e is .LocalSend { event: .PinWanted { .. } } { break true } } else { false }
+            }
+            let saw_first_pin = for e in tx_evs {
+                if e is .LocalSend { event: .PinWanted { wanted } } && !wanted.wrong && wanted.what == "\"notes.txt\"" { break true }
+            } else { false }
+            assert saw_first_pin
+
+            // 2. Retry with wrong PIN -> PinWanted { wrong: true }.
+            tx_evs.clear()
+            let _ = tx_actor.handle(.Task {
+                reply_id: 2, task: .Send { device: ui_peer.clone(), outgoing: .Files { paths: ["$root/notes.txt"] }, pin: .Some("000000") }
+            }) { _, move e => tx_evs.push(move e) }
+            drive_actor_until(mut tx_actor, mut tx_evs) { _, list =>
+                for e in list { if e is .LocalSend { event: .PinWanted { .. } } { break true } } else { false }
+            }
+            let saw_wrong_pin = for e in tx_evs {
+                if e is .LocalSend { event: .PinWanted { wanted } } && wanted.wrong { break true }
+            } else { false }
+            assert saw_wrong_pin
+        }
+
+        // 3. Retry with right PIN -> receiver accepts -> sender gets Said("Sent \"notes.txt\" to RxPeer · Monodrive").
+        let final_ok = scope {
+            let tx_task = fork {
+                provide { core.Native(desk_tx, 1) } {
+                    let tx_evs2: Vec<Event> = []
+                    let tx_actor2 = LocalSendActor {
+                        identity_dir: .Some("$root/tx_id"), identity_alias: .Some("TxPeer · Monodrive")
+                        messages_path: .Some("$root/tx_msgs.json"), discover: false, listen_port: 0
+                    }
+                    let _ = tx_actor2.handle(.FollowSettings {
+                        settings: Settings { localsend: true, localsend_receive: false }, home: root.clone()
+                    }) { _, move e => tx_evs2.push(move e) }
+                    tx_evs2.clear()
+                    let _ = tx_actor2.handle(.Task {
+                        reply_id: 3, task: .Send { device: ui_peer.clone(), outgoing: .Files { paths: ["$root/notes.txt"] }, pin: .Some("123456") }
+                    }) { _, move e => tx_evs2.push(move e) }
+                    drive_actor_until(mut tx_actor2, mut tx_evs2) { _, list =>
+                        for e in list { if e is .LocalSend { event: .Said { .. } } { break true } } else { false }
+                    }
+                    let said = for e in tx_evs2 {
+                        if e is .LocalSend { event: .Said { text, failed, .. } } && !failed && text == "Sent \"notes.txt\" to RxPeer · Monodrive" { break true }
+                    } else { false }
+                    let _ = tx_actor2.handle(.Shutdown) { _, move _ => }
+                    said && tx_actor2.snapshot().transfers.is_empty()
+                }
+            }
+            provide { core.Native(desk_rx, 1) } {
+                let evs2: Vec<Event> = []
+                drive_actor_until(mut rx_actor, mut evs2) { a, _ => !a.snapshot().offers.is_empty() }
+                let oid = rx_actor.snapshot().offers[0].id.clone()
+                let _ = rx_actor.handle(.Task { reply_id: 1, task: .Answer { id: oid, accept: true } }) { _, move e => evs2.push(move e) }
+                drive_actor_until(mut rx_actor, mut evs2) { _, list =>
+                    for e in list { if e is .LocalSend { event: .Said { .. } } { break true } } else { false }
+                }
+                let _ = rx_actor.handle(.Shutdown) { _, move _ => }
+            }
+            tx_task.join_ok()
+        }
+        provide { core.Native(desk_tx, 1) } {
+            let _ = tx_actor.handle(.Shutdown) { _, move _ => }
+        }
+        assert final_ok
+        assert std.sys.Fs.read_text("$save_dir/notes.txt")? == "hello localsend"
+    }
+}

@@ -139,7 +139,7 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .ListCommands => run_list_commands(session, arguments_as(tool, arguments)?)?
         .RunCommand => run_run_command(mut session, arguments_as(tool, arguments)?)?
         .LocalsendDevices => run_localsend_devices(mut session, arguments_as(tool, arguments)?)?
-        .LocalsendSend => run_localsend_send(session, arguments_as(tool, arguments)?)?
+        .LocalsendSend => run_localsend_send(mut session, arguments_as(tool, arguments)?)?
         .CheckUpdates => run_check_updates(arguments_as(tool, arguments)?)?
     }
 }

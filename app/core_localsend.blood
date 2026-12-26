@@ -1,0 +1,1606 @@
+namespace monodrive.core
+
+/// The port LocalSend listens and announces on.
+pub const LS_PORT: u16 = 53317
+
+/// How many received text messages are kept in messages.json.
+pub const LS_MESSAGES_KEPT: u64 = 50
+
+/// How long a send waits for the receiver to accept (5 minutes).
+pub const LS_ANSWER_WAIT_MS: u64 = 300_000
+
+/// How long a host on the subnet gets to answer info requests.
+pub const LS_ASK_TIMEOUT_MS: u64 = 500
+
+/// How often a receive transfer reports progress (100 ms).
+pub const LS_PROGRESS_EVERY_NS: u64 = 100_000_000
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum LsKind { Phone, Computer, Browser, Headless, Server }
+
+pub fn LsKind.label(kind: LsKind) -> str {
+    match kind {
+        .Phone => "phone"
+        .Computer => "computer"
+        .Browser => "browser"
+        .Headless => "headless"
+        .Server => "server"
+    }
+}
+
+@derive(std.Json, Eq)
+pub struct LsDevice {
+    alias: str
+    fingerprint: str
+    kind: LsKind
+    @std.Json(omit_empty: true) model: Option<str> = .None
+    host: str
+    port: u16
+    https: bool
+}
+
+pub fn LsDevice.pin(d: LsDevice) -> Option<str> {
+    if d.https { .Some(d.fingerprint.clone()) } else { .None }
+}
+
+@derive(std.Json)
+pub struct LsCert {
+    cert_pem: str
+    key_pem: str
+    fingerprint: str
+}
+
+@derive(std.Json)
+pub struct LsIdentity {
+    alias: str
+    fingerprint: str
+    cert_pem: str
+    key_pem: str
+}
+
+@derive(std.Json)
+pub struct LsPeerInfo {
+    alias: str
+    fingerprint: str
+    kind: LsKind
+    model: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct LsRegisterInfo {
+    alias: str
+    fingerprint: str
+    kind: LsKind
+    model: Option<str> = .None
+    port: u16
+    https: bool
+}
+
+@derive(std.Json)
+pub struct LsFileMeta {
+    @std.Json(omit_empty: true) modified: Option<str> = .None
+    @std.Json(omit_empty: true) accessed: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct LsFileDto {
+    id: str
+    file_name: str
+    size: u64
+    file_type: str
+    @std.Json(omit_empty: true) sha256: Option<str> = .None
+    @std.Json(omit_empty: true) preview: Option<str> = .None
+    @std.Json(omit_empty: true) metadata: Option<LsFileMeta> = .None
+}
+
+@derive(std.Json)
+pub struct LsFsEntry {
+    name: str
+    path: str
+    is_file: bool
+    is_dir: bool
+    size: u64
+    modified: Option<str> = .None
+    accessed: Option<str> = .None
+}
+
+@derive(std.Json)
+pub enum LsStatEntry {
+    Ok { entry: LsFsEntry }
+    Missing
+    Err { message: str }
+}
+
+@derive(std.Json, Eq)
+pub enum LsStartOutcome {
+    Started { port: u16 }
+    Elsewhere
+    Failed { error: str }
+}
+
+@derive(std.Json, Eq)
+pub enum LsClientErr {
+    Cancelled
+    Timeout
+    Status { code: u16, message: Option<str> = .None }
+    Unreachable { message: str }
+    Failed { message: str }
+}
+
+@derive(std.Json)
+pub enum LsPrepareOutcome {
+    Ok {
+        status: u16
+        session_id: Option<str> = .None
+        files: Vec<Pair<str, str>> = []
+    }
+    Err { error: LsClientErr }
+}
+
+@derive(std.Json)
+pub enum LsEvent {
+    Woken
+    ServerStopped { server_id: u64 }
+    ServerRegister { server_id: u64, host: str, info: LsRegisterInfo }
+    ServerDiscovered { server_id: u64, host: str, info: LsRegisterInfo }
+    ServerPrepareUpload {
+        server_id: u64
+        decision_id: u64
+        session_id: str
+        host: str
+        info: LsRegisterInfo
+        cert_fingerprint: Option<str> = .None
+        files: Vec<LsFileDto> = []
+    }
+    ServerFileUpload { server_id: u64, upload_id: u64, session_id: str, file_id: str }
+    ServerUploadProgress { server_id: u64, session_id: str, file_id: str, bytes: u64 }
+    ServerUploadResult { server_id: u64, upload_id: u64, session_id: str, file_id: str, error: Option<str> = .None }
+    ServerSessionEnd { server_id: u64, session_id: str, cancelled: bool }
+    ServerPrepareAborted { server_id: u64, session_id: str }
+    ServerListenerFailed { server_id: u64, error: str }
+    MulticastDiscovered { listener_id: u64, host: str, info: LsRegisterInfo }
+    ProbeHit { scan_id: u64, host: str, port: u16, info: LsPeerInfo }
+    ProbeDone { scan_id: u64 }
+    Checked { check_id: u64, info: Option<LsPeerInfo> = .None }
+    Prepared { op_id: u64, outcome: LsPrepareOutcome }
+    SendProgress { op_id: u64, bytes: u64 }
+    Uploaded { op_id: u64, error: Option<LsClientErr> = .None }
+}
+
+@derive(std.Json)
+pub struct LsSupportPaths {
+    support: Option<str> = .None
+    installed: Option<str> = .None
+    dev: bool
+}
+
+@derive(std.Json, Eq)
+pub enum LsExclusiveWrite {
+    Ok
+    Exists
+    Err { message: str }
+}
+
+@derive(std.Json)
+pub struct LsWireSelf {
+    cert_pem: str
+    key_pem: str
+    alias: str
+    model: str
+    fingerprint: str
+}
+
+@derive(std.Json)
+pub struct LsWirePeer {
+    cert_pem: str
+    key_pem: str
+    pinned: Option<str> = .None
+    https: bool
+    host: str
+    port: u16
+}
+
+priv fn wire_self(identity: LsIdentity) -> LsWireSelf {
+    LsWireSelf {
+        cert_pem: identity.cert_pem.clone(), key_pem: identity.key_pem.clone()
+        alias: identity.alias.clone(), model: ls_model(), fingerprint: identity.fingerprint.clone()
+    }
+}
+
+priv fn wire_peer(identity: LsIdentity, device: LsDevice) -> LsWirePeer {
+    LsWirePeer {
+        cert_pem: identity.cert_pem.clone(), key_pem: identity.key_pem.clone()
+        pinned: device.pin(), https: device.https, host: device.host.clone(), port: device.port
+    }
+}
+
+@derive(std.Json)
+pub enum LocalSendAsk {
+    SupportPaths
+    ComputerName
+    GenerateCert
+    PublishPrivate { path: str, text: str }
+    ReplacePrivate { path: str, text: str }
+    SanitizeNames { names: Vec<str> }
+    LocalInterfaces
+    StatPaths { paths: Vec<str> }
+    ReadDir { path: str }
+    MakeDirs { path: str }
+    Quarantine { path: str }
+    RenameNew { from: str, to: str }
+    TrashTemp { path: str }
+    ReadClipboardPicture
+    StartServer { server_id: u64, me: LsWireSelf, port: u16, pin: Option<str> = .None, discover: bool }
+    StopServer { server_id: u64 }
+    ServerAnnounce { server_id: u64 }
+    ServerCancel { server_id: u64, session_id: str }
+    AnswerPrepare { decision_id: u64, accept_ids: Option<Vec<str>> = .None }
+    AnswerUpload { upload_id: u64, temp_path: Option<str> = .None }
+    StartMulticast { listener_id: u64, me: LsWireSelf, port: u16 }
+    StopMulticast { listener_id: u64 }
+    ProbeHosts { scan_id: u64, cert_pem: str, key_pem: str, hosts: Vec<str>, port: u16, timeout_ms: u64 }
+    StopProbe { scan_id: u64 }
+    CheckDevice { check_id: u64, peer: LsWirePeer, timeout_ms: u64 }
+    PrepareUpload {
+        op_id: u64
+        cancel_id: u64
+        me: LsWireSelf
+        peer: LsWirePeer
+        register_port: u16
+        files: Vec<LsFileDto>
+        pin: Option<str> = .None
+        timeout_ms: u64
+    }
+    UploadFile {
+        op_id: u64
+        cancel_id: u64
+        peer: LsWirePeer
+        session_id: str
+        file_id: str
+        token: str
+        path: Option<str> = .None
+    }
+    CancelHttp { peer: LsWirePeer, session_id: str, timeout_ms: Option<u64> = .None }
+    CancelOp { cancel_id: u64 }
+    ForgetCancel { cancel_id: u64 }
+    NextEvent { timeout_ms: Option<u64> = .None }
+    Wake
+    Shutdown
+}
+
+priv fn ls<T: std.Json>(move ask: LocalSendAsk) -> T needs { Core } fails { Failure } {
+    read(.LocalSend { ask: move ask })?
+}
+
+pub fn ls_support_paths() -> LsSupportPaths needs { Core } fails { Failure } { ls(.SupportPaths)? }
+pub fn ls_computer_name() -> str needs { Core } fails { Failure } { ls(.ComputerName)? }
+pub fn ls_generate_cert() -> LsCert needs { Core } fails { Failure } { ls(.GenerateCert)? }
+pub fn ls_publish_private(path: str, text: str) -> LsExclusiveWrite needs { Core } fails { Failure } {
+    ls(.PublishPrivate { path: path.clone(), text: text.clone() })?
+}
+pub fn ls_replace_private(path: str, text: str) needs { Core } fails { Failure } {
+    let _: bool = ls(.ReplacePrivate { path: path.clone(), text: text.clone() })?
+}
+pub fn ls_sanitize_names(names: Vec<str>) -> Vec<str> needs { Core } fails { Failure } {
+    ls(.SanitizeNames { names: names.clone() })?
+}
+pub fn ls_local_interfaces() -> Vec<Pair<str, str>> needs { Core } fails { Failure } { ls(.LocalInterfaces)? }
+pub fn ls_stat_paths(paths: Vec<str>) -> Vec<LsStatEntry> needs { Core } fails { Failure } {
+    ls(.StatPaths { paths: paths.clone() })?
+}
+pub fn ls_read_dir(path: str) -> Vec<LsFsEntry> needs { Core } fails { Failure } {
+    ls(.ReadDir { path: path.clone() })?
+}
+pub fn ls_make_dirs(path: str) needs { Core } fails { Failure } {
+    let _: bool = ls(.MakeDirs { path: path.clone() })?
+}
+pub fn ls_quarantine(path: str) needs { Core } fails { Failure } {
+    let _: bool = ls(.Quarantine { path: path.clone() })?
+}
+pub fn ls_rename_new(from: str, to: str) -> LsExclusiveWrite needs { Core } fails { Failure } {
+    ls(.RenameNew { from: from.clone(), to: to.clone() })?
+}
+pub fn ls_trash_temp(path: str) needs { Core } fails { Failure } {
+    let _: bool = ls(.TrashTemp { path: path.clone() })?
+}
+
+/// Reads the picture on the clipboard as `(extension, bytes)`, or `None`.
+pub fn ls_read_clipboard_picture() -> Option<(str, Vec<u8>)> needs { Core } fails { Failure } {
+    let raw = Core.ask(.LocalSend { ask: .ReadClipboardPicture })?
+    if raw.is_empty() { return .None }
+    let ext_len = raw[0].to_u64()
+    if 1 + ext_len > raw.len() { return .None }
+    let ext = std.text.from_utf8_slice(raw.view_range(1, 1 + ext_len)) ?? { return .None }
+    let bytes: Vec<u8> = []
+    for i in (1 + ext_len)..raw.len() { bytes.push(raw[i]) }
+    .Some((move ext, move bytes))
+}
+
+pub fn ls_start_server(server_id: u64, identity: LsIdentity, port: u16, pin: Option<str>, discover: bool) -> LsStartOutcome needs { Core } fails { Failure } {
+    ls(.StartServer { server_id, me: wire_self(identity), port, pin: pin.clone(), discover })?
+}
+pub fn ls_stop_server(server_id: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.StopServer { server_id })?
+}
+pub fn ls_server_announce(server_id: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.ServerAnnounce { server_id })?
+}
+pub fn ls_server_cancel(server_id: u64, session_id: str) needs { Core } fails { Failure } {
+    let _: bool = ls(.ServerCancel { server_id, session_id: session_id.clone() })?
+}
+pub fn ls_answer_prepare(decision_id: u64, accept_ids: Option<Vec<str>>) -> bool needs { Core } fails { Failure } {
+    ls(.AnswerPrepare { decision_id, accept_ids: accept_ids.clone() })?
+}
+pub fn ls_answer_upload(upload_id: u64, temp_path: Option<str>) needs { Core } fails { Failure } {
+    let _: bool = ls(.AnswerUpload { upload_id, temp_path: temp_path.clone() })?
+}
+pub fn ls_start_multicast(listener_id: u64, identity: LsIdentity, port: u16) needs { Core } fails { Failure } {
+    let _: bool = ls(.StartMulticast { listener_id, me: wire_self(identity), port })?
+}
+pub fn ls_stop_multicast(listener_id: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.StopMulticast { listener_id })?
+}
+pub fn ls_probe_hosts(scan_id: u64, identity: LsIdentity, hosts: Vec<str>, port: u16, timeout_ms: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.ProbeHosts {
+        scan_id, cert_pem: identity.cert_pem.clone(), key_pem: identity.key_pem.clone()
+        hosts: hosts.clone(), port, timeout_ms
+    })?
+}
+pub fn ls_stop_probe(scan_id: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.StopProbe { scan_id })?
+}
+pub fn ls_check_device(check_id: u64, identity: LsIdentity, pinned: Option<str>, https: bool, host: str, port: u16, timeout_ms: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.CheckDevice {
+        check_id
+        peer: LsWirePeer {
+            cert_pem: identity.cert_pem.clone(), key_pem: identity.key_pem.clone()
+            pinned: pinned.clone(), https, host: host.clone(), port
+        }
+        timeout_ms
+    })?
+}
+pub fn ls_prepare_upload(
+    op_id: u64, cancel_id: u64, identity: LsIdentity, device: LsDevice,
+    register_port: u16, files: Vec<LsFileDto>, pin: Option<str>, timeout_ms: u64
+) needs { Core } fails { Failure } {
+    let _: bool = ls(.PrepareUpload {
+        op_id, cancel_id, me: wire_self(identity), peer: wire_peer(identity, device)
+        register_port, files: files.clone(), pin: pin.clone(), timeout_ms
+    })?
+}
+pub fn ls_upload_file(
+    op_id: u64, cancel_id: u64, identity: LsIdentity, device: LsDevice,
+    session_id: str, file_id: str, token: str, path: str
+) needs { Core } fails { Failure } {
+    let _: bool = ls(.UploadFile {
+        op_id, cancel_id, peer: wire_peer(identity, device)
+        session_id: session_id.clone(), file_id: file_id.clone(), token: token.clone(), path: .Some(path.clone())
+    })?
+}
+pub fn ls_upload_bytes(
+    op_id: u64, cancel_id: u64, identity: LsIdentity, device: LsDevice,
+    session_id: str, file_id: str, token: str, bytes: Vec<u8>
+) needs { Core } fails { Failure } {
+    let inner = Ask.LocalSend { ask: .UploadFile {
+        op_id, cancel_id, peer: wire_peer(identity, device)
+        session_id: session_id.clone(), file_id: file_id.clone(), token: token.clone(), path: .None
+    } }
+    let encoded = std.json.encode(inner)
+    let _ = Core.ask(.Carry { ask: move encoded, bytes: bytes.clone() })?
+}
+pub fn ls_cancel_http(identity: LsIdentity, device: LsDevice, session_id: str, timeout_ms: Option<u64>) needs { Core } fails { Failure } {
+    let _: bool = ls(.CancelHttp { peer: wire_peer(identity, device), session_id: session_id.clone(), timeout_ms })?
+}
+pub fn ls_cancel_op(cancel_id: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.CancelOp { cancel_id })?
+}
+pub fn ls_forget_cancel(cancel_id: u64) needs { Core } fails { Failure } {
+    let _: bool = ls(.ForgetCancel { cancel_id })?
+}
+pub fn ls_next_event(timeout_ms: Option<u64>) -> Option<LsEvent> needs { Core } fails { Failure } {
+    ls(.NextEvent { timeout_ms })?
+}
+pub fn ls_wake() needs { Core } fails { Failure } { let _: bool = ls(.Wake)? }
+pub fn ls_shutdown() needs { Core } fails { Failure } { let _: bool = ls(.Shutdown)? }
+
+// ── Identity & alias ────────────────────────────────────────────────────────
+
+pub fn ls_model() -> str {
+    if std.os.target() is .MacOs { "macOS" }
+    else if std.os.target() is .Linux { "Linux" }
+    else { "Desktop" }
+}
+
+pub fn ls_device_alias(computer: str) -> str { "$computer · Monodrive" }
+
+pub fn ls_read_identity(dir: str, alias: str) -> Option<LsIdentity> needs { Core } fails { Failure } {
+    let path = std.path.join(dir, "identity.json")
+    let raw = read_strict(path)? ?? { return .None }
+    let saved = try { std.json.decode<LsCert>(raw)? } catch {
+        std.json.Bad { expected, .. } => fail Failure.Said("$path doesn't read: expected $expected")
+    }
+    .Some(LsIdentity {
+        alias: alias.clone(), fingerprint: saved.fingerprint, cert_pem: saved.cert_pem, key_pem: saved.key_pem
+    })
+}
+
+pub fn ls_load_identity(dir: str, alias: str) -> LsIdentity needs { Core } fails { Failure } {
+    if ls_read_identity(dir, alias)? is .Some(found) { return move found }
+    let path = std.path.join(dir, "identity.json")
+    let made = ls_generate_cert()?
+    match ls_publish_private(path, std.json.encode(made))? {
+        .Ok => LsIdentity { alias: alias.clone(), fingerprint: made.fingerprint, cert_pem: made.cert_pem, key_pem: made.key_pem }
+        .Exists => ls_load_identity(dir, alias)?
+        .Err { message } => fail Failure.Said("Couldn't save $path: $message")
+    }
+}
+
+pub fn ls_load_identity_with_shared(dir: str, shared: Option<str>, alias: str) -> LsIdentity needs { Core } fails { Failure } {
+    if shared is .Some(shared_dir) && ls_read_identity(shared_dir, alias)? is .Some(found) {
+        return move found
+    }
+    ls_load_identity(dir, alias)?
+}
+
+pub fn ls_load_user_identity() -> LsIdentity needs { Core } fails { Failure } {
+    let paths = ls_support_paths()?
+    let support = paths.support ?? { fail Failure.Said("No home folder.") }
+    let dir = std.path.join(support, "localsend")
+    let shared: Option<str> = if paths.dev && paths.installed is .Some(inst) {
+        .Some(std.path.join(inst, "localsend"))
+    } else { .None }
+    let alias = ls_device_alias(ls_computer_name()?)
+    ls_load_identity_with_shared(dir, shared, alias)?
+}
+
+// ── Tidying, IPv4, subnets, device merging ──────────────────────────────────
+
+priv fn is_control_scalar(c: u32) -> bool { c <= 0x1Fu32 || (c >= 0x7Fu32 && c <= 0x9Fu32) }
+
+/// What a peer says about itself, cut to one short line (at most 64 chars).
+pub fn ls_tidy(text: str) -> str {
+    let clean = ls_tidy_name(text)
+    let trimmed = clean.trim()
+    let pos = 0u64
+    let seen = 0u64
+    while pos < trimmed.len() {
+        if seen >= 64 { return "${trimmed[0..pos]}…" }
+        let dec = std.text.decode_char(trimmed, pos)
+        pos += if dec.len == 0 { 1u64 } else { dec.len }
+        seen += 1
+    }
+    trimmed.clone()
+}
+
+/// Replaces control characters with spaces so a peer's name stays on one line.
+pub fn ls_tidy_name(name: str) -> str {
+    let out = ""
+    let pos = 0u64
+    while pos < name.len() {
+        let dec = std.text.decode_char(name, pos)
+        let step = if dec.len == 0 { 1u64 } else { dec.len }
+        if is_control_scalar(dec.c) { out.push(" ") }
+        else { out.push(name[pos..pos + step]) }
+        pos += step
+    }
+    move out
+}
+
+pub fn ls_parse_ipv4(host: str) -> Option<(u8, u8, u8, u8)> {
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let octs: Vec<u8> = []
+    for part in parts {
+        if part.is_empty() || part.len() > 3 { return .None }
+        let n = 0u64
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < '0' || b > '9' { return .None }
+            n = n * 10 + (b - '0').to_u64()
+        }
+        if n > 255 { return .None }
+        octs.push(n.to_u8())
+    }
+    .Some((octs[0], octs[1], octs[2], octs[3]))
+}
+
+pub fn ls_is_ipv4(host: str) -> bool { ls_parse_ipv4(host).is_some() }
+
+priv fn is_private_ipv4(a: u8, b: u8) -> bool {
+    a == 10u8 || (a == 172u8 && b >= 16u8 && b <= 31u8) || (a == 192u8 && b == 168u8)
+}
+
+/// Every other host on each Wi-Fi or Ethernet private /24 subnet.
+pub fn ls_subnet_hosts(interfaces: Vec<Pair<str, str>>) -> Vec<str> {
+    let own: Vec<str> = []
+    let prefixes: Vec<str> = []
+    for pair in interfaces {
+        let name = pair.a
+        if !name.starts_with("en") && !name.starts_with("bridge") { continue }
+        let .Some((a, b, c, _)) = ls_parse_ipv4(pair.b) else { continue }
+        if !is_private_ipv4(a, b) { continue }
+        if !own.contains(pair.b) { own.push(pair.b.clone()) }
+        let prefix = "$a.$b.$c"
+        if !prefixes.contains(prefix) { prefixes.push(move prefix) }
+    }
+    prefixes.sort()
+    let hosts: Vec<str> = []
+    for prefix in prefixes {
+        for d in 1..255u64 {
+            let candidate = "$prefix.$d"
+            if !own.contains(candidate) { hosts.push(move candidate) }
+        }
+    }
+    move hosts
+}
+
+/// What `known` becomes when `fresh` claims its fingerprint, or `None` when
+/// nothing changes. Plain HTTP never replaces an HTTPS-verified device.
+pub fn ls_merged(known: LsDevice, fresh: LsDevice) -> Option<LsDevice> {
+    if known.https && !fresh.https { return .None }
+    let better = ls_is_ipv4(fresh.host) || !ls_is_ipv4(known.host)
+    let merged = if known.https != fresh.https || better {
+        fresh.clone()
+    } else {
+        LsDevice { host: known.host.clone(), port: known.port, ..fresh.clone() }
+    }
+    if merged == known { .None } else { .Some(move merged) }
+}
+
+/// Inserts or merges `device` into `devices`, ignoring `self_fp`. Returns true if changed.
+pub fn ls_remember_device(mut devices: Vec<LsDevice>, self_fp: str, move device: LsDevice) -> bool {
+    if device.fingerprint == self_fp { return false }
+    for i in 0..devices.len() {
+        if devices[i].fingerprint == device.fingerprint {
+            if ls_merged(devices[i], device) is .Some(updated) {
+                devices[i] = move updated
+                return true
+            }
+            return false
+        }
+    }
+    devices.push(move device)
+    true
+}
+
+pub fn ls_device_from_register(self_fp: str, host: str, info: LsRegisterInfo) -> Option<LsDevice> {
+    if info.fingerprint == self_fp { return .None }
+    let model: Option<str> = if info.model is .Some(m) { .Some(ls_tidy(m)) } else { .None }
+    .Some(LsDevice {
+        alias: ls_tidy(info.alias), fingerprint: info.fingerprint.clone(), kind: info.kind
+        model: move model, host: host.clone(), port: info.port, https: info.https
+    })
+}
+
+pub fn ls_unreachable_hint(why: str) -> str {
+    if why.contains("No route to host") || why.contains("os error 65") {
+        "$why. macOS may be blocking Local Network access for this app; for an agent, that's the app that started it (System Settings > Privacy & Security > Local Network)."
+    } else { why.clone() }
+}
+
+// ── Message history on disk ─────────────────────────────────────────────────
+
+@derive(std.Json, Eq)
+pub struct LsMessage {
+    at: u64
+    from: str
+    text: str
+}
+
+pub fn ls_messages_list(path: str) -> Vec<LsMessage> needs { Core } fails { Failure } {
+    let raw = read_strict(path)? ?? { return [] }
+    try { std.json.decode<Vec<LsMessage>>(raw)? } catch {
+        std.json.Bad { expected, .. } => fail Failure.Said("$path doesn't read: expected $expected")
+    }
+}
+
+pub fn ls_messages_add(path: str, from: str, text: str, at: u64) -> Vec<LsMessage> needs { Core } fails { Failure } {
+    let existing = ls_messages_list(path)?
+    let stamped = if existing.is_empty() { at } else { std.num.max(at, existing[0].at + 1) }
+    let next: Vec<LsMessage> = [LsMessage { at: stamped, from: from.clone(), text: text.clone() }]
+    for item in existing {
+        if next.len() >= LS_MESSAGES_KEPT { break }
+        next.push(item.clone())
+    }
+    ls_replace_private(path, std.json.encode(next))?
+    move next
+}
+
+pub fn ls_messages_forget(path: str, at: u64) -> Vec<LsMessage> needs { Core } fails { Failure } {
+    let kept: Vec<LsMessage> = []
+    for item in ls_messages_list(path)? {
+        if item.at != at { kept.push(item.clone()) }
+    }
+    ls_replace_private(path, std.json.encode(kept))?
+    move kept
+}
+
+pub fn ls_messages_clear(path: str) -> Vec<LsMessage> needs { Core } fails { Failure } {
+    ls_replace_private(path, "[]")?
+    []
+}
+
+// ── Sending ─────────────────────────────────────────────────────────────────
+
+pub enum LsOutgoing {
+    Files { paths: Vec<str> }
+    Text { text: str }
+    Bytes { name: str, bytes: Vec<u8> }
+}
+
+@derive(Eq, Copy)
+pub struct LsSent { files: u64, bytes: u64, declined: u64 }
+
+@derive(Eq)
+pub enum LsSendError {
+    Nothing
+    NotFound { path: str }
+    Declined
+    Pin { wrong: bool }
+    TooManyTries
+    Busy
+    Unreachable { why: str }
+    NoAnswer
+    Cancelled
+    Failed { why: str }
+}
+
+pub fn LsSendError.says(err: LsSendError, to: str) -> str {
+    match err {
+        .Nothing => "There's nothing to send."
+        .NotFound { path } => "$path doesn't exist."
+        .Declined => "$to declined."
+        .Pin { wrong: false } => "$to asks for a PIN."
+        .Pin { wrong: true } => "$to didn't take that PIN."
+        .TooManyTries => "$to refuses after too many wrong PINs. Try later."
+        .Busy => "$to is receiving from someone else."
+        .Unreachable { why } => "$to didn't answer: $why"
+        .NoAnswer => "$to didn't answer within ${LS_ANSWER_WAIT_MS / 60_000} minutes."
+        .Cancelled => "Cancelled."
+        .Failed { why } => why.clone()
+    }
+}
+
+pub enum LsSource {
+    Path { path: str }
+    Bytes { bytes: Vec<u8> }
+}
+
+pub struct LsOffered {
+    dto: LsFileDto
+    source: LsSource
+}
+
+pub fn ls_mime(name: str) -> str {
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    if dot == 0 { return "application/octet-stream" }
+    let ext = ascii_lower(name[dot..].clone())
+    match ext {
+        "jpg" | "jpeg" => "image/jpeg"
+        "png" => "image/png"
+        "gif" => "image/gif"
+        "heic" => "image/heic"
+        "heif" => "image/heif"
+        "webp" => "image/webp"
+        "tif" | "tiff" => "image/tiff"
+        "bmp" => "image/bmp"
+        "svg" => "image/svg+xml"
+        "mp4" => "video/mp4"
+        "mov" => "video/quicktime"
+        "m4v" => "video/x-m4v"
+        "webm" => "video/webm"
+        "mkv" => "video/x-matroska"
+        "avi" => "video/x-msvideo"
+        "mp3" => "audio/mpeg"
+        "m4a" => "audio/mp4"
+        "aac" => "audio/aac"
+        "wav" => "audio/wav"
+        "flac" => "audio/flac"
+        "ogg" => "audio/ogg"
+        "pdf" => "application/pdf"
+        "zip" => "application/zip"
+        "apk" => "application/vnd.android.package-archive"
+        "txt" | "md" => "text/plain"
+        "html" | "htm" => "text/html"
+        "json" => "application/json"
+        _ => "application/octet-stream"
+    }
+}
+
+priv fn walk_entry(entry: LsFsEntry, name: str, mut files: Vec<LsOffered>) needs { Core } fails { LsSendError } {
+    if entry.is_file {
+        if name == ".DS_Store" || name.ends_with("/.DS_Store") { return }
+        let meta: Option<LsFileMeta> = if entry.modified.is_some() || entry.accessed.is_some() {
+            .Some(LsFileMeta { modified: entry.modified.clone(), accessed: entry.accessed.clone() })
+        } else { .None }
+        let id = "${files.len()}"
+        files.push(LsOffered {
+            dto: LsFileDto {
+                id: move id, file_name: name.clone(), size: entry.size, file_type: ls_mime(name), metadata: move meta
+            }
+            source: .Path { path: entry.path.clone() }
+        })
+    } else if entry.is_dir {
+        let children = try { ls_read_dir(entry.path)? } catch {
+            Failure.Said(why) => fail LsSendError.Failed { why }
+            Failure.Cancelled => fail LsSendError.Cancelled
+        }
+        children.sort_by { a, b => a.name.cmp(b.name) }
+        for child in children {
+            walk_entry(child, "$name/${child.name}", mut files)?
+        }
+    }
+}
+
+pub fn ls_offer_outgoing(outgoing: LsOutgoing) -> Vec<LsOffered> needs { Core } fails { LsSendError } {
+    match outgoing {
+        .Text { text } => {
+            if text.is_empty() { fail .Nothing }
+            [LsOffered {
+                dto: LsFileDto {
+                    id: "0", file_name: "message.txt", size: text.len(), file_type: "text/plain", preview: .Some(text.clone())
+                }
+                source: .Bytes { bytes: std.bytes.of_str(text) }
+            }]
+        }
+        .Bytes { name, bytes } => {
+            if bytes.is_empty() { fail .Nothing }
+            [LsOffered {
+                dto: LsFileDto { id: "0", file_name: name.clone(), size: bytes.len(), file_type: ls_mime(name) }
+                source: .Bytes { bytes: bytes.clone() }
+            }]
+        }
+        .Files { paths } => {
+            let stats = try { ls_stat_paths(paths)? } catch {
+                Failure.Said(why) => fail LsSendError.Failed { why }
+                Failure.Cancelled => fail LsSendError.Cancelled
+            }
+            let files: Vec<LsOffered> = []
+            for i in 0..paths.len() {
+                match stats[i] {
+                    .Missing => fail LsSendError.NotFound { path: paths[i].clone() }
+                    .Err { message } => fail LsSendError.Failed { why: "${paths[i]}: $message" }
+                    .Ok { entry } => walk_entry(entry, entry.name.clone(), mut files)?
+                }
+            }
+            if files.is_empty() { fail .Nothing }
+            move files
+        }
+    }
+}
+
+pub fn ls_refused(err: LsClientErr, gave_pin: bool) -> LsSendError {
+    match err {
+        .Cancelled => .Cancelled
+        .Timeout => .NoAnswer
+        .Status { code: 401u16, .. } => .Pin { wrong: gave_pin }
+        .Status { code: 403u16, .. } => .Declined
+        .Status { code: 409u16, .. } => .Busy
+        .Status { code: 429u16, .. } => .TooManyTries
+        .Status { code, message } => .Failed { why: if message is .Some(m) { "It answered $code: $m" } else { "It answered $code." } }
+        .Unreachable { message } => .Unreachable { why: ls_unreachable_hint(message) }
+        .Failed { message } => .Failed { why: message.clone() }
+    }
+}
+
+pub struct LsSendAccepted {
+    file: LsOffered
+    token: str
+}
+
+/// State machine for one outgoing send, shared by the desktop actor and MCP.
+pub struct LsSendJob {
+    op_id: u64
+    cancel_id: u64
+    identity: LsIdentity
+    device: LsDevice
+    gave_pin: bool
+    offered_count: u64
+    message_size: Option<u64> = .None
+    files: Vec<LsOffered> = []
+    session_id: str = ""
+    accepted: Vec<LsSendAccepted> = []
+    index: u64 = 0
+    sent: u64 = 0
+    total: u64 = 0
+}
+
+pub enum LsSendStep {
+    Waiting
+    Progress { sent: u64, total: u64 }
+    Done { sent: LsSent }
+    Failed { error: LsSendError }
+}
+
+pub fn LsSendJob.start(
+    op_id: u64, cancel_id: u64, identity: LsIdentity, device: LsDevice,
+    outgoing: LsOutgoing, pin: Option<str>, register_port: u16, timeout_ms: u64 = LS_ANSWER_WAIT_MS
+) -> LsSendJob needs { Core } fails { LsSendError } {
+    let files = ls_offer_outgoing(outgoing)?
+    let offered_count = files.len()
+    let message_size: Option<u64> = if files.len() == 1 && files[0].dto.preview.is_some() {
+        .Some(files[0].dto.size)
+    } else { .None }
+    let dtos: Vec<LsFileDto> = []
+    for f in files { dtos.push(f.dto.clone()) }
+    try {
+        ls_prepare_upload(op_id, cancel_id, identity, device, register_port, dtos, pin, timeout_ms)?
+    } catch {
+        Failure.Said(why) => fail LsSendError.Failed { why }
+        Failure.Cancelled => fail LsSendError.Cancelled
+    }
+    LsSendJob {
+        op_id, cancel_id, identity: identity.clone(), device: device.clone()
+        gave_pin: pin.is_some(), offered_count, message_size, files: move files
+    }
+}
+
+priv fn LsSendJob.start_next(mut job: LsSendJob) -> LsSendStep needs { Core } {
+    let current = job.accepted[job.index]
+    let started: Result<bool, LsSendError> = try {
+        match current.file.source {
+            .Path { path } => ls_upload_file(job.op_id, job.cancel_id, job.identity, job.device, job.session_id, current.file.dto.id, current.token, path)?
+            .Bytes { bytes } => ls_upload_bytes(job.op_id, job.cancel_id, job.identity, job.device, job.session_id, current.file.dto.id, current.token, bytes)?
+        }
+        Result.Ok(true)
+    } catch {
+        Failure.Said(why) => Result.Err(LsSendError.Failed { why })
+        Failure.Cancelled => Result.Err(LsSendError.Cancelled)
+    }
+    match started {
+        .Ok(_) => .Progress { sent: job.sent, total: job.total }
+        .Err(error) => {
+            let _ = try ls_forget_cancel(job.cancel_id)
+            .Failed { error }
+        }
+    }
+}
+
+pub fn LsSendJob.on_prepared(mut job: LsSendJob, outcome: LsPrepareOutcome) -> LsSendStep needs { Core } {
+    match outcome {
+        .Err { error } => {
+            let _ = try ls_forget_cancel(job.cancel_id)
+            .Failed { error: ls_refused(error, job.gave_pin) }
+        }
+        .Ok { session_id: .None, .. } => {
+            let _ = try ls_forget_cancel(job.cancel_id)
+            if job.message_size is .Some(bytes) {
+                .Done { sent: LsSent { files: 1, bytes, declined: 0 } }
+            } else {
+                .Failed { error: .Declined }
+            }
+        }
+        .Ok { session_id: .Some(sid), files: tokens, .. } => {
+            job.session_id = sid.clone()
+            let accepted: Vec<LsSendAccepted> = []
+            for pair in tokens {
+                for f in job.files {
+                    if f.dto.id == pair.a {
+                        accepted.push(LsSendAccepted { file: f.clone(), token: pair.b.clone() })
+                        break
+                    }
+                }
+            }
+            if accepted.is_empty() {
+                let _ = try ls_forget_cancel(job.cancel_id)
+                return .Failed { error: .Declined }
+            }
+            accepted.sort_by { a, b => a.file.dto.file_name.cmp(b.file.dto.file_name) }
+            let total = 0u64
+            for item in accepted { total += item.file.dto.size }
+            job.accepted = move accepted
+            job.total = total
+            job.index = 0
+            job.sent = 0
+            job.start_next()
+        }
+    }
+}
+
+pub fn LsSendJob.on_progress(job: LsSendJob, bytes: u64) -> LsSendStep {
+    .Progress { sent: job.sent + bytes, total: job.total }
+}
+
+pub fn LsSendJob.on_uploaded(mut job: LsSendJob, error: Option<LsClientErr>) -> LsSendStep needs { Core } {
+    if error is .Some(err) {
+        let _ = try ls_cancel_http(job.identity, job.device, job.session_id, .Some(5000))
+        let _ = try ls_forget_cancel(job.cancel_id)
+        let name = job.accepted[job.index].file.dto.file_name
+        let mapped = match err {
+            .Cancelled => LsSendError.Cancelled
+            .Timeout => LsSendError.Failed { why: "Couldn't send $name: timed out" }
+            .Status { code, message } => LsSendError.Failed { why: if message is .Some(m) { "Couldn't send $name: $code $m" } else { "Couldn't send $name: HTTP $code" } }
+            .Unreachable { message } | .Failed { message } => LsSendError.Failed { why: "Couldn't send $name: $message" }
+        }
+        return .Failed { error: move mapped }
+    }
+    job.sent += job.accepted[job.index].file.dto.size
+    job.index += 1
+    if job.index < job.accepted.len() {
+        return job.start_next()
+    }
+    let _ = try ls_forget_cancel(job.cancel_id)
+    let count = job.accepted.len()
+    .Done { sent: LsSent { files: count, bytes: job.sent, declined: job.offered_count - count } }
+}
+
+/// Runs one send to completion (used by MCP and loopback tests).
+pub fn ls_send_blocking(
+    identity: LsIdentity, device: LsDevice, outgoing: LsOutgoing, pin: Option<str>,
+    register_port: u16 = LS_PORT, timeout_ms: u64 = LS_ANSWER_WAIT_MS
+) -> LsSent needs { Core } fails { LsSendError } {
+    let op_id = std.sync.next_unique_id()
+    let cancel_id = std.sync.next_unique_id()
+    let job = LsSendJob.start(op_id, cancel_id, identity, device, outgoing, pin, register_port, timeout_ms)?
+    loop {
+        let ev = try { ls_next_event(.None)? } catch {
+            Failure.Said(why) => fail LsSendError.Failed { why }
+            Failure.Cancelled => {
+                let _ = try ls_cancel_op(cancel_id)
+                fail LsSendError.Cancelled
+            }
+        }
+        let .Some(event) = ev else { fail LsSendError.Failed { why: "LocalSend stopped." } }
+        let step: Option<LsSendStep> = match event {
+            .Prepared { op_id: got, outcome } if got == op_id => .Some(job.on_prepared(outcome))
+            .Uploaded { op_id: got, error } if got == op_id => .Some(job.on_uploaded(error))
+            _ => .None
+        }
+        match step {
+            .Some(.Done { sent }) => return sent
+            .Some(.Failed { error }) => fail error
+            _ => {}
+        }
+    }
+}
+
+// ── Blocking nearby discovery (for MCP) ─────────────────────────────────────
+
+priv struct PendingCheck {
+    id: u64
+    claimed: LsDevice
+}
+
+/// Looks for `wait_seconds` at most, or until the subnet scan finishes, and returns who answered.
+pub fn ls_look_blocking(identity: LsIdentity, wait_seconds: u64) -> Vec<LsDevice> needs { Core, std.sys.Clock } fails { Failure } {
+    let clamped = if wait_seconds < 1 { 1u64 } else if wait_seconds > 10 { 10u64 } else { wait_seconds }
+    let deadline_ns = std.sys.Clock.now() + clamped * 1_000_000_000u64
+    let listener_id = std.sync.next_unique_id()
+    let scan_id = std.sync.next_unique_id()
+    let devices: Vec<LsDevice> = []
+    let checking: Vec<PendingCheck> = []
+    let scan_probing = true
+    ls_start_multicast(listener_id, identity, LS_PORT)?
+    let hosts = ls_subnet_hosts(ls_local_interfaces()?)
+    ls_probe_hosts(scan_id, identity, hosts, LS_PORT, LS_ASK_TIMEOUT_MS)?
+    loop {
+        if !scan_probing && checking.is_empty() { break }
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns { break }
+        let rem_ms = (deadline_ns - now) / 1_000_000u64
+        let wait = if rem_ms == 0 { 1u64 } else { rem_ms }
+        let .Some(event) = ls_next_event(.Some(wait))? else { break }
+        match event {
+            .MulticastDiscovered { listener_id: got, host, info } if got == listener_id => {
+                if ls_device_from_register(identity.fingerprint, host, info) is .Some(claimed) {
+                    let already = for d in devices {
+                        if d.fingerprint == claimed.fingerprint && d.host == claimed.host && d.port == claimed.port { break true }
+                    } else { false }
+                    let busy = for c in checking {
+                        if c.claimed.fingerprint == claimed.fingerprint && c.claimed.host == claimed.host { break true }
+                    } else { false }
+                    if !already && !busy {
+                        let cid = std.sync.next_unique_id()
+                        checking.push(PendingCheck { id: cid, claimed: claimed.clone() })
+                        ls_check_device(cid, identity, claimed.pin(), claimed.https, claimed.host, claimed.port, LS_ASK_TIMEOUT_MS)?
+                    }
+                }
+            }
+            .ProbeHit { scan_id: got, host, port, info } if got == scan_id => {
+                if info.fingerprint != identity.fingerprint {
+                    let model: Option<str> = if info.model is .Some(m) { .Some(ls_tidy(m)) } else { .None }
+                    let claimed = LsDevice {
+                        alias: ls_tidy(info.alias), fingerprint: info.fingerprint.clone(), kind: info.kind
+                        model: move model, host: host.clone(), port, https: true
+                    }
+                    let busy = for c in checking {
+                        if c.claimed.fingerprint == claimed.fingerprint && c.claimed.host == claimed.host { break true }
+                    } else { false }
+                    if !busy {
+                        let cid = std.sync.next_unique_id()
+                        checking.push(PendingCheck { id: cid, claimed: claimed.clone() })
+                        ls_check_device(cid, identity, claimed.pin(), true, claimed.host, port, LS_ASK_TIMEOUT_MS)?
+                    }
+                }
+            }
+            .ProbeDone { scan_id: got } if got == scan_id => { scan_probing = false }
+            .Checked { check_id, info } => {
+                let idx: Option<u64> = for i in 0..checking.len() {
+                    if checking[i].id == check_id { break .Some(i) }
+                } else { .None }
+                if idx is .Some(i) {
+                    let removed = try checking.remove(i)
+                    if removed is .Ok(p) && info is .Some(raw) {
+                        let fp = if p.claimed.https { p.claimed.fingerprint.clone() } else { raw.fingerprint.clone() }
+                        let model: Option<str> = if raw.model is .Some(m) { .Some(ls_tidy(m)) } else { .None }
+                        let verified = LsDevice {
+                            alias: ls_tidy(raw.alias), fingerprint: move fp, kind: raw.kind
+                            model: move model, host: p.claimed.host, port: p.claimed.port, https: p.claimed.https
+                        }
+                        let _ = ls_remember_device(mut devices, identity.fingerprint, move verified)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = try ls_stop_multicast(listener_id)
+    let _ = try ls_stop_probe(scan_id)
+    move devices
+}
+
+// ── Receiving (Inbox) ───────────────────────────────────────────────────────
+
+pub struct LsOffer {
+    id: str
+    from: str
+    kind: LsKind
+    model: Option<str> = .None
+    files: Vec<Pair<str, u64>> = []
+    bytes: u64 = 0
+    text: Option<str> = .None
+}
+
+pub struct LsEnded {
+    from: str
+    received: Vec<str> = []
+    failed: Vec<Pair<str, str>> = []
+    cancelled: bool = false
+}
+
+pub enum LsInboxEvent {
+    Offer { offer: LsOffer }
+    Withdrawn { id: str }
+    Started { id: str, from: str, files: u64, bytes: u64 }
+    Progress { id: str, done: u64, total: u64 }
+    Ended { id: str, ended: LsEnded }
+    Seen { device: LsDevice }
+    Stopped { error: str }
+}
+
+pub struct LsPeer {
+    host: str
+    port: u16
+    https: bool
+    fingerprint: str
+}
+
+priv struct PendingOffer {
+    server_id: u64
+    decision_id: u64
+    session_id: str
+    from: str
+    peer: LsPeer
+    files: Vec<LsFileDto>
+    offer: LsOffer
+}
+
+pub struct LsPlanned {
+    file_id: str
+    name: str
+    temp: str
+    to: str
+    top: str
+    /// Path segments inside `save_folder` starting from `top`'s name, for symlink checks.
+    segments: Vec<str>
+    size: u64
+}
+
+priv struct ActiveUpload {
+    upload_id: u64
+    file_id: str
+    temp: str
+}
+
+priv struct FileProgress {
+    file_id: str
+    bytes: u64
+}
+
+priv struct FailedFile {
+    file_id: str
+    name: str
+    why: str
+}
+
+priv struct ActiveReceive {
+    server_id: u64
+    session_id: str
+    from: str
+    peer: LsPeer
+    save_folder: str
+    planned: Vec<LsPlanned>
+    total: u64
+    done: Vec<FileProgress> = []
+    uploads: Vec<ActiveUpload> = []
+    open: u64 = 0
+    received: Vec<str> = []
+    failed: Vec<FailedFile> = []
+    attempts: u64 = 0
+    landed: Vec<str> = []
+    ended: Option<bool> = .None
+    stopped: bool = false
+    told_ns: Option<u64> = .None
+}
+
+/// What becomes of the server's events. Pure Blood state machine driven by
+/// `LsEvent`s, decoupled from the HTTP server so tests can drive it directly.
+pub struct LsInbox {
+    fingerprint: str
+    save_to: str
+    offers: Vec<PendingOffer> = []
+    transfers: Vec<ActiveReceive> = []
+}
+
+pub fn LsInbox.new(fingerprint: str, save_to: str) -> LsInbox {
+    LsInbox { fingerprint: fingerprint.clone(), save_to: save_to.clone() }
+}
+
+/// The text of a message: a single text/* file whose preview holds all of it.
+pub fn ls_message_of(files: Vec<LsFileDto>) -> Option<str> {
+    if files.len() != 1 { return .None }
+    let file = files[0]
+    let parts = file.file_type.split("/")
+    if !parts.is_empty() && parts[0] == "text" { file.preview.clone() } else { .None }
+}
+
+/// Finder's numbered name: `notes.txt` -> `notes 2.txt`, `Photos` -> `Photos 2`.
+pub fn ls_numbered_name(name: str, n: u64) -> str {
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    if dot > 1 {
+        "${name[0..dot - 1]} $n${name[dot - 1..]}"
+    } else {
+        "$name $n"
+    }
+}
+
+/// Splits a sender's file path on `/` and `\`, dropping empty, `.` and `..`
+/// segments, and sanitizes every segment with HFS rules (NFC + no `/` or `:`).
+pub fn ls_safe_parts(names: Vec<str>) -> Vec<Vec<str>> needs { Core } fails { Failure } {
+    let raw_segments: Vec<str> = []
+    let counts: Vec<u64> = []
+    for name in names {
+        let count = 0u64
+        for slash_part in name.split("/") {
+            for part in slash_part.split("\\") {
+                if !part.is_empty() && part != "." && part != ".." {
+                    raw_segments.push(part.clone())
+                    count += 1
+                }
+            }
+        }
+        if count == 0 {
+            raw_segments.push("")
+            counts.push(1)
+        } else {
+            counts.push(count)
+        }
+    }
+    let clean = ls_sanitize_names(raw_segments)?
+    let out: Vec<Vec<str>> = []
+    let at = 0u64
+    for count in counts {
+        let segs: Vec<str> = []
+        for _ in 0..count {
+            segs.push(clean[at].clone())
+            at += 1
+        }
+        out.push(move segs)
+    }
+    move out
+}
+
+priv fn short_id(id: str) -> str {
+    let out = ""
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if ok {
+            std.text.push_scalar(mut out, b.to_u32())
+            if out.len() >= 8 { break }
+        }
+    }
+    move out
+}
+
+/// Picks `folder/name` or its first free `name 2`, counting both disk presence
+/// (including symlinks) and names already claimed in `taken`.
+priv fn pick_free_top(folder: str, name: str, mut taken: Vec<str>) -> (str, str) needs { Core } fails { Failure } {
+    let candidate = std.path.join(folder, name)
+    if !taken.contains(candidate) && !(present([candidate.clone()])?[0]) {
+        taken.push(candidate.clone())
+        return (move candidate, name.clone())
+    }
+    let n = 2u64
+    loop {
+        let next_name = ls_numbered_name(name, n)
+        let next = std.path.join(folder, next_name)
+        if !taken.contains(next) && !(present([next.clone()])?[0]) {
+            taken.push(next.clone())
+            return (move next, move next_name)
+        }
+        n += 1
+    }
+}
+
+priv struct TopEntry {
+    name: str
+    in_folder: bool
+    path: str
+    chosen_name: str
+}
+
+/// Plans where each file of an accepted offer lands inside `folder`.
+pub fn ls_plan(folder: str, files: Vec<LsFileDto>, id: str) -> Vec<LsPlanned> needs { Core } fails { Failure } {
+    let ordered = files.clone()
+    ordered.sort_by { a, b => a.file_name.cmp(b.file_name).then(a.id.cmp(b.id)) }
+    let names: Vec<str> = []
+    for f in ordered { names.push(f.file_name.clone()) }
+    let all_parts = ls_safe_parts(names)?
+    let short = short_id(id)
+    let taken: Vec<str> = []
+    let tops: Vec<TopEntry> = []
+    let planned: Vec<LsPlanned> = []
+    for ix in 0..ordered.len() {
+        let file = ordered[ix]
+        let parts = all_parts[ix]
+        let in_folder = parts.len() > 1
+        let found: Option<u64> = for j in 0..tops.len() {
+            if tops[j].name == parts[0] && tops[j].in_folder == in_folder { break .Some(j) }
+        } else { .None }
+        let (top, top_name) = match found {
+            .Some(j) => (tops[j].path.clone(), tops[j].chosen_name.clone())
+            .None => {
+                let (p, chosen) = pick_free_top(folder, parts[0], mut taken)?
+                tops.push(TopEntry { name: parts[0].clone(), in_folder, path: p.clone(), chosen_name: chosen.clone() })
+                (move p, move chosen)
+            }
+        }
+        let to = top.clone()
+        let segments: Vec<str> = [move top_name]
+        for k in 1..parts.len() {
+            to = std.path.join(to, parts[k])
+            segments.push(parts[k].clone())
+        }
+        let temp = std.path.join(folder, ".monodrive-localsend-$short-$ix")
+        planned.push(LsPlanned {
+            file_id: file.id.clone(), name: file.file_name.clone()
+            temp: move temp, to: move to, top: move top, segments: move segments, size: file.size
+        })
+    }
+    move planned
+}
+
+/// Moves a completed temp file into place inside `save_folder`, refusing to
+/// traverse any symlink, never overwriting an existing file or link, and
+/// setting the quarantine attribute on macOS.
+pub fn ls_place_file(save_folder: str, planned: LsPlanned, temp: str) -> str needs { Core } fails { Failure } {
+    // Check intermediate directory components inside `save_folder` for symlinks.
+    if planned.segments.len() > 1 {
+        let dirs: Vec<str> = []
+        let cur = save_folder.clone()
+        for i in 0..(planned.segments.len() - 1) {
+            cur = std.path.join(cur, planned.segments[i])
+            dirs.push(cur.clone())
+        }
+        let before = symlink_kinds(dirs)?
+        for i in 0..dirs.len() {
+            if before[i] is .Some(k) && k != .Folder {
+                fail Failure.Said("Couldn't save ${planned.to}: path component ${dirs[i]} is not a folder.")
+            }
+        }
+        try { ls_make_dirs(dirs[dirs.len() - 1])? } catch {
+            Failure.Said(why) => fail Failure.Said("Couldn't save ${planned.to}: $why")
+            Failure.Cancelled => fail Failure.Cancelled
+        }
+        let after = symlink_kinds(dirs)?
+        for i in 0..dirs.len() {
+            if after[i] != .Some(.Folder) {
+                fail Failure.Said("Couldn't save ${planned.to}: path component ${dirs[i]} is not a folder.")
+            }
+        }
+    }
+    let _ = try ls_quarantine(temp)
+    let target = planned.to.clone()
+    match ls_rename_new(temp, target)? {
+        .Ok => {}
+        .Exists => {
+            target = free_name(target)?
+            match ls_rename_new(temp, target)? {
+                .Ok => {}
+                .Exists => fail Failure.Said("Couldn't save $target: already exists")
+                .Err { message } => fail Failure.Said("Couldn't save $target: $message")
+            }
+        }
+        .Err { message } => fail Failure.Said("Couldn't save $target: $message")
+    }
+    if planned.top == planned.to { target } else { planned.top.clone() }
+}
+
+pub fn LsInbox.on_register(inbox: LsInbox, host: str, info: LsRegisterInfo) -> Vec<LsInboxEvent> {
+    if ls_device_from_register(inbox.fingerprint, host, info) is .Some(device) {
+        [.Seen { device }]
+    } else { [] }
+}
+
+pub fn LsInbox.on_prepare_upload(
+    mut inbox: LsInbox, server_id: u64, decision_id: u64, session_id: str,
+    host: str, info: LsRegisterInfo, cert_fingerprint: Option<str>, files: Vec<LsFileDto>
+) -> Vec<LsInboxEvent> {
+    let out: Vec<LsInboxEvent> = []
+    if ls_device_from_register(inbox.fingerprint, host, info) is .Some(device) {
+        out.push(.Seen { device })
+    }
+    let from = ls_tidy(info.alias)
+    let listed: Vec<Pair<str, u64>> = []
+    let total_bytes = 0u64
+    for file in files {
+        listed.push(Pair { a: ls_tidy_name(file.file_name), b: file.size })
+        total_bytes += file.size
+    }
+    listed.sort_by { a, b => a.a.cmp(b.a).then(a.b.cmp(b.b)) }
+    let model: Option<str> = if info.model is .Some(m) { .Some(ls_tidy(m)) } else { .None }
+    let offer = LsOffer {
+        id: session_id.clone(), from: from.clone(), kind: info.kind, model: move model
+        files: move listed, bytes: total_bytes, text: ls_message_of(files)
+    }
+    let fp = if cert_fingerprint is .Some(cf) { cf.clone() } else { info.fingerprint.clone() }
+    let peer = LsPeer {
+        host: host.clone(), port: info.port, https: info.https, fingerprint: move fp
+    }
+    inbox.offers.push(PendingOffer {
+        server_id, decision_id, session_id: session_id.clone(), from: move from
+        peer: move peer, files: files.clone(), offer: offer.clone()
+    })
+    out.push(.Offer { offer: move offer })
+    move out
+}
+
+pub fn LsInbox.on_prepare_aborted(mut inbox: LsInbox, session_id: str) -> Vec<LsInboxEvent> {
+    let found: Option<u64> = for i in 0..inbox.offers.len() {
+        if inbox.offers[i].session_id == session_id { break .Some(i) }
+    } else { .None }
+    if found is .Some(i) {
+        let _ = try inbox.offers.remove(i)
+        return [.Withdrawn { id: session_id.clone() }]
+    }
+    inbox.never_started(session_id)
+}
+
+pub fn LsInbox.never_started(mut inbox: LsInbox, session_id: str) -> Vec<LsInboxEvent> {
+    for i in 0..inbox.transfers.len() {
+        if inbox.transfers[i].session_id == session_id {
+            inbox.transfers[i].ended = .Some(true)
+            break
+        }
+    }
+    inbox.end_if_done(session_id)
+}
+
+pub fn LsInbox.on_session_end(mut inbox: LsInbox, session_id: str, cancelled: bool) -> Vec<LsInboxEvent> {
+    for i in 0..inbox.transfers.len() {
+        if inbox.transfers[i].session_id == session_id {
+            inbox.transfers[i].ended = .Some(cancelled)
+            break
+        }
+    }
+    inbox.end_if_done(session_id)
+}
+
+/// Answers offer `id`. Returns `(events, accepted_text)` where `accepted_text`
+/// is `Some((from, text))` when a text message was accepted.
+pub fn LsInbox.answer(mut inbox: LsInbox, id: str, accept: bool) -> (Vec<LsInboxEvent>, Option<(str, str)>) needs { Core } {
+    let found: Option<u64> = for i in 0..inbox.offers.len() {
+        if inbox.offers[i].session_id == id { break .Some(i) }
+    } else { .None }
+    let .Some(idx) = found else { return ([], .None) }
+    let removed = try inbox.offers.remove(idx)
+    let .Ok(pending) = removed else { return ([], .None) }
+    if !accept {
+        let _ = try ls_answer_prepare(pending.decision_id, .None)
+        return ([], .None)
+    }
+    if pending.offer.text is .Some(text) {
+        let _ = try ls_answer_prepare(pending.decision_id, .Some([]))
+        return ([], .Some((pending.from, move text)))
+    }
+    let folder = inbox.save_to.clone()
+    let made: Result<bool, str> = try { ls_make_dirs(folder)?; Result.Ok(true) } catch {
+        Failure.Said(why) => Result.Err("Couldn't make $folder: $why")
+        Failure.Cancelled => Result.Err("Cancelled.")
+    }
+    if made is .Err(why) {
+        let _ = try ls_answer_prepare(pending.decision_id, .None)
+        let failed: Vec<Pair<str, str>> = []
+        for f in pending.files { failed.push(Pair { a: ls_tidy_name(f.file_name), b: why.clone() }) }
+        return ([.Ended {
+            id: id.clone()
+            ended: LsEnded { from: pending.from, received: [], failed: move failed, cancelled: false }
+        }], .None)
+    }
+    let planned = try { ls_plan(folder, pending.files, id)? } catch {
+        Failure.Said(why) => {
+            let _ = try ls_answer_prepare(pending.decision_id, .None)
+            let failed: Vec<Pair<str, str>> = []
+            for f in pending.files { failed.push(Pair { a: ls_tidy_name(f.file_name), b: why.clone() }) }
+            return ([.Ended {
+                id: id.clone()
+                ended: LsEnded { from: pending.from, received: [], failed: move failed, cancelled: false }
+            }], .None)
+        }
+        Failure.Cancelled => {
+            let _ = try ls_answer_prepare(pending.decision_id, .None)
+            return ([], .None)
+        }
+    }
+    let total = 0u64
+    let ids: Vec<str> = []
+    for p in planned {
+        total += p.size
+        ids.push(p.file_id.clone())
+    }
+    let count = planned.len()
+    inbox.transfers.push(ActiveReceive {
+        server_id: pending.server_id, session_id: id.clone(), from: pending.from.clone()
+        peer: pending.peer, save_folder: move folder, planned: move planned, total
+    })
+    let events: Vec<LsInboxEvent> = [.Started { id: id.clone(), from: pending.from, files: count, bytes: total }]
+    let delivered = ls_answer_prepare(pending.decision_id, .Some(move ids)) ?? false
+    if !delivered {
+        for ev in move inbox.never_started(id) { events.push(move ev) }
+    }
+    (move events, .None)
+}
+
+pub fn LsInbox.on_file_upload(mut inbox: LsInbox, upload_id: u64, session_id: str, file_id: str) needs { Core } {
+    let temp: Option<str> = for i in 0..inbox.transfers.len() {
+        if inbox.transfers[i].session_id != session_id || inbox.transfers[i].stopped { continue }
+        let found: Option<str> = for p in inbox.transfers[i].planned {
+            if p.file_id == file_id { break .Some(p.temp.clone()) }
+        } else { .None }
+        if found is .Some(base) {
+            let attempt = inbox.transfers[i].attempts
+            inbox.transfers[i].attempts += 1
+            inbox.transfers[i].open += 1
+            let path = "$base-$attempt"
+            inbox.transfers[i].uploads.push(ActiveUpload { upload_id, file_id: file_id.clone(), temp: path.clone() })
+            break .Some(move path)
+        }
+    } else { .None }
+    let _ = try ls_answer_upload(upload_id, temp)
+}
+
+pub fn LsInbox.on_upload_progress(mut inbox: LsInbox, session_id: str, file_id: str, bytes: u64, now_ns: u64) -> Option<LsInboxEvent> {
+    for i in 0..inbox.transfers.len() {
+        if inbox.transfers[i].session_id != session_id { continue }
+        let updated = false
+        for j in 0..inbox.transfers[i].done.len() {
+            if inbox.transfers[i].done[j].file_id == file_id {
+                inbox.transfers[i].done[j].bytes = bytes
+                updated = true
+                break
+            }
+        }
+        if !updated { inbox.transfers[i].done.push(FileProgress { file_id: file_id.clone(), bytes }) }
+        let sum = 0u64
+        for entry in inbox.transfers[i].done { sum += entry.bytes }
+        let due = match inbox.transfers[i].told_ns {
+            .None => true
+            .Some(prev) => now_ns >= prev && now_ns - prev >= LS_PROGRESS_EVERY_NS
+        }
+        if !due && sum < inbox.transfers[i].total { return .None }
+        inbox.transfers[i].told_ns = .Some(now_ns)
+        return .Some(.Progress { id: session_id.clone(), done: sum, total: inbox.transfers[i].total })
+    }
+    .None
+}
+
+pub fn LsInbox.on_upload_result(mut inbox: LsInbox, upload_id: u64, session_id: str, file_id: str, error: Option<str>) -> Vec<LsInboxEvent> needs { Core } {
+    let t_idx: Option<u64> = for i in 0..inbox.transfers.len() {
+        if inbox.transfers[i].session_id == session_id { break .Some(i) }
+    } else { .None }
+    let .Some(ti) = t_idx else { return [] }
+    let u_idx: Option<u64> = for j in 0..inbox.transfers[ti].uploads.len() {
+        if inbox.transfers[ti].uploads[j].upload_id == upload_id { break .Some(j) }
+    } else { .None }
+    let temp = if u_idx is .Some(uj) {
+        let removed = try inbox.transfers[ti].uploads.remove(uj)
+        if removed is .Ok(u) { u.temp } else { "" }
+    } else { "" }
+    let p_opt: Option<LsPlanned> = for p in inbox.transfers[ti].planned {
+        if p.file_id == file_id { break .Some(p.clone()) }
+    } else { .None }
+    let .Some(planned) = p_opt else {
+        if inbox.transfers[ti].open > 0 { inbox.transfers[ti].open -= 1 }
+        return inbox.end_if_done(session_id)
+    }
+    let stopped = inbox.transfers[ti].stopped
+    let save_folder = inbox.transfers[ti].save_folder.clone()
+    let outcome: Result<str, str> = match error {
+        .Some(why) => .Err(why.clone())
+        .None if stopped => .Err("Cancelled.")
+        .None => try { Result.Ok(ls_place_file(save_folder, planned, temp)?) } catch {
+            Failure.Said(why) => Result.Err(why)
+            Failure.Cancelled => Result.Err("Cancelled.")
+        }
+    }
+    if outcome is .Err(_) && temp != "" { let _ = try ls_trash_temp(temp) }
+    if inbox.transfers[ti].open > 0 { inbox.transfers[ti].open -= 1 }
+    match outcome {
+        .Ok(top) => {
+            inbox.transfers[ti].failed.retain { f => f.file_id != file_id }
+            if !inbox.transfers[ti].landed.contains(file_id) { inbox.transfers[ti].landed.push(file_id.clone()) }
+            let set = false
+            for j in 0..inbox.transfers[ti].done.len() {
+                if inbox.transfers[ti].done[j].file_id == file_id {
+                    inbox.transfers[ti].done[j].bytes = planned.size
+                    set = true
+                    break
+                }
+            }
+            if !set { inbox.transfers[ti].done.push(FileProgress { file_id: file_id.clone(), bytes: planned.size }) }
+            if !inbox.transfers[ti].received.contains(top) { inbox.transfers[ti].received.push(top.clone()) }
+        }
+        .Err(why) if !stopped && !inbox.transfers[ti].landed.contains(file_id) => {
+            inbox.transfers[ti].failed.retain { f => f.file_id != file_id }
+            inbox.transfers[ti].failed.push(FailedFile { file_id: file_id.clone(), name: ls_tidy_name(planned.name), why: why.clone() })
+        }
+        .Err(_) => {}
+    }
+    inbox.end_if_done(session_id)
+}
+
+/// Stops receive transfer `id` from this side and returns its `(server_id, peer, events)`.
+pub fn LsInbox.stop_transfer(mut inbox: LsInbox, id: str) -> Option<(u64, LsPeer, Vec<LsInboxEvent>)> {
+    let found: Option<u64> = for i in 0..inbox.transfers.len() {
+        if inbox.transfers[i].session_id == id { break .Some(i) }
+    } else { .None }
+    let .Some(ti) = found else { return .None }
+    inbox.transfers[ti].stopped = true
+    inbox.transfers[ti].ended = .Some(true)
+    let sid = inbox.transfers[ti].server_id
+    let peer = inbox.transfers[ti].peer.clone()
+    let events = inbox.end_if_done(id)
+    .Some((sid, move peer, move events))
+}
+
+/// Declines every pending offer and clears all active receives (when receiving stops).
+pub fn LsInbox.clear_all(mut inbox: LsInbox) needs { Core } {
+    let offers = std.mem.take(mut inbox.offers)
+    for offer in offers { let _ = try ls_answer_prepare(offer.decision_id, .None) }
+    inbox.transfers.clear()
+}
+
+pub fn LsInbox.end_if_done(mut inbox: LsInbox, session_id: str) -> Vec<LsInboxEvent> {
+    let found: Option<u64> = for i in 0..inbox.transfers.len() {
+        let t = inbox.transfers[i]
+        if t.session_id == session_id && t.ended.is_some() && t.open == 0 { break .Some(i) }
+    } else { .None }
+    let .Some(ti) = found else { return [] }
+    let removed = try inbox.transfers.remove(ti)
+    let .Ok(transfer) = removed else { return [] }
+    let failed_list = transfer.failed
+    failed_list.sort_by { a, b => a.file_id.cmp(b.file_id) }
+    let failed: Vec<Pair<str, str>> = []
+    for f in failed_list { failed.push(Pair { a: f.name.clone(), b: f.why.clone() }) }
+    [.Ended {
+        id: session_id.clone()
+        ended: LsEnded {
+            from: transfer.from, received: transfer.received
+            failed: move failed, cancelled: transfer.ended == .Some(true)
+        }
+    }]
+}

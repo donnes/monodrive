@@ -86,6 +86,10 @@ required-features = ["rules", "test-support"]
 name = "search_over"
 required-features = ["rules"]
 
+[[example]]
+name = "localsend_over"
+required-features = ["rules", "test-support"]
+
 [target.'cfg(windows)'.dependencies]
 # Decodes pictures for thumbnails and previews.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }

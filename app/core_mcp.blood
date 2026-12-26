@@ -20,8 +20,6 @@ pub enum McpAsk {
     Connected { ids: Vec<str> }
     Find { name: str, limit: u64 }
     SearchIndex { query: str, limit: u64 }
-    LocalsendLook { wait_seconds: u64 }
-    LocalsendSend { device: McpDevice, paths: Option<Vec<str>> = .None, text: Option<str> = .None, pin: Option<str> = .None }
     Misread { line: str }
     Eject { path: str, origin: Origin }
     ConnectSftp { host: str, start: Option<str> = .None }
@@ -72,9 +70,6 @@ pub struct McpDevice {
     port: u16
     https: bool
 }
-
-@derive(std.Json, Copy)
-pub struct WireSent { files: u64, bytes: u64, declined: u64 }
 
 priv fn mcp<T: std.Json>(move ask: McpAsk) -> T needs { Core } fails { Failure } { read(.Mcp { ask: move ask })? }
 
@@ -146,14 +141,6 @@ pub fn session_find(name: str, limit: u64) -> Option<Vec<str>> needs { Core } fa
 /// Searches the session's index, starting it on first use.
 pub fn session_search_index(query: str, limit: u64) -> IndexResult needs { Core } fails { Failure } {
     mcp(.SearchIndex { query: query.clone(), limit })?
-}
-
-pub fn session_localsend_look(wait_seconds: u64) -> Tried<Vec<McpDevice>> needs { Core } fails { Failure } {
-    mcp(.LocalsendLook { wait_seconds })?
-}
-
-pub fn session_localsend_send(device: McpDevice, paths: Option<Vec<str>>, text: Option<str>, pin: Option<str>) -> Tried<WireSent> needs { Core } fails { Failure } {
-    mcp(.LocalsendSend { device: device.clone(), paths: paths.clone(), text: text.clone(), pin: pin.clone() })?
 }
 
 /// Why `line` isn't JSON.

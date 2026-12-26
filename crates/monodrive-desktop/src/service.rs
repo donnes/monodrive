@@ -5,7 +5,7 @@ use crate::{
     details::{self, FolderSizeDto},
     drag,
     edits::{self, EditEvent, EditTask},
-    feedback, file_icons, finder, localsend,
+    feedback, file_icons, finder,
     media::{self, MediaState, MediaTask},
     notify, onboarding, platform, quick_look,
     settings::{self, Settings},
@@ -210,9 +210,6 @@ pub(crate) enum Task {
     Device {
         paths: Vec<PathBuf>,
     },
-    LocalSend {
-        task: localsend::Task,
-    },
 }
 
 #[derive(Serialize)]
@@ -322,9 +319,6 @@ pub(crate) enum Event {
     },
     PlacesChanged,
     JournalChanged,
-    LocalSend {
-        event: localsend::Event,
-    },
     Share {
         event: sharing::Event,
     },
@@ -338,7 +332,6 @@ pub(crate) enum Event {
 #[derive(Clone)]
 pub(crate) struct Shared {
     pub(crate) sizes: Arc<monodrive_core::sizes::Sizes>,
-    pub(crate) localsend: Arc<localsend::Service>,
     pub(crate) gate: Arc<onboarding::IndexGate>,
 }
 
@@ -346,7 +339,6 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             sizes: Arc::default(),
-            localsend: Arc::default(),
             gate: onboarding::IndexGate::system(),
         }
     }
@@ -499,7 +491,6 @@ impl Worker {
                 }
                 tx.post(0, Event::Onboarding { event: launch });
                 self.watch(tx);
-                self.shared.localsend.follow_settings(&settings, tx);
                 Event::Started {
                     folder,
                     home,
@@ -769,7 +760,6 @@ impl Worker {
                         .filter(|d| paths.iter().skip(1).all(|path| device(path) == Some(*d))),
                 }
             }
-            Task::LocalSend { task } => self.shared.localsend.run(task, tx)?,
         };
         Ok(result)
     }
