@@ -4,12 +4,13 @@ Page logic is Blood: view shapes, wording, sorting, grouping and the order of
 steps. `monodrive-core` reads the disk, runs Git and changes files. Listing,
 search, the sidebar, servers, Overview, Worktrees, Find Duplicates, Organize
 Folder, Batch Rename, Empty Trash, archives, Settings, onboarding, updates, file
-changes, Activity, sharing and Markdown work this way; the rest of
-`crates/monodrive-desktop` moves over one file at a time.
+changes, Activity, sharing and Markdown work this way, and so do the operation
+owner and every MCP tool; the rest of `crates/monodrive-desktop` moves over one
+file at a time.
 
 Core's own logic moves behind the same calls, one area at a time. The Overview,
-the MCP server, the search language, the tools that find and read files, and the
-rules for duplicates, organizing and suggested names are
+the MCP server and its tools, the search language, the operation owner, and the
+rules for duplicates, organizing, worktrees and suggested names are
 Blood; GPUI's app, and so Windows, still runs their Rust, which core's `rules`
 feature holds. `monodrive-desktop` builds core without it.
 
@@ -31,7 +32,7 @@ thread waits, decodes or shapes what grows with the user's files.
   `core.Calls.stop` ends it early, and its answer still arrives.
 - **Changing files.** An ask that leads to a change holds the finished
   `ops::Request` in Rust under the request's id and answers with what to show.
-  `Confirm` carries out that copy. Blood never sends one back. Where Blood
+  `Confirm` carries out that copy, which the window never gets to send back. Where Blood
   decides what the request does, core still holds what it goes by: a cleanup or
   Organize names files by their places in the scan or list core read, and core
   adds their stamps as they were then.
@@ -64,22 +65,22 @@ more in `THREADS`: a call into core keeps its thread from Blood's pool.
 ## MCP
 
 `monodrive mcp` runs `serve_mcp` over a desk with no window. Blood speaks the
-protocol and decides what a session offers. `Session` in core answers the tools
-that haven't moved, and keeps what they share: the index, connections and the
-plans of dry runs. Blood asks it for what a moved tool needs of that, as the
-Overview asks which servers are open.
+protocol and answers every tool. `Session` in core keeps what they share: the
+index, connections, the client of the operation owner and the plans of dry runs.
+Blood asks it for what a tool needs of that, as the Overview asks which servers
+are open.
 
 A dry run in Blood holds its change as a window's review does, then
 `core.keep_plan` moves it to the session's plans and gives its token, and
-`core.confirm_plan` carries it out under the same rules as core's own tools'.
+`OwnTool.confirm` carries it out once.
 
-To move a tool: write its arguments and reply as structs that derive `Shaped`,
+To add a tool: write its arguments and reply as structs that derive `Shaped`,
 which gives their schemas and says what's wrong with an argument in serde's
 words; add a variant to `OwnTool`, which the compiler then wants an entry and a
-`run` for; and put the Rust behind `rules`. `mcp_parity_tests.blood` sends the
+`run` for. While GPUI's app has the same tool in Rust, `mcp_parity_tests.blood` sends the
 same requests to the Rust server, over the same made-up home, and compares what
 the two say and save: add the tool's requests there. One that changes files
 goes through a whole session with an operation owner of its own, as those in
-`mcp_space_parity_tests.blood` do. Its contract test holds `tools/list` to
+`mcp_changes_parity_tests.blood` do. Its contract test holds `tools/list` to
 `contract/v1.json`. An index can't start in a test, so
 `search_parity_tests.blood` compares what the two would ask one for.
