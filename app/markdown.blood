@@ -51,17 +51,15 @@ priv struct PendingFence {
 }
 
 fn read_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let details = file_details(path, mode)?
+    let (details, rich_text) = file_details_with_text(path, mode)?
     let body = std.mem.replace(mut details.body, .None)
     details.body = match move body {
         .Rich { source, is_html, cut, .. } => {
             let folder = std.path.parent(path) ?? path.clone()
             let blocks = if is_html {
-                let raw = core.read_text(path)?
-                let text = std.text.from_utf8(raw) ?? ""
-                parse_html_doc(text, folder)?
+                parse_html_doc(rich_text, folder)?
             } else {
-                let events = core.markdown_events(path)?
+                let events = core.markdown_events_of(rich_text)?
                 parse_markdown_doc(events.view_of(), folder)?
             }
             .Rich { blocks: move blocks, source: move source, is_html, cut }

@@ -1,12 +1,18 @@
 use super::{Answer, Run, allowed, json};
 use crate::{
-    details::{self, DetailMode},
+    details::{self, FolderSizeDto},
     syntax,
 };
-use monodrive_core::preview::{self, Kind, NoText};
+use monodrive_core::{
+    cloud, paths,
+    preview::{self, Kind},
+};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read as _,
+    path::{Path, PathBuf},
+};
 
 const OP_START_CODE_BLOCK: u8 = 1;
 const OP_END_CODE_BLOCK: u8 = 2;
@@ -41,16 +47,28 @@ pub(super) struct FenceInput {
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    /// What Get Info and a preview show of a file besides what `Files` says.
-    Preview {
+    CachedFolderSize {
         path: PathBuf,
-        mode: DetailMode,
+    },
+    /// Bounded read up to `limit` bytes without triggering cloud downloads:
+    /// `[cut: u8, bytes...]`.
+    ReadBounded {
+        path: PathBuf,
+        limit: u64,
+    },
+    /// Highlights bytes carried in `Ask::Carry`, returning compact per-line spans.
+    Highlight {
+        name: String,
+        env: bool,
+    },
+    /// Pretty-prints XML bytes carried in `Ask::Carry`.
+    PrettifyXml,
+    PdfPages {
+        path: PathBuf,
     },
     MarkdownEvents {
-        path: PathBuf,
-    },
-    ReadText {
-        path: PathBuf,
+        #[serde(default)]
+        path: Option<PathBuf>,
     },
     HighlightFences {
         blocks: Vec<FenceInput>,
@@ -148,23 +166,56 @@ fn encode_fences(blocks: &[FenceInput]) -> Vec<u8> {
     out
 }
 
-/// A file's text, empty once it stops being text.
-fn text(path: &Path) -> Result<String, String> {
-    match preview::text(path) {
-        Ok(file) => Ok(file.text),
-        Err(NoText::Binary) => Ok(String::new()),
-        Err(NoText::Unread(why)) => Err(why),
-    }
+fn read_bounded(path: &Path, limit: u64) -> Result<(bool, Vec<u8>), String> {
+    cloud::without_downloads(|| {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(limit.saturating_add(1)).read_to_end(&mut bytes))
+            .map_err(|e| cloud::read_error(path, &e))?;
+        let cut = bytes.len() as u64 > limit;
+        bytes.truncate(limit as usize);
+        Ok((cut, bytes))
+    })
 }
 
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
-            Self::Preview { path, mode } => {
-                json(&details::read(allowed(&path)?, mode, &run.desk.sizes)?)
+            Self::CachedFolderSize { path } => {
+                let real = paths::canonical(&path).unwrap_or(path);
+                json(&run.desk.sizes.get(&real).map(FolderSizeDto::from))
             }
-            Self::MarkdownEvents { path } => Ok(encode_markdown_events(&text(&path)?)),
-            Self::ReadText { path } => Ok(text(&path)?.into_bytes()),
+            Self::ReadBounded { path, limit } => {
+                let (cut, bytes) = read_bounded(allowed(&path)?, limit)?;
+                let mut frame = Vec::with_capacity(1 + bytes.len());
+                frame.push(u8::from(cut));
+                frame.extend_from_slice(&bytes);
+                Ok(frame)
+            }
+            Self::Highlight { name, env } => {
+                let text = String::from_utf8_lossy(run.bytes);
+                Ok(syntax::encode_lines(&text, &name, env))
+            }
+            Self::PrettifyXml => {
+                let text = String::from_utf8_lossy(run.bytes);
+                json(&preview::pretty_xml(&text))
+            }
+            Self::PdfPages { path } => json(&details::pdf_page_count(allowed(&path)?)),
+            Self::MarkdownEvents { path } => {
+                if !run.bytes.is_empty() {
+                    let source = String::from_utf8_lossy(run.bytes);
+                    Ok(encode_markdown_events(&source))
+                } else if let Some(path) = path {
+                    let (_, bytes) = read_bounded(&path, preview::TEXT_LIMIT)?;
+                    if bytes.iter().take(8192).any(|&b| b == 0) {
+                        Ok(Vec::new())
+                    } else {
+                        Ok(encode_markdown_events(&String::from_utf8_lossy(&bytes)))
+                    }
+                } else {
+                    Ok(Vec::new())
+                }
+            }
             Self::HighlightFences { blocks } => Ok(encode_fences(&blocks)),
             Self::IsPreviewImages { paths } => {
                 let ok: Vec<bool> = paths

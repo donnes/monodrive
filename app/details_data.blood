@@ -1,5 +1,16 @@
 namespace monodrive
 
+/// How much of a text file a preview reads (5 MB).
+const PREVIEW_TEXT_LIMIT: u64 = 5 * 1024 * 1024
+/// Beyond this, text stays plain: syntax coloring walks the whole of it.
+const PREVIEW_SYNTAX_LIMIT: u64 = 512 * 1024
+/// Past this, formatted JSON isn't offered: deep nesting can explode in size.
+const PREVIEW_PRETTY_LIMIT: u64 = 2 * PREVIEW_TEXT_LIMIT
+const PREVIEW_MAX_LINES: u64 = 200_000
+const PREVIEW_MAX_LINE_CHARS: u64 = 1_000_000
+
+priv const NEEDS_ACCESS: str = "Needs Full Disk Access to preview."
+
 /// `n` in octal, in at least `width` digits.
 fn octal(n: u64, width: u64 = 1) -> str {
     let digits = ""
@@ -11,20 +22,572 @@ fn octal(n: u64, width: u64 = 1) -> str {
     move digits
 }
 
-/// What Get Info says about `path`, and in the other modes its preview, but for
-/// a document's blocks.
-fn file_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.sys.Clock } fails { core.Failure } {
+@derive(Copy, Eq)
+enum PreviewKind {
+    Picture
+    Animated
+    Video
+    Audio
+    Markdown
+    Html
+    Text
+    Env
+    Archive
+    NotDownloaded
+    NeedsAccess
+    Unplayable
+    System
+}
+
+/// Whether `path` is named as an archive Monodrive opens.
+fn named_archive(path: str) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    if name == "" { return false }
+    let low = core.ascii_lower(name)
+    for ext in [".tar.bz2", ".tar.zst", ".tar.gz", ".tar.xz", ".tbz2", ".tzst", ".tar", ".tbz", ".tgz", ".txz", ".zip", ".7z"] {
+        if low.len() > ext.len() && low.ends_with(ext) { return true }
+    }
+    false
+}
+
+priv fn is_env_name(name: str) -> bool {
+    let low = core.ascii_lower(name)
+    low == ".env" || low.starts_with(".env.") || low.ends_with(".env")
+}
+
+priv fn is_pdf_path(path: str) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    if name_extension(name) is .Some(ext) {
+        core.ascii_lower(ext) == "pdf"
+    } else { false }
+}
+
+/// Extension of a filename, matching Rust `Path::extension`: dotfiles with a
+/// single leading dot like `.gitignore` have no extension.
+priv fn name_extension(name: str) -> Option<str> {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == 46u8 { dot = .Some(i) }
+    }
+    if dot is .Some(i) && i > 0 { .Some(name[i + 1..name.len()].clone()) } else { .None }
+}
+
+priv fn preview_kind_by_ext(ext: str) -> PreviewKind {
+    match ext {
+        "gif" => .Animated
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "dng"
+        | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" => .Picture
+        "mov" | "mp4" | "m4v" | "mpg" | "3gp" => .Video
+        "mkv" | "webm" | "avi" => .Unplayable
+        "mp3" | "m4a" | "aac" | "wav" | "aiff" | "aif" | "flac" | "caf" => .Audio
+        "md" | "markdown" | "mdown" => .Markdown
+        "html" | "htm" | "xhtml" => .Html
+        "txt" | "text" | "log" | "csv" | "tsv" | "json" | "jsonc" | "toml" | "yaml" | "yml"
+        | "xml" | "ini" | "cfg" | "conf" | "env" | "rs" | "py" | "js" | "jsx" | "mjs" | "ts"
+        | "tsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "swift" | "java"
+        | "kt" | "rb" | "php" | "sh" | "bash" | "zsh" | "fish" | "css" | "scss" | "sql" | "lua"
+        | "pl" | "r" | "vue" | "svelte" | "gitignore" | "gitattributes" | "gitmodules" | "lock" => .Text
+        _ => .System
+    }
+}
+
+priv fn classify_preview(path: str, info_kind: core.EntryKind, local: bool) -> PreviewKind needs { core.Core } fails { core.Failure } {
+    if !local { return .NotDownloaded }
+    let is_file = if info_kind == .File {
+        true
+    } else if info_kind == .Dir {
+        return .System
+    } else {
+        // Symlink or other: follow the link as `std::fs::metadata` does.
+        let probed = core.probe_paths([path.clone()])?
+        if probed.is_empty() { return .System }
+        match probed[0].kind {
+            .File => true
+            .Folder | .Missing { .. } | .Err { .. } => return .System
+            .Other => false
+        }
+    }
+    let name = std.path.file_name(path) ?? ""
+    if name != "" && is_env_name(name) { return .Env }
+    if named_archive(path) { return .Archive }
+    let ext_opt = name_extension(name)
+    let ext = match ext_opt {
+        .Some(e) => core.ascii_lower(e)
+        .None => {
+            let low = core.ascii_lower(name)
+            let start = 0u64
+            while start < low.len() && low.byte(start) == 46u8 { start += 1 }
+            low[start..low.len()].clone()
+        }
+    }
+    match ext {
+        "makefile" | "dockerfile" | "license" | "readme" | "gemfile" => .Text
+        _ => {
+            if ext_opt.is_none() && is_file {
+                let starts = core.start_with([path.clone()], "#!")?
+                if !starts.is_empty() && starts[0] { return .Text }
+            }
+            preview_kind_by_ext(ext)
+        }
+    }
+}
+
+priv fn is_pictured(kind: PreviewKind) -> bool {
+    kind is .Picture | .Animated | .Video | .Unplayable
+}
+
+/// Where each line of an env file holds a value (byte range `[start, end)`),
+/// matching `monodrive_core::preview::env_values`.
+fn env_values(text: str) -> Vec<Option<(u64, u64)>> {
+    let open: Option<u8> = .None
+    let out: Vec<Option<(u64, u64)>> = []
+    for line in text.lines() {
+        if open is .Some(quote) {
+            if env_closes(line, quote) { open = .None }
+            out.push(env_trimmed(line, 0))
+            continue
+        }
+        let .Some((start, commented)) = env_assignment(line) else {
+            out.push(.None)
+            continue
+        }
+        let vstart = env_skip_ws(line, start)
+        if vstart < line.len() {
+            let q = line.byte(vstart)
+            if (q == 34u8 || q == 39u8 || q == 96u8) && !commented {
+                if !env_closes(line[vstart + 1..line.len()], q) {
+                    open = .Some(q)
+                }
+            }
+        }
+        out.push(env_trimmed(line, start))
+    }
+    move out
+}
+
+priv fn env_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+}
+
+priv fn env_skip_ws(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && env_is_ws(s.byte(i)) { i += 1 }
+    i
+}
+
+/// Where the value starts in `KEY=value`, `export KEY=value` or `# KEY=value`,
+/// and whether it's commented out.
+priv fn env_assignment(line: str) -> Option<(u64, bool)> {
+    let i = 0u64
+    // Strip leading UTF-8 BOMs (0xEF 0xBB 0xBF).
+    while i + 3 <= line.len() && line.byte(i) == 0xEFu8 && line.byte(i + 1) == 0xBBu8 && line.byte(i + 2) == 0xBFu8 {
+        i += 3
+    }
+    i = env_skip_ws(line, i)
+    let commented = i < line.len() && line.byte(i) == 35u8
+    while i < line.len() && line.byte(i) == 35u8 { i += 1 }
+    i = env_skip_ws(line, i)
+    if i + 6 < line.len() && line[i..i + 6] == "export" {
+        let after = line.byte(i + 6)
+        if after == 32u8 || after == 9u8 {
+            i = env_skip_ws(line, i + 6)
+        }
+    }
+    let eq: Option<u64> = .None
+    for j in i..line.len() {
+        if line.byte(j) == 61u8 { eq = .Some(j); break }
+    }
+    let .Some(eq_pos) = eq else { return .None }
+    let key_end = eq_pos
+    while key_end > i && env_is_ws(line.byte(key_end - 1)) { key_end -= 1 }
+    if key_end == i { return .None }
+    for j in i..key_end {
+        let b = line.byte(j)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || b == 95u8 || b == 46u8 || b == 45u8
+        if !ok { return .None }
+    }
+    .Some((eq_pos + 1, commented))
+}
+
+priv fn env_trimmed(line: str, start: u64) -> Option<(u64, u64)> {
+    let from = env_skip_ws(line, start)
+    let to = line.len()
+    while to > from && env_is_ws(line.byte(to - 1)) { to -= 1 }
+    if from < to { .Some((from, to)) } else { .None }
+}
+
+priv fn env_closes(text: str, quote: u8) -> bool {
+    let escaped = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 92u8 && !escaped { escaped = true }
+        else if b == quote && !escaped { return true }
+        else { escaped = false }
+    }
+    false
+}
+
+/// Reindents valid JSON (2 spaces per level) preserving key order and exact
+/// number spellings. Returns `.None` on invalid JSON, too deep (>10 MB), or
+/// when unchanged from `text.trim_end()`.
+fn pretty_json(text: str) -> Option<str> {
+    if (try std.json.Value.parse(text)) is .Err(_) { return .None }
+    let out = Vec.with_capacity<u8>(std.num.min(text.len() * 2, PREVIEW_PRETTY_LIMIT))
+    let depth = 0u64
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == 34u8 {
+            out.push(34u8)
+            i += 1
+            while i < n {
+                let c = text.byte(i)
+                out.push(c)
+                i += 1
+                if c == 92u8 {
+                    if i < n { out.push(text.byte(i)); i += 1 }
+                } else if c == 34u8 {
+                    break
+                }
+            }
+        } else if b == 123u8 || b == 91u8 {
+            out.push(b)
+            i += 1
+            while i < n && env_is_ws(text.byte(i)) { i += 1 }
+            if i < n && (text.byte(i) == 125u8 || text.byte(i) == 93u8) {
+                out.push(text.byte(i))
+                i += 1
+            } else {
+                depth += 1
+                push_indent(mut out, depth)
+            }
+        } else if b == 125u8 || b == 93u8 {
+            if depth == 0 { return .None }
+            depth -= 1
+            push_indent(mut out, depth)
+            out.push(b)
+            i += 1
+        } else if b == 44u8 {
+            out.push(44u8)
+            push_indent(mut out, depth)
+            i += 1
+        } else if b == 58u8 {
+            out.push(58u8)
+            out.push(32u8)
+            i += 1
+        } else if env_is_ws(b) {
+            i += 1
+        } else {
+            out.push(b)
+            i += 1
+        }
+        if out.len() > PREVIEW_PRETTY_LIMIT { return .None }
+    }
+    let formatted = std.text.from_utf8(out) ?? { return .None }
+    let trimmed_end = text.len()
+    while trimmed_end > 0 && env_is_ws(text.byte(trimmed_end - 1)) { trimmed_end -= 1 }
+    if formatted == text[0..trimmed_end] { .None } else { .Some(move formatted) }
+}
+
+priv fn push_indent(mut out: Vec<u8>, depth: u64) {
+    out.push(10u8)
+    for _ in 0..depth {
+        out.push(32u8)
+        out.push(32u8)
+    }
+}
+
+priv fn prettified_text(text: str, cut: bool, path: str) -> Option<str> needs { core.Core } fails { core.Failure } {
+    if cut { return .None }
+    let name = std.path.file_name(path) ?? ""
+    let .Some(ext) = name_extension(name) else { return .None }
+    let low = core.ascii_lower(ext)
+    if low == "json" {
+        pretty_json(text)
+    } else if low == "xml" {
+        let pretty = core.prettify_xml(text)?
+        if pretty is .Some(p) {
+            let trimmed_end = text.len()
+            while trimmed_end > 0 && env_is_ws(text.byte(trimmed_end - 1)) { trimmed_end -= 1 }
+            if p != text[0..trimmed_end] { .Some(move p) } else { .None }
+        } else { .None }
+    } else { .None }
+}
+
+/// Deterministic non-zero seed for a redacted `.env` line.
+priv fn secret_seed(index: u64, prefix: str) -> u64 {
+    let h = 0x84222325u64 ^ (index & 0xffffffffu64)
+    h = (h & 0xffffffffu64) * 0x9e3779b1u64 ^ (h >> 32u64)
+    for i in 0..prefix.len() {
+        let x = (h ^ prefix.byte(i).to_u64()) & 0xffffffffu64
+        h = (x * 0x9e3779b1u64) ^ (h >> 32u64)
+    }
+    h | 1u64
+}
+
+/// Truncates `line` to at most `max_chars` Unicode scalar values.
+priv fn truncate_preview_chars(line: str, max_chars: u64) -> (str, bool) {
+    if line.len() <= max_chars { return (line.clone(), false) }
+    let chars = 0u64
+    let i = 0u64
+    let n = line.len()
+    while i < n {
+        if chars == max_chars { return (line[0..i].clone(), true) }
+        let b = line.byte(i)
+        let step = if b < 0x80u8 { 1u64 }
+            else if b < 0xE0u8 { 2u64 }
+            else if b < 0xF0u8 { 3u64 }
+            else { 4u64 }
+        i = std.num.min(i + step, n)
+        chars += 1
+    }
+    (line.clone(), false)
+}
+
+priv fn decode_span_lines(raw: [u8]) -> Vec<Vec<ColorSpan>> {
+    if raw.len < 4 { return [] }
+    let r = std.bytes.Reader.new(raw)
+    let line_count = r.u32_le().unwrap_or(0).to_u64()
+    let out = Vec.with_capacity<Vec<ColorSpan>>(line_count)
+    for _ in 0..line_count {
+        let count = r.u32_le().unwrap_or(0).to_u64()
+        let spans = Vec.with_capacity<ColorSpan>(count)
+        for _ in 0..count {
+            let start = r.u32_le().unwrap_or(0).to_u64()
+            let end = r.u32_le().unwrap_or(0).to_u64()
+            let kind = r.u8().unwrap_or(0u8).to_u64()
+            spans.push(ColorSpan { start, end, kind })
+        }
+        out.push(move spans)
+    }
+    move out
+}
+
+priv enum ReadTextResult {
+    Text { text: str, cut: bool }
+    Binary
+    Unread { why: str }
+}
+
+priv fn read_preview_text(path: str) -> ReadTextResult needs { core.Core } fails { core.Failure } {
+    let (cut, bytes) = try { core.read_bounded(path, PREVIEW_TEXT_LIMIT)? } catch {
+        core.Failure.Said(why) => return .Unread { why }
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    let check = std.num.min(bytes.len(), 8192)
+    for i in 0..check {
+        if bytes[i] == 0u8 { return .Binary }
+    }
+    .Text { text: core.utf8_lossy(bytes.view_of()), cut }
+}
+
+priv fn make_styled_lines(text: str, name: str, is_env: bool, secrets: Option<Vec<Option<(u64, u64)>>>) -> (Vec<StyledLine>, bool) needs { core.Core } fails { core.Failure } {
+    let raw_spans: Vec<Vec<ColorSpan>> = if text.len() <= PREVIEW_SYNTAX_LIMIT {
+        let encoded = core.highlight_lines(text, name, is_env)?
+        decode_span_lines(encoded.view_of())
+    } else { [] }
+    let out: Vec<StyledLine> = []
+    let cut = false
+    let idx = 0u64
+    let start = 0u64
+    let total = text.len()
+    while start < total {
+        let nl = start
+        while nl < total && text.byte(nl) != 10u8 { nl += 1 }
+        let next_start = if nl < total { nl + 1 } else { total }
+        let end = nl
+        while end > start && (text.byte(end - 1) == 10u8 || text.byte(end - 1) == 13u8) {
+            end -= 1
+        }
+        let line = text[start..end]
+        start = next_start
+        if idx >= PREVIEW_MAX_LINES {
+            cut = true
+            idx += 1
+            continue
+        }
+        let secret: Option<(u64, u64)> = match secrets {
+            .Some(list) => if idx < list.len() { list[idx] } else { .None }
+            .None => .None
+        }
+        let (visible, hidden) = match secret {
+            .Some((s, _)) => {
+                let prefix = line[0..std.num.min(s, line.len())]
+                (prefix.clone(), secret_seed(idx, prefix))
+            }
+            .None => (line.clone(), 0u64)
+        }
+        let (shown, line_cut) = truncate_preview_chars(visible, PREVIEW_MAX_LINE_CHARS)
+        if line_cut { cut = true }
+        let max_bytes = shown.len()
+        let spans: Vec<ColorSpan> = []
+        if idx < raw_spans.len() {
+            for sp in raw_spans[idx] {
+                if sp.start < max_bytes {
+                    let sp_end = std.num.min(sp.end, max_bytes)
+                    if sp.start < sp_end {
+                        spans.push(ColorSpan { start: sp.start, end: sp_end, kind: sp.kind })
+                    }
+                }
+            }
+        }
+        out.push(StyledLine { text: move shown, spans: move spans, hidden })
+        idx += 1
+    }
+    (move out, cut)
+}
+
+priv fn cut_label_for(file_cut: bool) -> str {
+    if file_cut { "Showing the first ${PREVIEW_TEXT_LIMIT / 1_048_576} MB." } else { "Preview truncated" }
+}
+
+/// What Get Info says about `path`, and in the other modes its preview, plus
+/// the already-read text for Markdown/HTML so `read_details` never reads twice.
+fn file_details_with_text(path: str, mode: DetailMode) -> (Details, str) needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let home = core.env()?.home
     if core.needs_consent(path)? {
-        return Details {
+        return (Details {
             gated: true
             where_path: if mode == .Info { abbreviate_path(std.path.parent(path) ?? "", home) } else { "" }
             body: if mode == .Info { .None } else { .Notice { message: NEEDS_ACCESS } }
-        }
+        }, "")
     }
     let info = core.info(path)?
-    let shown = core.preview(path, mode)?
-    let body = std.mem.replace(mut shown.body, .None)
+    let local = info.availability == .Local
+    let is_dir = info.kind == .Dir
+    let is_file = info.kind == .File
+    let folder_size: Option<FolderSizeDto> = if is_dir { core.cached_folder_size(path)? } else { .None }
+    let kind_opt: Option<PreviewKind> = if is_file && local {
+        .Some(classify_preview(path, info.kind, local)?)
+    } else { .None }
+    let dimensions: Option<core.Pair<u64, u64>> = match kind_opt {
+        .Some(k) if is_pictured(k) => core.image_dimensions(path)?
+        _ => .None
+    }
+    let modified = std.num.max(info.modified ?? 0, 0).to_u64()
+    let control: Option<DetailControl> = .None
+    let rich_text = ""
+    let is_cut = false
+    let body: PreviewBody = if mode == .Info {
+        .None
+    } else if is_dir {
+        let listed: (u64, Vec<str>) = try {
+            let found = core.folder(path, Browse { path: path.clone(), hidden: false, sort: Order {} }, .None)?
+            let listing = listing_of(move found)
+            let total = listing.len()
+            let take = std.num.min(total, PREVIEW_MAX_LINES)
+            let names = Vec.with_capacity<str>(take)
+            for i in 0..take { names.push(listing.row(i).name.clone()) }
+            (total, move names)
+        } catch {
+            core.Failure.Said(_) => (0u64, [])
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        }
+        let (total, names) = move listed
+        let cut = total > names.len()
+        is_cut = cut
+        let summary = "$total ${if total == 1 { "item" } else { "items" }}"
+        .Folder { summary, entries: move names, cut }
+    } else if !local {
+        .NotDownloaded { name: info.name.clone() }
+    } else {
+        let kind = match kind_opt {
+            .Some(k) => k
+            .None => classify_preview(path, info.kind, local)?
+        }
+        let name = std.path.file_name(path) ?? ""
+        match kind {
+            .NeedsAccess => .Notice { message: NEEDS_ACCESS }
+            .NotDownloaded => .NotDownloaded { name: info.name.clone() }
+            .Env => match read_preview_text(path)? {
+                .Text { text, cut: file_cut } => {
+                    let secrets = env_values(text)
+                    let check_n = std.num.min(secrets.len(), PREVIEW_MAX_LINES)
+                    let has_secrets = false
+                    for i in 0..check_n { if secrets[i].is_some() { has_secrets = true; break } }
+                    let reveal = mode == .Reveal
+                    if has_secrets { control = .Some(if reveal { .Revealed } else { .Hidden }) }
+                    let mask: Option<Vec<Option<(u64, u64)>>> = if reveal { .None } else { .Some(move secrets) }
+                    let (lines, line_cut) = make_styled_lines(text, name, true, mask)?
+                    is_cut = file_cut || line_cut
+                    .Text { lines: move lines, cut: is_cut, cut_label: cut_label_for(file_cut) }
+                }
+                .Binary => .Notice { message: "This file isn't text." }
+                .Unread { why } => .Notice { message: move why }
+            }
+            .Markdown | .Html => match read_preview_text(path)? {
+                .Text { text, cut: file_cut } => {
+                    let (source, line_cut) = make_styled_lines(text, name, false, .None)?
+                    is_cut = file_cut || line_cut
+                    rich_text = move text
+                    .Rich { source: move source, is_html: kind == .Html, cut: is_cut }
+                }
+                .Binary => .Notice { message: "This file isn't text." }
+                .Unread { why } => .Notice { message: move why }
+            }
+            .Text => match read_preview_text(path)? {
+                .Text { text, cut: file_cut } => {
+                    let pretty = prettified_text(text, file_cut, path)?
+                    let shown = match move pretty {
+                        .Some(formatted) if mode == .Format => {
+                            control = .Some(.Formatted)
+                            move formatted
+                        }
+                        .Some(_) => {
+                            control = .Some(.Source)
+                            move text
+                        }
+                        .None => move text
+                    }
+                    let (lines, line_cut) = make_styled_lines(shown, name, false, .None)?
+                    is_cut = file_cut || line_cut
+                    .Text { lines: move lines, cut: is_cut, cut_label: cut_label_for(file_cut) }
+                }
+                .Binary => .Notice { message: "This file isn't text." }
+                .Unread { why } => .Notice { message: move why }
+            }
+            .Archive => try {
+                core.may_open(path)?
+                let arc = core.open_archive(path)?
+                let names: Vec<str> = []
+                let line_cut = false
+                for i in 0..std.num.min(arc.entries.len(), PREVIEW_MAX_LINES) {
+                    let (shown, one_cut) = truncate_preview_chars(core.printable(arc.entries[i].name), PREVIEW_MAX_LINE_CHARS)
+                    if one_cut { line_cut = true }
+                    names.push(move shown)
+                }
+                let cut = line_cut || arc.total > names.len()
+                is_cut = cut
+                let summary = "${arc.total} ${if arc.total == 1 { "item" } else { "items" }}"
+                .Archive { summary, entries: move names, cut }
+            } catch {
+                core.Failure.Said(why) => .Notice { message: move why }
+                core.Failure.Cancelled => fail core.Failure.Cancelled
+            }
+            .System if is_pdf_path(path) => {
+                let pages = std.num.max(core.pdf_pages(path)? ?? 1, 1)
+                .Pdf { pages, width: 0, height: 0 }
+            }
+            .Picture | .Animated | .System => {
+                let (w, h) = match dimensions { .Some(d) => (d.a, d.b), .None => (0u64, 0u64) }
+                .Picture { width: w, height: h, modified }
+            }
+            .Unplayable => {
+                let avail = core.media_available()?
+                if !(std.os.target() is .Linux && avail) {
+                    .Notice { message: if std.os.target() is .MacOs { "macOS can't play this format. Use Open With." } else { "There's no preview of this kind of file here. Use Open With." } }
+                } else {
+                    .Media { video: true, available: avail, modified }
+                }
+            }
+            .Video | .Audio => {
+                let avail = core.media_available()?
+                .Media { video: kind != .Audio, available: avail, modified }
+            }
+        }
+    }
     let access = match (info.permissions.readable, info.permissions.writable) {
         (true, true) => "Read & Write"
         (true, false) => "Read only"
@@ -33,9 +596,11 @@ fn file_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.s
     }
     let bits = octal(info.permissions.mode)
     let today = local_today()
-    Details {
+    let gated = body is .Notice { message } && message == NEEDS_ACCESS
+    let picture = body is .Picture { .. } | .Pdf { .. } | .Media { video: true, .. }
+    (Details {
         kind: info.called(), size_bytes: if info.size is .Some(size) { .Some(size.bytes) } else { .None }
-        dimensions: if shown.dimensions is .Some(size) { .Some("${size.a} × ${size.b}") } else { .None }
+        dimensions: if dimensions is .Some(size) { .Some("${size.a} × ${size.b}") } else { .None }
         created: opened_text(info.created, today), modified: opened_text(info.modified, today), opened: opened_text(info.opened, today)
         where_path: if info.parent is .Some(parent) { abbreviate_path(parent, home) } else { "" }
         volume: if info.volume is .Some(volume) { volume.name.clone() } else { "" }
@@ -43,40 +608,18 @@ fn file_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.s
         link: if info.link is .Some(target) { .Some(abbreviate_path(target, home)) } else { .None }
         package: info.package, in_cloud: info.in_cloud, availability: info.availability
         partly_downloaded: info.partly_downloaded, download_error: info.download_error.clone()
-        gated: body is .NeedsAccess, folder_size: shown.folder_size, control: shown.control
-        picture: body is .Picture { .. } | .Pdf { .. } | .Media { video: true, .. }
-        cut: match body { .Text { cut, .. } | .Rich { cut, .. } => !(cut is .Whole), .Items { cut, .. } => cut, _ => false }
-        body: preview_body(move body, info.name)
-    }
+        gated, folder_size, control, picture, cut: is_cut, body: move body
+    }, move rich_text)
 }
 
-priv const NEEDS_ACCESS: str = "Needs Full Disk Access to preview."
+/// What Get Info says about `path`, and in the other modes its preview, but for
+/// a document's blocks.
+fn file_details(path: str, mode: DetailMode) -> Details needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    file_details_with_text(path, mode)?.0
+}
 
 /// A date from before 1970, or none, shows as nothing.
 priv fn opened_text(at: Option<i64>, today: i64) -> str needs { std.sys.Clock } {
     let seconds = std.num.max(at ?? 0, 0).to_u64()
     date_text(seconds, utc_offset(seconds), today)
-}
-
-priv fn preview_body(move body: core.PreviewBody, name: str) -> PreviewBody {
-    match move body {
-        .None => .None
-        .Said { why } => .Notice { message: move why }
-        .NeedsAccess => .Notice { message: NEEDS_ACCESS }
-        .NotDownloaded => .NotDownloaded { name: name.clone() }
-        .NotText => .Notice { message: "This file isn't text." }
-        .Unplayable => .Notice { message: if std.os.target() is .MacOs { "macOS can't play this format. Use Open With." } else { "There's no preview of this kind of file here. Use Open With." } }
-        .Text { lines, cut } => .Text {
-            lines: move lines, cut: !(cut is .Whole)
-            cut_label: if cut is .Read(bytes) { "Showing the first ${bytes / 1_048_576} MB." } else { "Preview truncated" }
-        }
-        .Rich { source, is_html, cut } => .Rich { source: move source, is_html, cut: !(cut is .Whole) }
-        .Picture { width, height, modified } => .Picture { width, height, modified }
-        .Pdf { pages, width, height } => .Pdf { pages, width, height }
-        .Media { video, available, modified } => .Media { video, available, modified }
-        .Items { archive, total, names, cut } => {
-            let summary = "$total ${if total == 1 { "item" } else { "items" }}"
-            if archive { .Archive { summary, entries: move names, cut } } else { .Folder { summary, entries: move names, cut } }
-        }
-    }
 }

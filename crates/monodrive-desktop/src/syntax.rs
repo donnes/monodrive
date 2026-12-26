@@ -1,8 +1,6 @@
 //! Code split into the syntax kinds `app/palettes.blood` colors, computed off
 //! the UI thread so theme or palette changes need no new read.
 
-use serde::Serialize;
-use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
 use syntect::easy::ScopeRangeIterator;
@@ -11,8 +9,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// Beyond this, text stays plain: coloring walks the whole of it.
 const LIMIT: usize = 512 * 1024;
-pub(crate) const MAX_LINES: usize = 200_000;
-pub(crate) const MAX_LINE_CHARS: usize = 1_000_000;
+const MAX_LINES: usize = 200_000;
 
 /// Indices into `Swatch.syntax` in `app/palettes.blood`.
 #[repr(u8)]
@@ -31,19 +28,11 @@ pub(crate) enum SyntaxKind {
     Heading = 10,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ColorSpan {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) kind: u8,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct StyledLine {
-    pub(crate) text: String,
-    pub(crate) spans: Vec<ColorSpan>,
-    /// Non-zero seed when a `.env` secret was redacted after `text`.
-    pub(crate) hidden: u64,
 }
 
 const KINDS: &[(&str, Option<SyntaxKind>)] = &[
@@ -111,32 +100,54 @@ fn alias(name: &str) -> &str {
     }
 }
 
-/// Colors `text` using the grammar inferred from `path` or its `#!` first line,
-/// bounded to `MAX_LINES` lines and `MAX_LINE_CHARS` chars per line.
-pub(crate) fn file(text: &str, path: &Path) -> (Vec<StyledLine>, bool) {
-    let set = syntaxes();
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default();
+fn resolve_syntax<'a>(
+    set: &'a SyntaxSet,
+    text: &str,
+    name: &str,
+    is_env: bool,
+) -> Option<&'a SyntaxReference> {
+    if is_env {
+        return set.find_syntax_by_name("DotENV");
+    }
+    let path = Path::new(name);
     let extension = path
         .extension()
         .map(|ext| ext.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let syntax = set
-        .find_syntax_by_extension(&name)
+    set.find_syntax_by_extension(name)
         .or_else(|| set.find_syntax_by_extension(alias(&extension)))
         .or_else(|| {
             text.lines()
                 .next()
                 .and_then(|first| set.find_syntax_by_first_line(first))
-        });
-    bounded_lines(text, syntax, None)
+        })
 }
 
-/// Colors a `.env` file, hiding values after `=` unless `secrets` is `None`.
-pub(crate) fn env(text: &str, secrets: Option<&[Option<Range<usize>>]>) -> (Vec<StyledLine>, bool) {
-    bounded_lines(text, syntaxes().find_syntax_by_name("DotENV"), secrets)
+/// Highlights up to `MAX_LINES` of `text` using the grammar for `name` (or
+/// DotENV when `is_env`), returning a compact binary buffer:
+/// `[line_count: u32_le, (span_count: u32_le, (start: u32_le, end: u32_le, kind: u8)*)*]`.
+pub(crate) fn encode_lines(text: &str, name: &str, is_env: bool) -> Vec<u8> {
+    let syntax = resolve_syntax(syntaxes(), text, name, is_env);
+    let mut out = Vec::with_capacity(4 + (text.len() / 8).min(65_536));
+    out.extend_from_slice(&0u32.to_le_bytes());
+    if syntax.is_none() || text.len() > LIMIT {
+        return out;
+    }
+    let mut count = 0u32;
+    each_line(text, syntax, |_, _, spans| {
+        if count as usize >= MAX_LINES {
+            return;
+        }
+        count += 1;
+        out.extend_from_slice(&(spans.len() as u32).to_le_bytes());
+        for span in spans {
+            out.extend_from_slice(&(span.start as u32).to_le_bytes());
+            out.extend_from_slice(&(span.end as u32).to_le_bytes());
+            out.push(span.kind);
+        }
+    });
+    out[..4].copy_from_slice(&count.to_le_bytes());
+    out
 }
 
 /// Colors a Markdown fenced code block over the whole of `text`.
@@ -158,64 +169,6 @@ pub(crate) fn fence(text: &str, info: &str) -> Vec<ColorSpan> {
         }));
     });
     all
-}
-
-fn bounded_lines(
-    text: &str,
-    syntax: Option<&SyntaxReference>,
-    secrets: Option<&[Option<Range<usize>>]>,
-) -> (Vec<StyledLine>, bool) {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-
-    let mut out = Vec::new();
-    let mut cut = false;
-    let mut index = 0usize;
-    each_line(text, syntax, |_, line, spans| {
-        if index >= MAX_LINES {
-            cut = true;
-            index += 1;
-            return;
-        }
-        let secret = secrets
-            .and_then(|ranges| ranges.get(index))
-            .and_then(Option::as_ref);
-        let (visible, hidden) = match secret {
-            Some(range) => {
-                let prefix = &line[..range.start.min(line.len())];
-                let mut hasher = DefaultHasher::new();
-                (index, prefix).hash(&mut hasher);
-                (prefix, hasher.finish() | 1)
-            }
-            None => (line, 0),
-        };
-        let (shown, line_cut) = truncate_chars(visible, MAX_LINE_CHARS);
-        cut |= line_cut;
-        let max_bytes = shown.len();
-        let clamped_spans = spans
-            .into_iter()
-            .filter(|s| s.start < max_bytes)
-            .map(|s| ColorSpan {
-                start: s.start,
-                end: s.end.min(max_bytes),
-                kind: s.kind,
-            })
-            .filter(|s| s.start < s.end)
-            .collect();
-        out.push(StyledLine {
-            text: shown.to_string(),
-            spans: clamped_spans,
-            hidden,
-        });
-        index += 1;
-    });
-    (out, cut)
-}
-
-fn truncate_chars(line: &str, max_chars: usize) -> (&str, bool) {
-    match line.char_indices().nth(max_chars) {
-        Some((byte_idx, _)) => (&line[..byte_idx], true),
-        None => (line, false),
-    }
 }
 
 fn each_line(
@@ -296,27 +249,52 @@ fn kind_of(stack: &ScopeStack) -> Option<SyntaxKind> {
 mod tests {
     use super::*;
 
+    fn decode(bytes: &[u8]) -> Vec<Vec<ColorSpan>> {
+        let mut at = 0usize;
+        let u32_le = |at: &mut usize| {
+            let v = u32::from_le_bytes(bytes[*at..*at + 4].try_into().unwrap());
+            *at += 4;
+            v as usize
+        };
+        let lines = u32_le(&mut at);
+        let mut out = Vec::with_capacity(lines);
+        for _ in 0..lines {
+            let count = u32_le(&mut at);
+            let mut spans = Vec::with_capacity(count);
+            for _ in 0..count {
+                let start = u32_le(&mut at);
+                let end = u32_le(&mut at);
+                let kind = bytes[at];
+                at += 1;
+                spans.push(ColorSpan { start, end, kind });
+            }
+            out.push(spans);
+        }
+        out
+    }
+
     fn kinds_in(text: &str, name: &str) -> Vec<ColorSpan> {
-        file(text, Path::new(name)).0.remove(0).spans
+        decode(&encode_lines(text, name, false))
+            .into_iter()
+            .next()
+            .unwrap_or_default()
     }
 
     #[test]
     fn colors_cover_the_line_without_its_ending() {
-        let (lines, cut) = file("fn a() {}\r\nlet b = 1;", Path::new("a.rs"));
-        assert!(!cut);
+        let lines = decode(&encode_lines("fn a() {}\r\nlet b = 1;", "a.rs", false));
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text, "fn a() {}");
         assert_eq!(
-            lines[0].spans[0],
+            lines[0][0],
             ColorSpan {
                 start: 0,
                 end: 2,
                 kind: SyntaxKind::Keyword as u8
             }
         );
-        assert!(lines[0].spans.iter().all(|s| s.end <= 9));
+        assert!(lines[0].iter().all(|s| s.end <= 9));
         assert_eq!(
-            lines[1].spans[0],
+            lines[1][0],
             ColorSpan {
                 start: 0,
                 end: 3,
@@ -340,11 +318,15 @@ mod tests {
             SyntaxKind::Comment as u8
         );
         assert_eq!(
-            env("export A=1", None).0[0].spans[0].kind,
+            decode(&encode_lines("export A=1", ".env", true))[0][0].kind,
             SyntaxKind::Keyword as u8
         );
         assert!(kinds_in("const a = 1", "a.unknownext").is_empty());
-        let script = file("#!/usr/bin/env julia\nif true end", Path::new("cli")).0;
-        assert_eq!(script[1].spans[0].kind, SyntaxKind::Keyword as u8);
+        let script = decode(&encode_lines(
+            "#!/usr/bin/env julia\nif true end",
+            "cli",
+            false,
+        ));
+        assert_eq!(script[1][0].kind, SyntaxKind::Keyword as u8);
     }
 }

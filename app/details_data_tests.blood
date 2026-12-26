@@ -58,3 +58,105 @@ test "nothing is read behind a privacy prompt" {
         }
     }
 }
+
+test "previews redact env secrets, format JSON and XML, highlight code, classify scripts and list archives" {
+    // env_values parity with monodrive_core::preview::env_values.
+    let sample_env = "\u{feff}# UNFINISHED=\"x\nFIRST=1\n# Database\nDB_URL=postgres://me:pw@host/db\nexport\tTOKEN = 'abc' # old\n#OLD_KEY=sk-123\n# UNFINISHED=\"x\nEMPTY=\n# Set this to a=b\nKEY=\"-----BEGIN\nmiddle \\\" still\nend\"\nAFTER=1"
+    let vals = env_values(sample_env)
+    let lines: Vec<str> = []
+    for l in sample_env.lines() { lines.push(l.clone()) }
+    assert vals.len() == lines.len()
+    let expected: Vec<Option<str>> = [
+        .Some("\"x"), .Some("1"), .None, .Some("postgres://me:pw@host/db")
+        .Some("'abc' # old"), .Some("sk-123"), .Some("\"x"), .None, .None
+        .Some("\"-----BEGIN"), .Some("middle \\\" still"), .Some("end\""), .Some("1")
+    ]
+    for i in 0..expected.len() {
+        let got: Option<str> = match vals[i] { .Some((s, e)) => .Some(lines[i][s..e].clone()), .None => .None }
+        assert got == expected[i]
+    }
+
+    // pretty_json parity with monodrive_core::preview::pretty_json.
+    let raw_json = r#"{"z":1.0e10,"a":[18446744073709551616,{}, []],"s":"a\"],{:"}"#
+    assert pretty_json(raw_json) == .Some("{\n  \"z\": 1.0e10,\n  \"a\": [\n    18446744073709551616,\n    {},\n    []\n  ],\n  \"s\": \"a\\\"],{:\"\n}")
+    assert pretty_json("{\n  \"a\": 1\n}\n").is_none()
+    assert pretty_json("{\"a\":").is_none()
+    let deep = "${std.text.repeat("[", 3000)}0${std.text.repeat("]", 3000)}"
+    assert pretty_json(deep).is_none()
+
+    // Real file preview tests through the desktop bridge.
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-preview-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$dir/home")?
+
+        let env_path = "$dir/home/.env.local"
+        std.sys.write_text(env_path, "# Header\nAPI_KEY=supersecret\n# OLD=legacy\nEMPTY=\n")?
+        let json_path = "$dir/home/data.json"
+        std.sys.write_text(json_path, r#"{"b":2,"a":1}"#)?
+        let xml_path = "$dir/home/data.xml"
+        std.sys.write_text(xml_path, "<?xml version=\"1.0\"?><a x=\"1\"><b>t &amp; u</b></a>")?
+        let rs_path = "$dir/home/code.rs"
+        std.sys.write_text(rs_path, "fn main() {}\n")?
+        let script_path = "$dir/home/cli"
+        std.sys.write_text(script_path, "#!/usr/bin/env sh\necho hi\n")?
+        let md_path = "$dir/home/README.md"
+        std.sys.write_text(md_path, "# Hello\n\nBody with `code`.\n")?
+        let html_path = "$dir/home/page.html"
+        std.sys.write_text(html_path, "<h1>Hi</h1><p>Text</p>")?
+        let zip_path = "$dir/home/bundle.zip"
+        let py = std.sys.command("python3")
+        for arg in ["-c", "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w') as z:\n    z.writestr('src/main.rs', 'fn main() {}')\n    z.writestr('bad\\nname.txt', 'hi')\n", zip_path.clone()] {
+            std.sys.arg(mut py, arg)
+        }
+        let _ = std.sys.Process.run(py)?
+
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 30)
+        provide { ScratchCore(d.desk, 30, dir) } {
+            // .env hidden vs revealed
+            let hidden = read_details(env_path, .Preview)?
+            assert hidden.control == .Some(.Hidden)
+            let encoded = std.json.encode(hidden)
+            assert !encoded.contains("supersecret") && !encoded.contains("legacy")
+            assert hidden.body is .Text { lines: hl, .. } && hl[0].text == "# Header" && hl[0].hidden == 0
+                && hl[1].text == "API_KEY=" && hl[1].hidden != 0
+
+            let revealed = read_details(env_path, .Reveal)?
+            assert revealed.control == .Some(.Revealed)
+            assert revealed.body is .Text { lines: rl, .. } && rl[1].text == "API_KEY=supersecret" && rl[1].hidden == 0
+
+            // JSON source vs formatted
+            let j_src = read_details(json_path, .Preview)?
+            assert j_src.control == .Some(.Source)
+            let j_fmt = read_details(json_path, .Format)?
+            assert j_fmt.control == .Some(.Formatted) && j_fmt.body is .Text { lines: jl, .. } && jl.len() == 4
+
+            // XML source vs formatted
+            let x_src = read_details(xml_path, .Preview)?
+            assert x_src.control == .Some(.Source)
+            let x_fmt = read_details(xml_path, .Format)?
+            assert x_fmt.control == .Some(.Formatted) && x_fmt.body is .Text { lines: xl, .. } && xl.len() >= 4
+
+            // Rust syntax spans & shebang script without extension
+            let rs = read_details(rs_path, .Preview)?
+            assert rs.body is .Text { lines: rsl, .. } && !rsl[0].spans.is_empty()
+            let cli = read_details(script_path, .Preview)?
+            assert cli.body is .Text { lines: clil, .. } && clil[0].text == "#!/usr/bin/env sh"
+
+            // Markdown & HTML single-read rich previews
+            let md = read_details(md_path, .Preview)?
+            assert md.body is .Rich { is_html: false, blocks: mdb, source: mds, .. } && !mdb.is_empty() && !mds.is_empty()
+            let html = read_details(html_path, .Preview)?
+            assert html.body is .Rich { is_html: true, blocks: hb, .. } && !hb.is_empty()
+
+            // Archive preview listing (control char escaped)
+            let arc = read_details(zip_path, .Preview)?
+            assert arc.body is .Archive { summary, entries, cut: false } && summary == "2 items"
+                && entries.len() == 2 && entries[0] == "src/main.rs" && entries[1] == "bad\\nname.txt"
+        }
+        core.Calls.end(d.desk, 30)
+    }
+}

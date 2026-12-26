@@ -641,7 +641,10 @@ impl Worker {
                 Event::Done
             }
             Task::OpenUrl { url } => {
-                details::open_url(&url)?;
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err("Only web links can be opened here.".into());
+                }
+                platform::open_url(&url)?;
                 Event::Done
             }
             Task::Eject { mount } => {

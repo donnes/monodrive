@@ -254,8 +254,8 @@ struct TextMeasure {
     height: f64,
 }
 
-/// Picture or video dimensions for `details.rs`.
-pub(crate) fn dimensions(path: &Path) -> Option<(u32, u32)> {
+/// A picture's size, or on macOS a video's as it shows.
+fn dimensions(path: &Path) -> Option<(u32, u32)> {
     if let Ok((w, h)) = image::image_dimensions(path)
         && w > 0
         && h > 0
@@ -348,12 +348,7 @@ impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         let state = &run.desk.edits;
         match self {
-            Self::ImageDimensions { path } => {
-                let dims = image::image_dimensions(&path)
-                    .ok()
-                    .filter(|&(w, h)| w > 0 && h > 0);
-                json(&dims)
-            }
+            Self::ImageDimensions { path } => json(&dimensions(&path)),
             Self::Token => {
                 let unique = RandomState::new().hash_one(std::process::id());
                 json(&format!("{unique:016x}"))

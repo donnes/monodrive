@@ -8,58 +8,49 @@ pub struct FenceInput {
 
 @derive(std.Json)
 pub enum MarkdownAsk {
-    Preview { path: str, mode: monodrive.DetailMode }
-    MarkdownEvents { path: str }
-    ReadText { path: str }
+    CachedFolderSize { path: str }
+    ReadBounded { path: str, limit: u64 }
+    Highlight { name: str, env: bool }
+    PrettifyXml
+    PdfPages { path: str }
+    MarkdownEvents { path: Option<str> = .None }
     HighlightFences { blocks: Vec<FenceInput> }
     IsPreviewImages { paths: Vec<str> }
 }
 
-/// What a preview shows, and why when it's not the file itself.
-@derive(std.Json)
-pub enum PreviewBody {
-    None
-    /// What the disk or a service said instead.
-    Said { why: str }
-    NeedsAccess
-    NotDownloaded
-    NotText
-    Unplayable
-    Text { lines: Vec<monodrive.StyledLine>, cut: Cut }
-    Rich { source: Vec<monodrive.StyledLine>, is_html: bool, cut: Cut }
-    Picture { width: u64, height: u64, modified: u64 }
-    Pdf { pages: u64, width: u64, height: u64 }
-    Media { video: bool, available: bool, modified: u64 }
-    /// What an archive or a folder holds.
-    Items { archive: bool, total: u64, names: Vec<str>, cut: bool }
+pub fn cached_folder_size(path: str) -> Option<monodrive.FolderSizeDto> needs { Core } fails { Failure } {
+    read(.Markdown { ask: .CachedFolderSize { path: path.clone() } })?
 }
 
-/// Why a text's end isn't here: past `Read` bytes the file wasn't read, and
-/// `Lines` means too many, or too long ones.
-@derive(std.Json, Copy)
-pub enum Cut { Whole, Read(u64), Lines }
-
-@derive(std.Json)
-pub struct Preview {
-    /// A picture's or a video's.
-    dimensions: Option<Pair<u64, u64>> = .None
-    /// A folder's, when it's measured already.
-    folder_size: Option<monodrive.FolderSizeDto> = .None
-    body: PreviewBody = .None
-    control: Option<monodrive.DetailControl> = .None
+/// Reads at most `limit` bytes from `path` without triggering cloud downloads.
+/// Returns `(cut, bytes)`.
+pub fn read_bounded(path: str, limit: u64) -> (bool, Vec<u8>) needs { Core } fails { Failure } {
+    let raw = Core.ask(.Markdown { ask: .ReadBounded { path: path.clone(), limit } })?
+    if raw.is_empty() { return (false, []) }
+    let cut = raw[0] != 0u8
+    (cut, raw.view_range(1, raw.len()).to_vec())
 }
 
-/// What `path`, which opens without a privacy prompt, shows in `mode`.
-pub fn preview(path: str, mode: monodrive.DetailMode) -> Preview needs { Core } fails { Failure } {
-    read(.Markdown { ask: .Preview { path: path.clone(), mode } })?
+/// Highlights `text` into compact binary per-line color spans via `Ask::Carry`.
+pub fn highlight_lines(text: str, name: str, env: bool) -> Vec<u8> needs { Core } fails { Failure } {
+    let ask = std.json.encode(Ask.Markdown { ask: .Highlight { name: name.clone(), env } })
+    Core.ask(.Carry { ask: move ask, bytes: std.bytes.of_str(text) })?
 }
 
-pub fn markdown_events(path: str) -> Vec<u8> needs { Core } fails { Failure } {
-    Core.ask(.Markdown { ask: .MarkdownEvents { path: path.clone() } })?
+/// Pretty-prints XML text via `Ask::Carry`.
+pub fn prettify_xml(text: str) -> Option<str> needs { Core } fails { Failure } {
+    let ask = std.json.encode(Ask.Markdown { ask: .PrettifyXml })
+    let bytes = Core.ask(.Carry { ask: move ask, bytes: std.bytes.of_str(text) })?
+    decoded(bytes.view_of())?
 }
 
-pub fn read_text(path: str) -> Vec<u8> needs { Core } fails { Failure } {
-    Core.ask(.Markdown { ask: .ReadText { path: path.clone() } })?
+pub fn pdf_pages(path: str) -> Option<u64> needs { Core } fails { Failure } {
+    read(.Markdown { ask: .PdfPages { path: path.clone() } })?
+}
+
+pub fn markdown_events_of(source: str) -> Vec<u8> needs { Core } fails { Failure } {
+    let ask = std.json.encode(Ask.Markdown { ask: .MarkdownEvents { path: .None } })
+    Core.ask(.Carry { ask: move ask, bytes: std.bytes.of_str(source) })?
 }
 
 pub fn highlight_fences(blocks: Vec<FenceInput>) -> Vec<u8> needs { Core } fails { Failure } {
