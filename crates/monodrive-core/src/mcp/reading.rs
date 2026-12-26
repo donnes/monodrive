@@ -10,10 +10,14 @@ use crate::entries::{self, Entry, Kind, Sort};
 use crate::expand_home;
 use crate::index::{Caps, GrepMode, GrepResults, Wanted};
 use crate::info::{self, Info};
-use crate::remote::{self, RemoteEntry};
+#[cfg(feature = "rules")]
+use crate::remote::RemoteEntry;
 use serde::Serialize;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+/// How much one read returns at most (1 MiB).
+const MOST_READ: u32 = 1 << 20;
 
 /// Where a path argument points.
 pub(super) enum Where {
@@ -134,6 +138,7 @@ pub struct Item {
 pub enum Short {
     Nothing,
     /// Names on a server that aren't UTF-8, or aren't plain names.
+    #[cfg(feature = "rules")]
     Names {
         left_out: u64,
     },
@@ -160,10 +165,17 @@ impl Item {
 /// One path as `stat` sees it.
 #[derive(Serialize)]
 pub enum Seen {
-    Local { info: Box<Info> },
-    Remote { entry: RemoteEntry },
+    Local {
+        info: Box<Info>,
+    },
+    #[cfg(feature = "rules")]
+    Remote {
+        entry: RemoteEntry,
+    },
     InArchive,
-    Failed { error: ToolError },
+    Failed {
+        error: ToolError,
+    },
 }
 
 /// Part of a file.
@@ -205,7 +217,15 @@ impl Session {
             return list_archive(&archive, &inside, page);
         }
         let folder = match locate(path) {
+            #[cfg(feature = "rules")]
             Where::Remote(path) => return self.list_remote(&path, page),
+            #[cfg(not(feature = "rules"))]
+            Where::Remote(_) => {
+                return Err(ToolError::new(
+                    Code::UnsupportedOnSource,
+                    format!("{path}: remote listings are handled by Blood."),
+                ));
+            }
             Where::Local(folder) => folder,
             Where::Archive { archive, .. } => archive,
         };
@@ -226,6 +246,7 @@ impl Session {
         })
     }
 
+    #[cfg(feature = "rules")]
     fn list_remote(&self, path: &str, page: &Page) -> Result<Listed, ToolError> {
         let (open, at) = self.remote_at(path)?;
         let listed = open.list(&at, page.offset, page.limit)?;
@@ -249,12 +270,20 @@ impl Session {
                 },
                 Err(e) => Seen::Failed { error: e.into() },
             },
+            #[cfg(feature = "rules")]
             Where::Remote(qualified) => match self
                 .remote_at(&qualified)
                 .and_then(|(open, at)| open.metadata(&at))
             {
                 Ok(entry) => Seen::Remote { entry },
                 Err(e) => Seen::Failed { error: e.into() },
+            },
+            #[cfg(not(feature = "rules"))]
+            Where::Remote(qualified) => Seen::Failed {
+                error: ToolError::new(
+                    Code::UnsupportedOnSource,
+                    format!("{qualified}: remote stat is handled by Blood."),
+                ),
             },
             Where::Archive { .. } => Seen::InArchive,
         }
@@ -263,13 +292,21 @@ impl Session {
     /// Up to `limit` bytes of a file from `offset`, or `None` when it's
     /// inside an archive.
     pub fn read(&self, path: &str, offset: u64, limit: u32) -> Result<Option<Part>, ToolError> {
-        let limit = limit.min(remote::MOST_READ);
+        let limit = limit.min(MOST_READ);
         Ok(match locate(path) {
+            #[cfg(feature = "rules")]
             Where::Remote(qualified) => {
                 let (open, at) = self.remote_at(&qualified)?;
                 let (data, size) = open.read(&at, offset, limit)?;
                 let path = at.to_string();
                 Some(Part { path, size, data })
+            }
+            #[cfg(not(feature = "rules"))]
+            Where::Remote(qualified) => {
+                return Err(ToolError::new(
+                    Code::UnsupportedOnSource,
+                    format!("{qualified}: remote reads are handled by Blood."),
+                ));
             }
             Where::Local(at) => {
                 let (data, size) =

@@ -16,6 +16,7 @@ mod overview;
 mod owner;
 pub(crate) mod plans;
 mod proc;
+mod remote;
 mod settings;
 mod sharing;
 mod space;
@@ -63,6 +64,7 @@ enum Ask {
     Owner { ask: owner::Ask },
     Plans { ask: plans::Ask },
     Proc { ask: proc::Ask },
+    Remote { ask: remote::Ask },
     Settings { ask: settings::Ask },
     Sharing { ask: sharing::Ask },
     Space { ask: space::Ask },
@@ -102,7 +104,6 @@ pub(crate) struct Desk {
     window: Arc<AtomicU64>,
     runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
-    servers: browse::Servers,
     /// The owner's journal, once a wait for a job watches it, and what tells of
     /// its changes.
     journal: Mutex<Option<(Watch, mpsc::Receiver<()>)>>,
@@ -112,6 +113,8 @@ pub(crate) struct Desk {
     owner: owner::State,
     /// Running child processes, keyed by id.
     proc: proc::Table,
+    /// Child processes, local file handles and locks for Blood's SFTP client.
+    remote: remote::State,
 }
 
 /// What a `Dismiss` stops a request's calls with. A mount takes its own.
@@ -198,11 +201,11 @@ impl Desk {
             window,
             runs: Mutex::default(),
             scans: Mutex::default(),
-            servers: browse::Servers::default(),
             journal: Mutex::default(),
             session: Mutex::default(),
             owner: owner::State::default(),
             proc: proc::Table::default(),
+            remote: remote::State::default(),
         }
     }
 
@@ -278,6 +281,7 @@ impl Desk {
                 Ask::Owner { ask } => self.owner.answer(ask, run.bytes),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Proc { ask } => self.proc.answer(ask),
+                Ask::Remote { ask } => self.remote.answer(ask, &run),
                 Ask::Settings { ask } => ask.answer(&run),
                 Ask::Sharing { ask } => ask.answer(&run),
                 Ask::Space { ask } => ask.answer(&run),

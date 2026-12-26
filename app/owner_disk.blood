@@ -47,20 +47,6 @@ pub enum Ask {
     WriteEntries { job: u64, path: str, format: monodrive.core.ArchiveFormat, length: u64, runs: Vec<PutRun> }
     FinishFolders { job: u64, folders: Vec<PutFolder> }
 
-    Connect { job: u64, store: monodrive.core.Store, source: str }
-    Disconnect { job: u64 }
-    RemoteLook { job: u64, at: RemotePath, follow: bool }
-    WalkRemote { job: u64, at: RemotePath }
-    WalkLocal { job: u64, path: str }
-    Fetch { job: u64, to: str }
-    CreateRemote { job: u64, from: str, to: RemotePath }
-    Send { job: u64, refused: Option<str> }
-    PlaceRemote { job: u64, from: RemotePath, to: RemotePath, replacing: Option<SeenRemote> }
-    Discard { job: u64, at: RemotePath }
-    TempIn { job: u64, into: RemotePath, tag: str }
-    CanReplace { job: u64 }
-    ReleaseServers
-
     Claim { state: str }
     Listen
     Next { busy: bool }

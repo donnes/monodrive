@@ -1,4 +1,4 @@
-use super::{Answer, Run, json, lock};
+use super::{Answer, Run, json};
 use crate::platform;
 use monodrive_core::{
     archives,
@@ -6,19 +6,11 @@ use monodrive_core::{
     disk,
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Wanted},
-    ops,
-    places::Store,
-    remote::{
-        self, Connection, Connections, Preview, Previews, RemoteEntry, RemoteError, RemotePath,
-    },
-    servers, sizes,
+    ops, servers, sizes,
     volumes::Volume,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    path::PathBuf,
-    sync::{Mutex, OnceLock},
-};
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -86,109 +78,6 @@ pub(super) enum Ask {
         address: String,
         prompt: bool,
     },
-    Server {
-        store: Store,
-        ask: ServerAsk,
-    },
-}
-
-/// What waits for a server.
-#[derive(Deserialize)]
-pub(super) enum ServerAsk {
-    Connect {
-        host: String,
-        start: Option<String>,
-    },
-    Connected {
-        source: String,
-    },
-    Disconnect {
-        source: String,
-    },
-    Folder {
-        source: String,
-        path: String,
-        hidden: bool,
-        sort: Sort,
-        limit: usize,
-    },
-    /// What's there, links followed.
-    Kind {
-        at: RemotePath,
-    },
-    /// Downloads a file, which stays until the desktop closes.
-    Fetch {
-        at: RemotePath,
-    },
-    MakeFolder {
-        folder: RemotePath,
-        name: String,
-    },
-    Rename {
-        at: RemotePath,
-        name: String,
-    },
-}
-
-/// The desktop's connections to servers, and the files it opened from them.
-#[derive(Default)]
-pub(super) struct Servers {
-    connections: OnceLock<Connections>,
-    cache: Mutex<Option<Previews>>,
-    fetched: Mutex<Vec<Preview>>,
-}
-
-impl Servers {
-    fn connections(&self, store: Store) -> &Connections {
-        self.connections
-            .get_or_init(|| Connections::new(store, remote::ssh::connector()))
-    }
-
-    fn fetch(&self, run: &Run, open: &Connection, at: &RemotePath) -> Result<PathBuf, String> {
-        let mut cache = lock(&self.cache);
-        let cache = match *cache {
-            Some(ref cache) => cache,
-            None => cache.insert(Previews::user()?),
-        };
-        let meter = remote::Meter {
-            copied: &Default::default(),
-            cancel: run.progress.flag(),
-        };
-        let preview = cache.fetch(open, at, &meter)?;
-        let path = preview.path.clone();
-        if !run.progress.is_cancelled() {
-            lock(&self.fetched).push(preview);
-        }
-        Ok(path)
-    }
-}
-
-/// Why a server couldn't connect, in the few words its row has room for.
-fn short_reason(error: &RemoteError) -> &'static str {
-    match error {
-        RemoteError::HostKeyChanged(_) => "Host key changed",
-        RemoteError::HostKeyUnknown(_) => "Host key not known",
-        RemoteError::InteractiveAuth(_) => "Needs a key in ssh-agent",
-        RemoteError::AuthFailed(..) => "Authentication failed",
-        RemoteError::Unreachable(..) | RemoteError::Timeout(_) => "Didn't answer",
-        RemoteError::NoSftp(_) => "No SFTP",
-        RemoteError::UnknownSource(_) => "Not saved",
-        _ => "Couldn't connect",
-    }
-}
-
-fn server_folder(
-    server: &Connection,
-    path: &str,
-    limit: usize,
-) -> Result<(RemotePath, remote::Page), RemoteError> {
-    let at = if path.is_empty() {
-        server.start()
-    } else {
-        server.realpath(path)
-    }?;
-    let page = server.list(&at, 0, limit)?;
-    Ok((at, page))
 }
 
 /// The entries at `paths` that are there and take no consent to read.
@@ -206,8 +95,6 @@ struct Head {
     #[serde(skip_serializing_if = "Option::is_none")]
     complete: Option<bool>,
     lines: Vec<Vec<LineMatch>>,
-    path: String,
-    refused: Option<(&'static str, String)>,
 }
 
 struct Row<'a> {
@@ -248,17 +135,6 @@ fn row(entry: &Entry, in_folder: bool) -> Row<'_> {
         modified: entry.modified,
         name: &entry.name,
         path: path.filter(|_| !in_folder),
-    }
-}
-
-fn server_row(entry: &RemoteEntry) -> Row<'_> {
-    Row {
-        kind: entry.kind,
-        flags: 0,
-        size: entry.size,
-        modified: entry.modified,
-        name: &entry.name,
-        path: Some(entry.path.path()),
     }
 }
 
@@ -456,68 +332,6 @@ impl Ask {
                     servers::Prompt::Never
                 };
                 json(&servers::mount(&address, how, &run.mount)?)
-            }
-            Self::Server { store, ask } => ask.answer(store, run),
-        }
-    }
-}
-
-impl ServerAsk {
-    fn answer(self, store: Store, run: &Run) -> Answer {
-        let servers = &run.desk.servers;
-        let connections = servers.connections(store);
-        let open = |at: &RemotePath| connections.connect(at.source());
-        match self {
-            Self::Connect { host, start } => {
-                json(&connections.add(&host, start.as_deref(), || run.progress.is_cancelled())?)
-            }
-            Self::Connected { source } => json(&connections.is_connected(&source)),
-            Self::Disconnect { source } => json(&connections.disconnect(&source)),
-            Self::Folder {
-                source,
-                path,
-                hidden,
-                sort,
-                limit,
-            } => {
-                let found = connections
-                    .connect(&source)
-                    .and_then(|server| server_folder(&server, &path, limit));
-                let (at, mut page) = match found {
-                    Ok(found) => found,
-                    Err(error) => {
-                        let head = Head {
-                            refused: Some((short_reason(&error), error.into())),
-                            ..Head::default()
-                        };
-                        return pack(&head, std::iter::empty());
-                    }
-                };
-                if !hidden {
-                    page.entries.retain(|entry| !entry.name.starts_with('.'));
-                }
-                entries::sort(&mut page.entries, sort);
-                let head = Head {
-                    complete: Some(!page.more && page.left_out == 0),
-                    path: at.path().to_owned(),
-                    ..Head::default()
-                };
-                pack(&head, page.entries.iter().map(server_row))
-            }
-            Self::Kind { at } => json(&open(&at)?.follow(&at)?.kind),
-            Self::Fetch { at } => json(&servers.fetch(run, open(&at)?.as_ref(), &at)?),
-            Self::MakeFolder { folder, name } => {
-                let made = folder.join(&name)?;
-                open(&made)?.mkdir(&made)?;
-                json(&made.path())
-            }
-            Self::Rename { at, name } => {
-                let root = "Can't rename the root folder.";
-                let to = at.parent().ok_or(root)?.join(&name)?;
-                if to != at {
-                    open(&at)?.rename(&at, &to)?;
-                }
-                json(&to.path())
             }
         }
     }

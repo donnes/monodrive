@@ -37,9 +37,20 @@ enum Act {
 /// anything after `left` changes, as an owner that crashed.
 layer Scratch(desk: u64, dir: str, trash: str, move left: std.sync.Shared<std.sync.Atomic<i64>>): monodrive.core.Core needs { monodrive.core.Calls } {
     fn ask(ask: monodrive.core.Ask) -> Vec<u8> fails { monodrive.core.Failure } {
+        let mutates_remote = match ask {
+            .Remote { ask: .CreateWrite { .. } | .FinishWrite { .. } | .MakeDir { .. } | .MakeSymlink { .. } } => true
+            .Carry { ask: words, bytes } => words.contains("\"Write\"") && bytes.len() >= 5 && (
+                bytes[4] == 3u8 || bytes[4] == 6u8 || bytes[4] == 13u8 || bytes[4] == 14u8
+                    || bytes[4] == 15u8 || bytes[4] == 18u8 || bytes[4] == 20u8 || bytes[4] == 200u8
+            )
+            _ => false
+        }
+        if mutates_remote {
+            if left.with({ left => left.fetch_add(-1, .SeqCst) }) <= 0 { fail .Said("stopped") }
+            return monodrive.core.native(desk, 1, ask)?
+        }
         let ask = if ask is .Owner { ask: own } { own.clone() } else { return monodrive.core.native(desk, 1, ask)? }
-        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .PackZip { .. } | .Pack { .. } | .ExtractInto { .. } | .MakeFolders { .. } | .WriteEntries { .. } | .FinishFolders { .. }
-            | .Fetch { .. } | .CreateRemote { .. } | .Send { .. } | .PlaceRemote { .. } | .Discard { .. } {
+        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .PackZip { .. } | .Pack { .. } | .ExtractInto { .. } | .MakeFolders { .. } | .WriteEntries { .. } | .FinishFolders { .. } {
             if left.with({ left => left.fetch_add(-1, .SeqCst) }) <= 0 { fail .Said("stopped") }
         }
         match ask {
@@ -219,7 +230,7 @@ priv fn settled_text(text: str, stage: Stage) -> str {
 /// Every item under the made-up folder, with what it says.
 priv fn Stage.tree(s: Stage) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let top = std.path.parent(s.dir) ?? s.dir
-    shell(top, "find files .Trashes files/far/ 2>/dev/null | grep -v '/index$$' | LC_ALL=C sort | while IFS= read -r f; do if [ -L \"$$f\" ]; then echo \"$$f -> $$(readlink \"$$f\" | sed \"s#/$$(basename \"$$PWD\")\\$$#/me#\")\"; elif [ -d \"$$f\" ]; then echo \"$$f/\"; else echo \"$$f: $$(LC_ALL=C sed \"s#$$PWD#me#g\" < \"$$f\" | cksum)\"; fi; done")?
+    shell(top, "find files .Trashes files/far/ 2>/dev/null | grep -v '/index$$' | LC_ALL=C sort | while IFS= read -r f; do if [ -L \"$$f\" ]; then echo \"$$f -> $$(readlink \"$$f\" | sed \"s#/$$(basename \"$$PWD\")\\$$#/me#\")\"; elif [ -d \"$$f\" ]; then echo \"$$f/\"; elif [ -p \"$$f\" ]; then echo \"$$f|\"; else echo \"$$f: $$(LC_ALL=C sed \"s#$$PWD#me#g\" < \"$$f\" | cksum)\"; fi; done")?
 }
 
 priv fn Stage.told(s: Stage, said: Vec<str>) -> Told needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
@@ -779,5 +790,52 @@ test "both owners copy to a server the same way, and settle any of it with every
             .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/a\"],\"into\":{\"source\":\"box\",\"path\":\"@/srv/a\"}}"), .Ask("{\"type\":\"undo\"}")
         ] }, 0, false)?
         assert told.tree.contains("files/srv/a 2:") && told.tree.contains("files/srv/d/deep:")
+    }
+}
+
+test "both owners report special files and handle unproven vs proven upload temps identically" {
+    provide { std.sys.Host, monodrive.core.Calls, std.tasks.PoolTasks } {
+        if !has_server() { return }
+        // Special files (FIFOs) on both sides are reported, never silently dropped.
+        let special = "$SERVER; mkdir here/with_pipe; echo ok > here/with_pipe/ok; mkfifo here/with_pipe/pipe; mkfifo srv/pipe; touch -t 202311142213 here/with_pipe/ok srv/pipe"
+        let told = both(Scene { files: special, acts: [
+            .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/with_pipe\"],\"into\":{\"source\":\"box\",\"path\":\"@/srv\"}}")
+            .Ask("{\"type\":\"download\",\"paths\":[{\"source\":\"box\",\"path\":\"@/srv/pipe\"}],\"into\":\"@/here\"}")
+        ] }, 0, false)?
+        assert told.said[1].contains("left out 1 items") && told.said[3].contains("isn't a file, folder or link")
+
+        // Proven vs unproven temp recovery after a crash: proven is removed, unproven is reported once and left alone.
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-rec-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let setup = "$SERVER; echo partial > srv/.monodrive-1-0-abc; echo theirs > srv/.monodrive-999-0-feed"
+        let scene = Scene { files: setup, acts: [] }
+        let (a, b) = (scene.stage(root, "twin-a")?, scene.stage(root, "twin-b")?)
+        for (stage, made) in [(a.clone(), false), (b.clone(), true)] {
+            let files = stage.dir
+            let src = "$files/here/b"
+            let dst = RemotePath { source: "box", path: "$files/srv" }
+            let temp = RemotePath { source: "box", path: "$files/srv/.monodrive-1-0-abc" }
+            let sub = Submission { id: "job1", origin: .Window, request: .Upload { paths: [src.clone()], into: dst.clone(), conflict: .Stop } }
+            let spec = Spec { kind: .Upload, into: dst.label(), conflict: .Stop, sources: [src.clone()], remote: [dst] }
+            let rec1 = Record.Job { op: 1, submission: sub, spec, at: 1000 }
+            let rec2 = Record.Work { op: 1, index: 0, work: Work { source: src, left: .Some(temp), made } }
+            std.sys.write_text("${stage.paths.state}/journal.jsonl", "${std.json.encode(rec1)}\n${std.json.encode(rec2)}\n")?
+        }
+        // Unproven temp (`made: false`) reports once ("left it there"), leaves both temps untouched, then succeeds on next retry.
+        let rec_unproven = Scene { files: "", acts: [.Ask("{\"type\":\"retry\",\"job\":1}"), .Ask("{\"type\":\"retry\",\"job\":1}")] }
+        let said_unproven: Vec<str> = []
+        let _ = rec_unproven.blood(a.clone(), 1_000_000, mut said_unproven)?
+        let tree_unproven = a.tree()?
+        assert said_unproven[1].contains("left it there") && said_unproven[3].contains("completed")
+        assert tree_unproven.contains("files/srv/.monodrive-1-0-abc:") && tree_unproven.contains("files/srv/.monodrive-999-0-feed:") && tree_unproven.contains("files/srv/b:")
+
+        // Proven temp (`made: true`) removes only its own temp (`.monodrive-1-0-abc`), never `.monodrive-999-0-feed`.
+        let rec_proven = Scene { files: "", acts: [.Ask("{\"type\":\"retry\",\"job\":1}")] }
+        let said_proven: Vec<str> = []
+        let _ = rec_proven.blood(b.clone(), 1_000_000, mut said_proven)?
+        let tree_proven = b.tree()?
+        assert said_proven[1].contains("completed")
+        assert !tree_proven.contains(".monodrive-1-0-abc") && tree_proven.contains("files/srv/.monodrive-999-0-feed:") && tree_proven.contains("files/srv/b:")
     }
 }

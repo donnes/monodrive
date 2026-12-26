@@ -17,22 +17,9 @@ pub enum BrowseAsk {
     CloudSpace { folder: CloudFolder }
     Open { path: str }
     MountShare { address: str, prompt: bool }
-    Server { store: Store, ask: ServerAsk }
 }
 
-@derive(std.Json)
-pub enum ServerAsk {
-    Connect { host: str, start: Option<str> }
-    Connected { source: str }
-    Disconnect { source: str }
-    Folder { source: str, path: str, hidden: bool, sort: monodrive.Order, limit: u64 }
-    Kind { at: RemotePath }
-    Fetch { at: RemotePath }
-    MakeFolder { folder: RemotePath, name: str }
-    Rename { at: RemotePath, name: str }
-}
-
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct RemotePath { source: str, path: str }
 
 /// A search worked out: what the index tests each entry for, with ages and
@@ -158,14 +145,4 @@ pub fn open_file(path: str) needs { Core } fails { Failure } { tell(.Open { path
 /// Mounts an SMB share through the OS (`servers::mount`), without saving it.
 pub fn mount_share(address: str, prompt: bool) -> str needs { Core } fails { Failure } {
     browse(.MountShare { address: address.clone(), prompt })?
-}
-
-/// Asks a saved server for something, connecting to it if need be.
-pub fn server<T: std.Json>(store: Store, move ask: ServerAsk) -> T needs { Core } fails { Failure } {
-    browse(.Server { store: store.clone(), ask: move ask })?
-}
-
-/// A server's folder, or its start for no `path`.
-pub fn server_folder(store: Store, source: str, path: str, hidden: bool, sort: monodrive.Order, limit: u64) -> Packed needs { Core } fails { Failure } {
-    packed(.Server { store: store.clone(), ask: .Folder { source: source.clone(), path: path.clone(), hidden, sort: sort.clone(), limit } })?
 }

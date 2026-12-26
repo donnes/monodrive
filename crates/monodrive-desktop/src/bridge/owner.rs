@@ -10,10 +10,7 @@ use monodrive_core::{
     disk::{self, FileId, Meter, Stamp},
     info,
     ops::{self, Claim, Heard, Post, Seen},
-    paths, places,
-    remote::{
-        Connection, Connections, RemoteEntry, RemoteError, RemotePath, Tree, ssh, walk_local,
-    },
+    paths,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,9 +23,8 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
     },
 };
 
@@ -203,63 +199,6 @@ pub(super) enum Ask {
         folders: Vec<archives::Folder>,
     },
 
-    Connect {
-        job: u64,
-        store: places::Store,
-        source: String,
-    },
-    Disconnect {
-        job: u64,
-    },
-    RemoteLook {
-        job: u64,
-        at: RemotePath,
-        follow: bool,
-    },
-    /// Reads what the folder at `at` holds, for `Fetch`.
-    WalkRemote {
-        job: u64,
-        at: RemotePath,
-    },
-    WalkLocal {
-        job: u64,
-        path: PathBuf,
-    },
-    Fetch {
-        job: u64,
-        to: PathBuf,
-    },
-    /// Makes `to` on the server and stops there, until `Send`.
-    CreateRemote {
-        job: u64,
-        from: PathBuf,
-        to: RemotePath,
-    },
-    /// Sends what `CreateRemote` made, unless `refused`.
-    Send {
-        job: u64,
-        refused: Option<String>,
-    },
-    PlaceRemote {
-        job: u64,
-        from: RemotePath,
-        to: RemotePath,
-        replacing: Option<(u64, u64)>,
-    },
-    Discard {
-        job: u64,
-        at: RemotePath,
-    },
-    TempIn {
-        job: u64,
-        into: RemotePath,
-        tag: String,
-    },
-    CanReplace {
-        job: u64,
-    },
-    ReleaseServers,
-
     /// Takes the folder `state` for this owner, or says who has it.
     Claim {
         state: PathBuf,
@@ -295,41 +234,6 @@ struct Looked {
     package: bool,
 }
 
-/// Why something with a server failed, and whether the connection did.
-#[derive(Serialize)]
-struct Lost {
-    kind: LostKind,
-    why: String,
-}
-
-#[derive(Serialize)]
-enum LostKind {
-    Cancelled,
-    Connection,
-    Missing,
-    Other,
-}
-
-impl From<RemoteError> for Lost {
-    fn from(error: RemoteError) -> Self {
-        Self {
-            kind: match &error {
-                RemoteError::Cancelled => LostKind::Cancelled,
-                RemoteError::NotFound(_) => LostKind::Missing,
-                error if error.is_connection() => LostKind::Connection,
-                _ => LostKind::Other,
-            },
-            why: error.to_string(),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct Walked {
-    bytes: u64,
-    left_out: u64,
-}
-
 #[derive(Serialize)]
 enum Next {
     Line { client: u64, line: String },
@@ -342,7 +246,6 @@ enum Next {
 pub(super) struct State {
     journal: Mutex<Option<File>>,
     jobs: Mutex<HashMap<u64, Arc<Job>>>,
-    servers: OnceLock<Connections>,
     claim: Mutex<Option<Claim>>,
     post: Mutex<Option<Post>>,
     wake: Mutex<Option<UnixStream>>,
@@ -354,20 +257,6 @@ struct Job {
     cancel: AtomicBool,
     copied: AtomicU64,
     below: Mutex<Option<Arc<Below>>>,
-    server: Mutex<Option<Arc<Connection>>>,
-    entry: Mutex<Option<RemoteEntry>>,
-    tree: Mutex<Option<Arc<Tree>>>,
-    upload: Mutex<Option<Upload>>,
-}
-
-struct Upload {
-    go: mpsc::Sender<Option<String>>,
-    said: mpsc::Receiver<Sent>,
-}
-
-enum Sent {
-    Created,
-    Ended(Result<(), Lost>),
 }
 
 impl Job {
@@ -378,44 +267,11 @@ impl Job {
         }
     }
 
-    fn server(&self) -> Result<Arc<Connection>, String> {
-        lock(&self.server)
-            .clone()
-            .ok_or_else(|| "No server is connected.".into())
-    }
-
     fn below(&self) -> Result<Arc<Below>, String> {
         lock(&self.below)
             .clone()
             .ok_or_else(|| "Nothing is being extracted.".into())
     }
-
-    fn tree(&self) -> Result<Arc<Tree>, String> {
-        lock(&self.tree)
-            .clone()
-            .ok_or_else(|| "Nothing was read to copy.".into())
-    }
-
-    fn keep(&self, tree: Tree) -> Walked {
-        let walked = Walked {
-            bytes: tree.bytes,
-            left_out: tree.left_out,
-        };
-        *lock(&self.tree) = Some(Arc::new(tree));
-        walked
-    }
-
-    fn heard(&self) -> Result<Sent, String> {
-        lock(&self.upload)
-            .as_ref()
-            .and_then(|upload| upload.said.recv().ok())
-            .ok_or_else(|| "The upload stopped.".into())
-    }
-}
-
-/// A server's answer, whose failure Blood reads apart.
-fn asked<T: Serialize>(done: Result<T, RemoteError>) -> Answer {
-    json(&done.map_err(Lost::from))
 }
 
 fn look(path: &Path) -> Looked {
@@ -442,6 +298,18 @@ fn write_journal(path: &Path, text: &str) -> Result<(), String> {
 }
 
 impl State {
+    pub(super) fn is_cancelled(&self, id: u64) -> bool {
+        lock(&self.jobs)
+            .get(&id)
+            .is_some_and(|job| job.cancel.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn add_copied(&self, id: u64, bytes: u64) {
+        if let Some(job) = lock(&self.jobs).get(&id) {
+            job.copied.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
     fn job(&self, id: u64) -> Arc<Job> {
         lock(&self.jobs).entry(id).or_default().clone()
     }
@@ -462,31 +330,6 @@ impl State {
             }
             Sync::Now | Sync::Before { .. } => journal.sync_data().map_err(fail),
         }
-    }
-
-    fn create_remote(&self, id: u64, from: PathBuf, to: RemotePath) -> Answer {
-        let job = self.job(id);
-        let (server, tree) = (job.server()?, job.tree()?);
-        let (say, said) = mpsc::channel();
-        let (go, told) = mpsc::channel::<Option<String>>();
-        *lock(&job.upload) = Some(Upload { go, said });
-        let work = Arc::clone(&job);
-        std::thread::spawn(move || {
-            let created = || {
-                let _ = say.send(Sent::Created);
-                match told.recv() {
-                    Ok(None) => Ok(()),
-                    Ok(Some(why)) => Err(RemoteError::Failed(why)),
-                    Err(_) => Err(RemoteError::Cancelled),
-                }
-            };
-            let sent = server.put(&from, &tree, &to, &work.meter(), created);
-            let _ = say.send(Sent::Ended(sent.map_err(Lost::from)));
-        });
-        json(&match job.heard()? {
-            Sent::Created => Ok(()),
-            Sent::Ended(ended) => ended,
-        })
     }
 
     pub(super) fn answer(&self, ask: Ask, bytes: &[u8]) -> Answer {
@@ -655,82 +498,6 @@ impl State {
                 json(&below.write(&path, format, length, &runs, &job.cancel, &job.copied)?)
             }
             Ask::FinishFolders { job, folders } => json(&self.job(job).below()?.finish(&folders)?),
-
-            Ask::Connect { job, store, source } => {
-                let servers = self
-                    .servers
-                    .get_or_init(|| Connections::new(store, ssh::connector()));
-                let job = self.job(job);
-                asked(servers.connect(&source).map(|server| {
-                    *lock(&job.server) = Some(server);
-                }))
-            }
-            Ask::Disconnect { job } => {
-                let job = self.job(job);
-                *lock(&job.upload) = None;
-                *lock(&job.entry) = None;
-                *lock(&job.tree) = None;
-                *lock(&job.server) = None;
-                json(&())
-            }
-            Ask::RemoteLook { job, at, follow } => {
-                let server = self.job(job).server()?;
-                asked(if follow {
-                    server.follow(&at)
-                } else {
-                    server.metadata(&at)
-                })
-            }
-            Ask::WalkRemote { job, at } => {
-                let job = self.job(job);
-                let server = job.server()?;
-                let walked = server.metadata(&at).and_then(|entry| {
-                    let tree = server.walk(&entry, &job.cancel)?;
-                    *lock(&job.entry) = Some(entry);
-                    Ok(job.keep(tree))
-                });
-                asked(walked)
-            }
-            Ask::WalkLocal { job, path } => {
-                let job = self.job(job);
-                asked(walk_local(&path, &job.cancel).map(|tree| job.keep(tree)))
-            }
-            Ask::Fetch { job, to } => {
-                let job = self.job(job);
-                let entry = lock(&job.entry)
-                    .clone()
-                    .ok_or("Nothing was read to copy.")?;
-                asked(
-                    job.server()?
-                        .fetch(&entry, &*job.tree()?, &to, &job.meter()),
-                )
-            }
-            Ask::CreateRemote { job, from, to } => self.create_remote(job, from, to),
-            Ask::Send { job, refused } => {
-                let job = self.job(job);
-                if let Some(upload) = lock(&job.upload).as_ref() {
-                    let _ = upload.go.send(refused);
-                }
-                match job.heard()? {
-                    Sent::Ended(ended) => json(&ended),
-                    Sent::Created => Err("The upload started twice.".into()),
-                }
-            }
-            Ask::PlaceRemote {
-                job,
-                from,
-                to,
-                replacing,
-            } => asked(self.job(job).server()?.place(&from, &to, replacing)),
-            Ask::Discard { job, at } => asked(self.job(job).server()?.discard(&at)),
-            Ask::TempIn { job, into, tag } => asked(self.job(job).server()?.temp_in(&into, &tag)),
-            Ask::CanReplace { job } => json(&self.job(job).server()?.can_replace()),
-            Ask::ReleaseServers => {
-                if let Some(servers) = self.servers.get() {
-                    servers.release_idle();
-                }
-                json(&())
-            }
 
             Ask::Claim { state } => {
                 *lock(&self.claim) = Some(Claim::new(&state)?);

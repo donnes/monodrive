@@ -19,6 +19,7 @@ use crate::ops::{Job, Request};
 #[cfg(feature = "rules")]
 use crate::ops::{organize, rename};
 use crate::places;
+#[cfg(feature = "rules")]
 use crate::remote::{self, Connection, Connections, RemoteError, RemotePath};
 #[cfg(feature = "rules")]
 use crate::storage::Cleanup;
@@ -33,6 +34,7 @@ use serde_json::Value;
 #[cfg(feature = "rules")]
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "rules")]
 use std::sync::Arc;
 use std::time::SystemTime;
 #[cfg(feature = "rules")]
@@ -76,6 +78,7 @@ pub struct Session {
     #[cfg(feature = "rules")]
     previews: Vec<Kept>,
     /// Each opened on the first tool that needs it; each session its own.
+    #[cfg(feature = "rules")]
     pub(super) remote: Connections,
     /// This Mac's LocalSend identity, read on the first LocalSend tool.
     #[cfg(feature = "rules")]
@@ -128,15 +131,17 @@ pub(super) enum Preview {
 }
 
 impl Session {
-    pub fn new(ops: ops::Client, places: places::Store) -> Self {
-        #[cfg(not(feature = "rules"))]
-        drop(ops);
+    pub fn new(
+        #[cfg_attr(not(feature = "rules"), allow(unused_variables))] ops: ops::Client,
+        #[cfg_attr(not(feature = "rules"), allow(unused_variables))] places: places::Store,
+    ) -> Self {
         Self {
             index: None,
             #[cfg(feature = "rules")]
             ops,
             #[cfg(feature = "rules")]
             client: None,
+            #[cfg(feature = "rules")]
             remote: Connections::new(places.clone(), remote::ssh::connector()),
             #[cfg(feature = "rules")]
             places,
@@ -173,6 +178,7 @@ impl Session {
     }
 
     /// Whether this session has the SSH server `id` open.
+    #[cfg(feature = "rules")]
     pub fn is_connected(&self, id: &str) -> bool {
         self.remote.is_connected(id)
     }
@@ -359,6 +365,7 @@ impl Session {
     }
 
     /// Connects to an SSH server and saves it if new.
+    #[cfg(feature = "rules")]
     pub fn connect_sftp(
         &self,
         host: &str,
@@ -368,11 +375,13 @@ impl Session {
     }
 
     /// Ends this session's connection to an SSH server.
+    #[cfg(feature = "rules")]
     pub fn disconnect_sftp(&self, id: &str) -> bool {
         self.remote.disconnect(id)
     }
 
     /// Renames `qualified` on its SSH server to `name`.
+    #[cfg(feature = "rules")]
     pub fn remote_rename(
         &self,
         qualified: &str,
@@ -388,6 +397,7 @@ impl Session {
     }
 
     /// Creates the folder `qualified` on its SSH server.
+    #[cfg(feature = "rules")]
     pub fn remote_mkdir(&self, qualified: &str) -> Result<String, ToolError> {
         let (open, at) = self.remote_at(qualified)?;
         open.mkdir(&at)?;
@@ -451,6 +461,7 @@ impl Session {
 
     /// The connection for `qualified`, and the path; `source:` alone means
     /// where the source starts.
+    #[cfg(feature = "rules")]
     pub(super) fn remote_at(
         &self,
         qualified: &str,

@@ -4,51 +4,75 @@
 //! blocks on the network, so the window calls it off the UI thread.
 //! docs/remote.md records why.
 
+#[cfg(feature = "rules")]
 mod sftp;
+#[cfg(feature = "rules")]
 pub mod ssh;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 pub(crate) mod fixture;
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 mod tests;
 
+#[cfg(feature = "rules")]
 pub use crate::disk::Meter;
 
+#[cfg(feature = "rules")]
 use crate::disk;
+#[cfg(feature = "rules")]
 use crate::entries::Kind;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "rules"))]
 use crate::os_ext::PermissionsExt;
+#[cfg(feature = "rules")]
 use crate::os_ext::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(feature = "rules")]
 use crate::places::{self, Source, Store};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "rules")]
 use sftp::{Attrs, CHUNK, Handle, OPEN_NEW, OPEN_READ, Pending, Sftp, WINDOW};
+#[cfg(feature = "rules")]
 use std::collections::{HashMap, VecDeque};
+#[cfg(feature = "rules")]
 use std::fmt;
+#[cfg(feature = "rules")]
 use std::fs::File;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "rules"))]
 use std::fs::Permissions;
+#[cfg(feature = "rules")]
 use std::io::{ErrorKind, Read, Write};
+#[cfg(feature = "rules")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "rules")]
 use std::process::id as process_id;
+#[cfg(feature = "rules")]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "rules")]
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "rules")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How many entries one listing returns at most.
+#[cfg(feature = "rules")]
 pub const MOST_LISTED: usize = 100_000;
 /// How much one read returns at most.
+#[cfg(feature = "rules")]
 pub const MOST_READ: u32 = 1 << 20;
 /// How many items a folder being copied may hold.
+#[cfg(feature = "rules")]
 const MOST_IN_FOLDER: usize = 500_000;
+#[cfg(feature = "rules")]
 const DEEPEST: usize = 256;
 /// What a copy's unfinished item on a server is named, so nothing else can
 /// ever be mistaken for one when it's removed.
+#[cfg(feature = "rules")]
 const TEMP_PREFIX: &str = ".monodrive-";
 /// Why the job and any later Undo can't reverse what a copy to a server did.
+#[cfg(feature = "rules")]
 pub const NO_UNDO: &str = "A copy to a remote source has no undo: SFTP has no Trash.";
 
 /// Why something remote didn't work, for the user or agent to read. The window
 /// can match on it to offer the way out.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteError {
     UnknownSource(String),
@@ -78,6 +102,7 @@ pub enum RemoteError {
     Cancelled,
 }
 
+#[cfg(feature = "rules")]
 impl RemoteError {
     /// The connection is the problem, not one item: a job stops, recoverably,
     /// rather than failing each of its items the same way.
@@ -109,6 +134,7 @@ impl RemoteError {
     }
 }
 
+#[cfg(feature = "rules")]
 impl fmt::Display for RemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -151,12 +177,14 @@ impl fmt::Display for RemoteError {
     }
 }
 
+#[cfg(feature = "rules")]
 impl From<RemoteError> for String {
     fn from(error: RemoteError) -> Self {
         error.to_string()
     }
 }
 
+#[cfg(feature = "rules")]
 impl Store {
     pub fn remote(&self, id: &str) -> Result<Source, RemoteError> {
         self.remotes()
@@ -204,6 +232,7 @@ impl Store {
     }
 }
 
+#[cfg(feature = "rules")]
 impl Source {
     /// A source as it can be saved. `id` is what remote paths are qualified
     /// with, so it holds no `:`.
@@ -254,6 +283,7 @@ fn check_id(id: &str) -> Result<(), String> {
 
 /// A host that can't read as an option or carry anything for a shell or a
 /// `%h` in the user's config to expand.
+#[cfg(feature = "rules")]
 fn check_host(host: &str) -> Result<(), String> {
     let fine = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | ':' | '%');
     if host.is_empty() || host.len() > 255 || host.starts_with('-') || !host.chars().all(fine) {
@@ -263,6 +293,7 @@ fn check_host(host: &str) -> Result<(), String> {
 }
 
 /// The id a source for `host` gets unless it's given one.
+#[cfg(feature = "rules")]
 pub(crate) fn id_for(host: &str) -> String {
     let name = host.rsplit('@').next().unwrap_or(host);
     let id: String = name
@@ -283,6 +314,7 @@ pub(crate) fn id_for(host: &str) -> String {
     }
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Capabilities {
     pub list: bool,
@@ -316,43 +348,51 @@ struct Unchecked {
     path: String,
 }
 
-impl TryFrom<Unchecked> for RemotePath {
-    type Error = RemoteError;
+fn clean_remote_path(source: &str, path: &str) -> Result<String, String> {
+    check_id(source)?;
+    let bad = |why: &str| Err(format!("{source}:{path}: {why}"));
+    if !path.starts_with('/') {
+        return bad("remote paths must be absolute.");
+    }
+    if path.contains('\0') {
+        return bad("a path can't hold a NUL.");
+    }
+    let mut clean = String::with_capacity(path.len());
+    for part in path
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        if part == ".." {
+            return bad("a remote path can't go up with ..");
+        }
+        clean.push('/');
+        clean.push_str(part);
+    }
+    if clean.is_empty() {
+        clean.push('/');
+    }
+    Ok(clean)
+}
 
-    fn try_from(path: Unchecked) -> Result<Self, RemoteError> {
-        Self::new(&path.source, &path.path)
+impl TryFrom<Unchecked> for RemotePath {
+    type Error = String;
+
+    fn try_from(path: Unchecked) -> Result<Self, String> {
+        Ok(Self {
+            path: clean_remote_path(&path.source, &path.path)?,
+            source: path.source,
+        })
     }
 }
 
+#[cfg(feature = "rules")]
 impl RemotePath {
     /// `path` on `source`: absolute, no `..`, and without `.`, empty parts or
     /// a trailing slash.
     pub fn new(source: &str, path: &str) -> Result<Self, RemoteError> {
-        check_id(source).map_err(RemoteError::BadPath)?;
-        let bad = |why: &str| Err(RemoteError::BadPath(format!("{source}:{path}: {why}")));
-        if !path.starts_with('/') {
-            return bad("remote paths must be absolute.");
-        }
-        if path.contains('\0') {
-            return bad("a path can't hold a NUL.");
-        }
-        let mut clean = String::with_capacity(path.len());
-        for part in path
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-        {
-            if part == ".." {
-                return bad("a remote path can't go up with ..");
-            }
-            clean.push('/');
-            clean.push_str(part);
-        }
-        if clean.is_empty() {
-            clean.push('/');
-        }
         Ok(Self {
+            path: clean_remote_path(source, path).map_err(RemoteError::BadPath)?,
             source: source.into(),
-            path: clean,
         })
     }
 
@@ -412,12 +452,14 @@ impl RemotePath {
     }
 }
 
+#[cfg(feature = "rules")]
 fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
 }
 
 /// `source:/path`. A control character in a name prints escaped, so one line
 /// is always one path.
+#[cfg(feature = "rules")]
 impl fmt::Display for RemotePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:", self.source)?;
@@ -432,6 +474,7 @@ impl fmt::Display for RemotePath {
 }
 
 /// One file, folder or link on a source, as `entries::Entry` is on this Mac.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RemoteEntry {
     pub path: RemotePath,
@@ -445,6 +488,7 @@ pub struct RemoteEntry {
     pub link: Option<String>,
 }
 
+#[cfg(feature = "rules")]
 impl RemoteEntry {
     fn new(path: RemotePath, attrs: Attrs) -> Self {
         Self {
@@ -459,6 +503,7 @@ impl RemoteEntry {
     }
 }
 
+#[cfg(feature = "rules")]
 impl crate::entries::Sorted for RemoteEntry {
     fn name(&self) -> &str {
         &self.name
@@ -474,6 +519,7 @@ impl crate::entries::Sorted for RemoteEntry {
     }
 }
 
+#[cfg(feature = "rules")]
 fn kind_of(attrs: Attrs) -> Kind {
     match attrs
         .permissions
@@ -487,6 +533,7 @@ fn kind_of(attrs: Attrs) -> Kind {
 }
 
 /// One stretch of a listing, in the server's order.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
     pub entries: Vec<RemoteEntry>,
@@ -498,12 +545,14 @@ pub struct Page {
 }
 
 /// How long a connection waits. A request that takes longer ends it.
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub connect: Duration,
     pub request: Duration,
 }
 
+#[cfg(feature = "rules")]
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -514,12 +563,14 @@ impl Default for Limits {
 }
 
 /// The two ends of an SFTP stream, and the process behind them, if any.
+#[cfg(feature = "rules")]
 pub struct Transport {
     reader: Box<dyn Read + Send>,
     writer: Box<dyn Write + Send>,
     process: Option<ssh::Process>,
 }
 
+#[cfg(feature = "rules")]
 impl Transport {
     pub fn new(reader: impl Read + Send + 'static, writer: impl Write + Send + 'static) -> Self {
         Self {
@@ -531,9 +582,11 @@ impl Transport {
 }
 
 /// Opens the stream to a source. `ssh::connector` is the real one.
+#[cfg(feature = "rules")]
 pub type Connector = Arc<dyn Fn(&Source) -> Result<Transport, RemoteError> + Send + Sync>;
 
 /// This process's connections, at most one per source, opened on demand.
+#[cfg(feature = "rules")]
 pub struct Connections {
     store: places::Store,
     connector: Connector,
@@ -543,12 +596,15 @@ pub struct Connections {
 
 /// A source's connection. Held while connecting, so a second caller waits for
 /// this connection instead of making another.
+#[cfg(feature = "rules")]
 type Slot = Arc<Mutex<Option<Arc<Connection>>>>;
 
+#[cfg(feature = "rules")]
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(feature = "rules")]
 impl Connections {
     pub fn new(store: places::Store, connector: Connector) -> Self {
         Self {
@@ -651,11 +707,13 @@ impl Connections {
 }
 
 /// One live connection to a source. Dropping it ends it.
+#[cfg(feature = "rules")]
 pub struct Connection {
     source: Source,
     sftp: Sftp,
 }
 
+#[cfg(feature = "rules")]
 impl Connection {
     /// Connects over `transport`, and ends it if the server hasn't agreed on
     /// the protocol within `limits.connect`.
@@ -1249,6 +1307,7 @@ impl Connection {
     }
 }
 
+#[cfg(feature = "rules")]
 impl RemotePath {
     /// The item at the relative path `inside`, each part a name that
     /// `Connection::walk` already checked.
@@ -1262,6 +1321,7 @@ impl RemotePath {
 /// Where the item at `relative`, a path in a server's tree, lands in `dir`.
 /// Each of its names must also be one here: a server's name may hold a `\`,
 /// which on Windows leads out of `dir`.
+#[cfg(feature = "rules")]
 fn local(dir: &Path, relative: &str) -> Result<PathBuf, RemoteError> {
     relative
         .split('/')
@@ -1272,6 +1332,7 @@ fn local(dir: &Path, relative: &str) -> Result<PathBuf, RemoteError> {
         })
 }
 
+#[cfg(feature = "rules")]
 fn local_error(path: &Path, e: &std::io::Error) -> RemoteError {
     if e.kind() == ErrorKind::AlreadyExists {
         return RemoteError::Failed(format!(
@@ -1287,6 +1348,7 @@ fn local_error(path: &Path, e: &std::io::Error) -> RemoteError {
     RemoteError::Failed(format!("{}: {e}", path.display()))
 }
 
+#[cfg(feature = "rules")]
 fn make_dir(path: &Path, mode: Option<u32>) -> Result<(), RemoteError> {
     std::fs::DirBuilder::new()
         .mode(mode.unwrap_or(0o755) & 0o777 | 0o700)
@@ -1296,6 +1358,7 @@ fn make_dir(path: &Path, mode: Option<u32>) -> Result<(), RemoteError> {
 
 /// What's inside a folder being copied, by path relative to it, each folder
 /// before what it holds.
+#[cfg(feature = "rules")]
 #[derive(Debug, Default)]
 pub struct Tree {
     pub items: Vec<(String, Node)>,
@@ -1305,6 +1368,7 @@ pub struct Tree {
     pub left_out: u64,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Debug)]
 pub enum Node {
     Dir(u32),
@@ -1314,6 +1378,7 @@ pub enum Node {
 
 /// Everything under the local item at `from`, as `Connection::walk` does on a
 /// server.
+#[cfg(feature = "rules")]
 pub fn walk_local(from: &Path, stop: &AtomicBool) -> Result<Tree, RemoteError> {
     let meta = std::fs::symlink_metadata(from).map_err(|e| local_error(from, &e))?;
     let mut tree = Tree::default();
@@ -1373,11 +1438,13 @@ pub fn walk_local(from: &Path, stop: &AtomicBool) -> Result<Tree, RemoteError> {
 /// its `Preview` lives, in a folder this object owns. Bounded: what doesn't fit
 /// is refused. One a crash left behind goes the next time any process opens
 /// the cache.
+#[cfg(feature = "rules")]
 pub struct Previews {
     inner: Arc<Inner>,
     next: AtomicU64,
 }
 
+#[cfg(feature = "rules")]
 struct Inner {
     dir: PathBuf,
     lock: PathBuf,
@@ -1388,8 +1455,10 @@ struct Inner {
 }
 
 /// 1 GB, for what one window or agent holds open at once.
+#[cfg(feature = "rules")]
 pub const PREVIEW_LIMIT: u64 = 1 << 30;
 
+#[cfg(feature = "rules")]
 impl Previews {
     pub fn user() -> Result<Self, String> {
         let support = crate::support_dir().ok_or("No home folder.")?;
@@ -1465,6 +1534,7 @@ impl Previews {
 }
 
 /// A downloaded file. Dropping it removes it.
+#[cfg(feature = "rules")]
 pub struct Preview {
     /// The real local path, for Quick Look or Open With.
     pub path: PathBuf,
@@ -1475,6 +1545,7 @@ pub struct Preview {
     inner: Arc<Inner>,
 }
 
+#[cfg(feature = "rules")]
 impl Drop for Preview {
     fn drop(&mut self) {
         #[expect(
@@ -1486,6 +1557,7 @@ impl Drop for Preview {
     }
 }
 
+#[cfg(feature = "rules")]
 impl Drop for Inner {
     fn drop(&mut self) {
         #[expect(
@@ -1500,6 +1572,7 @@ impl Drop for Inner {
 }
 
 /// Removes each cache under `root` whose lock nothing holds.
+#[cfg(feature = "rules")]
 fn sweep(root: &Path) {
     let Ok(items) = std::fs::read_dir(root) else {
         return;
@@ -1520,12 +1593,12 @@ fn sweep(root: &Path) {
 }
 
 /// Makes a fetched file read-only, as the preview cache keeps it.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "rules"))]
 fn read_only(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, Permissions::from_mode(0o400))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "rules"))]
 fn read_only(path: &Path) -> std::io::Result<()> {
     let mut permissions = std::fs::metadata(path)?.permissions();
     permissions.set_readonly(true);

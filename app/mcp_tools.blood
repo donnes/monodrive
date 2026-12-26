@@ -84,16 +84,16 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
     match tool {
         .FindFiles => run_find_files(arguments_as(tool, arguments)?)?
         .Grep => run_grep(arguments_as(tool, arguments)?)?
-        .ListDir => run_list_dir(arguments_as(tool, arguments)?)?
-        .Stat => run_stat(arguments_as(tool, arguments)?)?
-        .ReadFile => run_read_file(arguments_as(tool, arguments)?)?
+        .ListDir => run_list_dir(mut session, arguments_as(tool, arguments)?)?
+        .Stat => run_stat(mut session, arguments_as(tool, arguments)?)?
+        .ReadFile => run_read_file(mut session, arguments_as(tool, arguments)?)?
         .Thumbnail => run_thumbnail(arguments_as(tool, arguments)?)?
         .IndexStatus => {
             let _: IndexStatusArgs = arguments_as(tool, arguments)?
             run_index_status()?
         }
         .FolderSize => run_folder_size(arguments_as(tool, arguments)?)?
-        .Overview => run_overview(arguments_as(tool, arguments)?)?
+        .Overview => run_overview(session, arguments_as(tool, arguments)?)?
         .StorageScan => run_storage_scan(arguments_as(tool, arguments)?)?
         .Duplicates => run_duplicates(arguments_as(tool, arguments)?)?
         .Trash => run_trash(session, arguments_as(tool, arguments)?)?
@@ -101,7 +101,7 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .Undo => run_undo(session, arguments_as(tool, arguments)?)?
         .Redo => run_redo(session, arguments_as(tool, arguments)?)?
         .Rename => run_rename(mut session, arguments_as(tool, arguments)?)?
-        .CreateFolder => run_create_folder(session, arguments_as(tool, arguments)?)?
+        .CreateFolder => run_create_folder(mut session, arguments_as(tool, arguments)?)?
         .CreateFile => run_create_file(session, arguments_as(tool, arguments)?)?
         .Duplicate => run_duplicate(session, arguments_as(tool, arguments)?)?
         .Copy => run_copy(session, arguments_as(tool, arguments)?)?
@@ -118,14 +118,14 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .EditVideo => run_edit_video(session, arguments_as(tool, arguments)?)?
         .Organize => run_organize(mut session, arguments_as(tool, arguments)?)?
         .SuggestNames => run_suggest_names(arguments_as(tool, arguments)?)?
-        .ListPlaces => run_list_places(arguments_as(tool, arguments)?)?
+        .ListPlaces => run_list_places(session, arguments_as(tool, arguments)?)?
         .Pin => run_pin(arguments_as(tool, arguments)?)?
         .Unpin => run_unpin(arguments_as(tool, arguments)?)?
         .Eject => run_eject(session, arguments_as(tool, arguments)?)?
-        .Connect => run_connect(session, arguments_as(tool, arguments)?)?
-        .Disconnect => run_disconnect(session, arguments_as(tool, arguments)?)?
+        .Connect => run_connect(mut session, arguments_as(tool, arguments)?)?
+        .Disconnect => run_disconnect(mut session, arguments_as(tool, arguments)?)?
         .AddServer => run_add_server(session, arguments_as(tool, arguments)?)?
-        .ForgetServer => run_forget_server(arguments_as(tool, arguments)?)?
+        .ForgetServer => run_forget_server(mut session, arguments_as(tool, arguments)?)?
         .ListSearches => run_list_searches(arguments_as(tool, arguments)?)?
         .SaveSearch => run_save_search(arguments_as(tool, arguments)?)?
         .RenameSearch => run_rename_search(arguments_as(tool, arguments)?)?

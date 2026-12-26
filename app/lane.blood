@@ -105,11 +105,12 @@ priv fn queue(desk: u64, lane: std.sync.Sink<Request>, request: Request) -> bool
 }
 
 fn work_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls, std.sys.Clock } {
+    let remotes = core.Remotes.new()
     loop {
         let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
         let id = request.id
         provide { core.Native(desk, id) } {
-            let last = answer(request.task) { move event =>
+            let last = answer_with(request.task, mut remotes) { move event =>
                 let to = if event.for_all() { 0u64 } else { id }
                 post(desk, replies, to, move event)
             }
@@ -213,6 +214,13 @@ priv fn Event.for_all(event: Event) -> bool {
 
 /// Answers one request, with `say` for what it has to show before it's done.
 fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
+    let remotes = core.Remotes.new()
+    let ev = answer_with(task, mut remotes, say)
+    remotes.close_all()
+    move ev
+}
+
+fn answer_with(task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
     try {
         match task {
             .Pages { task: page } => match page {
@@ -302,17 +310,17 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 say(.PlacesChanged)
                 .RemoteAdded { source }
             }
-            .Remote { source, path, hidden, sort } => list_server(source, path, hidden, sort, say)?
-            .OpenRemote { source, path, purpose } => .OpenedRemote { opened: open_from_server(source, path, purpose)? }
-            .Connect { host } => .Connected { server: connect_server(host)? }
-            .Disconnect { source } => { disconnect_server(source, say)?; .Done }
-            .ForgetServer { target } => { forget_server(target, say)?; .PlacesChanged }
+            .Remote { source, path, hidden, sort } => list_server(mut remotes, source, path, hidden, sort, say)?
+            .OpenRemote { source, path, purpose } => .OpenedRemote { opened: open_from_server(mut remotes, source, path, purpose)? }
+            .Connect { host } => .Connected { server: connect_server(mut remotes, host)? }
+            .Disconnect { source } => { disconnect_server(mut remotes, source, say); .Done }
+            .ForgetServer { target } => { forget_server(mut remotes, target, say)?; .PlacesChanged }
             .NewRemoteFolder { source, folder, name } => .RemoteChanged {
-                path: core.server(core.env()?.store, .MakeFolder { folder: core.RemotePath { source: source.clone(), path: folder.clone() }, name: name.clone() })?
+                path: new_remote_folder(mut remotes, source, folder, name)?
                 source: source.clone()
             }
             .RenameRemote { source, path, name } => .RemoteChanged {
-                path: core.server(core.env()?.store, .Rename { at: core.RemotePath { source: source.clone(), path: path.clone() }, name: name.clone() })?
+                path: rename_remote_item(mut remotes, source, path, name)?
                 source: source.clone()
             }
             .Change { change } => .Changed { changed: run_change(change)? }

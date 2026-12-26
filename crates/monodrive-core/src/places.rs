@@ -110,6 +110,7 @@ impl Registration {
 }
 
 /// A saved server. Forgetting one changes nothing on it.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
@@ -154,6 +155,7 @@ pub struct RecentSearch {
     pub scope: Scope,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     /// `None` until the first change, which keeps the defaults until then.
@@ -173,6 +175,7 @@ struct Saved {
     #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     commands: Vec<Definition>,
+    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     remotes: Vec<Source>,
     /// Connect to Server's addresses, never with a password.
@@ -607,11 +610,13 @@ impl Store {
     }
 
     /// The saved remote sources in the order they were added.
+    #[cfg(feature = "rules")]
     pub fn remotes(&self) -> Result<Vec<Source>, String> {
         Ok(self.saved()?.remotes)
     }
 
     /// Runs a read, change and write of the saved remote sources.
+    #[cfg(feature = "rules")]
     pub(crate) fn change_remotes<T>(
         &self,
         change: impl FnOnce(&mut Vec<Source>) -> Result<T, String>,
@@ -628,6 +633,7 @@ impl Store {
     }
 
     /// Forgets the source `id` and returns it. Nothing on the server changes.
+    #[cfg(feature = "rules")]
     pub fn forget_remote(&self, id: &str) -> Result<Source, String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -725,6 +731,7 @@ impl Store {
         Ok(self.saved()?.favorites.unwrap_or_else(defaults))
     }
 
+    #[cfg(feature = "rules")]
     fn saved(&self) -> Result<Saved, String> {
         match std::fs::read(&self.places) {
             Ok(bytes) => serde_json::from_slice(&bytes)

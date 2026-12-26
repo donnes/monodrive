@@ -116,7 +116,7 @@ priv fn directory_entry(bytes: [u8], mut times: DosTimes) -> Archived needs { st
     let maker = bytes[5]
     let mode: Option<u32> = if (maker == 3 || maker == 19) && external >> 16 != 0 { .Some(external >> 16) } else { .None }
     let format = (mode ?? 0) & MODE_TYPE
-    let kind: EntryKind = if name.ends_with("/") || format == MODE_FOLDER || mode is .None && external & 16 != 0 { .Dir }
+    let kind: EntryKind = if name.ends_with("/") || format == MODE_DIR || mode is .None && external & 16 != 0 { .Dir }
         else if format == MODE_LINK { .Link }
         else { .File }
     let method = u16_at(bytes, 10)

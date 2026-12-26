@@ -88,6 +88,8 @@ struct Engine {
     undone: u64 = 0
     /// Oldest first.
     jobs: Vec<Entry> = []
+    /// Open SFTP connections idle between jobs/items.
+    remotes: monodrive.core.Remotes = monodrive.core.Remotes.new()
 }
 
 /// Reads the journal, settles what a crash left unfinished, and trims it once

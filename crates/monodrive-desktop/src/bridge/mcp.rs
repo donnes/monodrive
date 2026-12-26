@@ -35,10 +35,6 @@ pub(super) enum Ask {
     WaitJournal { wait_ms: u64 },
     /// Whether copying each `(from, into)` pair shares blocks.
     Clones { pairs: Vec<(PathBuf, PathBuf)> },
-    /// Renames `qualified` on its SSH server to `name`.
-    RemoteRename { qualified: String, name: String },
-    /// Creates `qualified` on its SSH server.
-    RemoteMkdir { qualified: String },
     /// Reads the file stamp an edit starts from.
     OpenEdit { path: PathBuf },
     /// Draws an edited picture into a hidden prepared file beside `source`.
@@ -55,8 +51,6 @@ pub(super) enum Ask {
     },
     /// Removes a hidden prepared edit file that wasn't moved into place.
     DiscardEdit { path: PathBuf },
-    /// Which of these SSH servers the session has open.
-    Connected { ids: Vec<String> },
     /// The paths the session's index finds by name, in fsearch's own
     /// language, or `None` when no tool has started one.
     Find { name: String, limit: usize },
@@ -66,10 +60,6 @@ pub(super) enum Ask {
     Misread { line: String },
     /// Ejects the volume mounted at `path` for whoever asked.
     Eject { path: PathBuf, origin: Origin },
-    /// Connects to an SSH server and saves it if new.
-    ConnectSftp { host: String, start: Option<String> },
-    /// Ends this session's connection to an SSH server.
-    DisconnectSftp { id: String },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -230,12 +220,6 @@ impl Ask {
                     .map(|(from, into)| ops::clones(from, into))
                     .collect::<Vec<_>>(),
             ),
-            Self::RemoteRename { qualified, name } => with(run, |session| {
-                tried(session.remote_rename(&qualified, &name))
-            }),
-            Self::RemoteMkdir { qualified } => {
-                with(run, |session| tried(session.remote_mkdir(&qualified)))
-            }
             Self::OpenEdit { path } => tried(ops::Opened::read(&path).map_err(ToolError::from)),
             Self::RenderImage {
                 source,
@@ -271,10 +255,6 @@ impl Ask {
                 edits::discard(&path);
                 json(&())
             }
-            Self::Connected { ids } => with(run, |session| {
-                let open = |id: &String| session.is_connected(id);
-                json(&ids.into_iter().filter(open).collect::<Vec<_>>())
-            }),
             Self::Find { name, limit } => with(run, |session| {
                 let Some(index) = session.started_index() else {
                     return json(&None::<()>);
@@ -306,10 +286,6 @@ impl Ask {
             Self::Eject { path, origin } => {
                 json(&run.with_client(|client| client.eject(&path, &origin))?)
             }
-            Self::ConnectSftp { host, start } => with(run, |session| {
-                tried(session.connect_sftp(&host, start.as_deref()))
-            }),
-            Self::DisconnectSftp { id } => with(run, |session| json(&session.disconnect_sftp(&id))),
         }
     }
 }

@@ -43,6 +43,7 @@ pub enum Ask {
     Owner { ask: monodrive.owner.Ask }
     Plans { ask: PlansAsk }
     Proc { ask: ProcAsk }
+    Remote { ask: RemoteAsk }
     Settings { ask: SettingsAsk }
     Sharing { ask: SharingAsk }
     Space { ask: SpaceAsk }

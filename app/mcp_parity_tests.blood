@@ -1115,3 +1115,52 @@ test "LocalSend MCP tools list devices, remember fingerprints case-insensitively
         }
     }
 }
+
+priv fn ssh_mcp_calls(root: str) -> str {
+    let calls: Vec<str> = [
+        call_line("connect", "{\"address\":\"sftp://box$root/srv\"}")
+        call_line("list_places", "{}")
+        call_line("list_dir", "{\"path\":\"box:\",\"limit\":2}")
+        call_line("list_dir", "{\"path\":\"box:\",\"limit\":2,\"cursor\":\"2\"}")
+        call_line("list_dir", "{\"path\":\"box:$root/srv/sub\"}")
+        call_line("stat", "{\"paths\":[\"box:$root/srv/a.txt\",\"box:$root/srv/sub\",\"box:$root/srv/link\",\"box:$root/srv/missing\"]}")
+        call_line("read_file", "{\"path\":\"box:$root/srv/a.txt\",\"offset\":6,\"limit\":5}")
+        call_line("read_file", "{\"path\":\"box:$root/srv/bin.dat\"}")
+        call_line("create_folder", "{\"path\":\"box:$root/srv/made\"}")
+        call_line("rename", "{\"paths\":[\"box:$root/srv/with space.txt\"],\"name\":\"renamed.txt\"}")
+        call_line("rename", "{\"paths\":[\"box:$root/srv/a.txt\"],\"name\":\"renamed.txt\"}")
+        call_line("disconnect", "{\"server\":\"box\"}")
+        call_line("disconnect", "{\"server\":\"box\"}")
+        call_line("list_places", "{}")
+        call_line("forget_server", "{\"server\":\"box\"}")
+    ]
+    "${std.text.join(calls, "\n")}\n"
+}
+
+test "both servers browse, stat, read, create folders, rename and connect on a real SSH server the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let ssh_cfg = std.sys.Env.var("MONODRIVE_SSH_CONFIG") ?? "/none"
+        if !(std.sys.Fs.exists(ssh_cfg) ?? false) { return }
+        let tmp = std.r#test.TempDir.new_in("/tmp", "monodrive-mcp-ssh-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let (r_dir, b_dir) = ("$base/rust", "$base/blood")
+        let (rm, bm) = (MadeUp.under(r_dir)?, MadeUp.under(b_dir)?)
+        for (m, root) in [(rm.clone(), r_dir.clone()), (bm.clone(), b_dir.clone())] {
+            m.file("srv/a.txt", "hello world\nsecond line\n")?
+            m.file("srv/with space.txt", "spaced")?
+            m.file("srv/bin.dat", "a\0b\0c")?
+            m.file("srv/sub/deep.txt", "deep")?
+            let ln = std.sys.command("ln")
+            for arg in ["-s", "a.txt", "$root/srv/link"] { std.sys.arg(mut ln, arg) }
+            let _ = std.sys.Process.run(ln)?
+            let touch = std.sys.command("sh")
+            for arg in ["-ec", "touch -t 202311142213 '$root/srv/a.txt' '$root/srv/with space.txt' '$root/srv/bin.dat' '$root/srv/sub/deep.txt'"] { std.sys.arg(mut touch, arg) }
+            let _ = std.sys.Process.run(touch)?
+        }
+        let rust = rust_says_env(rm, "all", ssh_mcp_calls(r_dir), true)?.map { line => line.replace(r_dir, "@") }
+        let blood = blood_says(bm, "all", ssh_mcp_calls(b_dir))?.map { line => line.replace(b_dir, "@") }
+        let diff = compared(rust, blood)
+        if diff != "" { std.r#test.fail_msg(diff) }
+    }
+}

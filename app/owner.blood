@@ -99,7 +99,8 @@ priv fn work_through(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>
     loop {
         let op = try { work.recv()? } catch { std.sync.ChannelClosed => return }
         run_job(engine, op)
-        ask_only(.ReleaseServers)
+        let idle = engine.with { mut e => std.mem.take(mut e.remotes.conns) }
+        for conn in move idle { conn.close() }
         ask_only(.Wake)
     }
 }

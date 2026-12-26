@@ -191,7 +191,7 @@ priv fn volume_id_str(raw: str) -> Option<str> {
     }
 }
 
-fn run_list_places(_: ListPlacesArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+fn run_list_places(session: McpSession, _: ListPlacesArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
     let env = core.env()?
     let mounted = core.volumes()?
     let favorites: Vec<FavoriteSaid> = []
@@ -227,7 +227,7 @@ fn run_list_places(_: ListPlacesArgs) -> ToolReply needs { core.Core } fails { c
         })
     }
     let remotes = core.remotes(env.store)?
-    let connected = core.session_connected(remotes.map { r => r.id.clone() })?
+    let connected = session.remotes.connected_ids(remotes.map { r => r.id.clone() })
     for source in remotes {
         servers.push(SavedSaid {
             name: source.id.clone(), kind: "ssh", host: .Some(source.host.clone())
@@ -298,7 +298,7 @@ fn run_eject(session: McpSession, args: EjectArgs) -> ToolReply needs { core.Cor
     ToolReply.new("$done\n", DoneSaid { name: path })
 }
 
-fn run_connect(session: McpSession, args: ConnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_connect(mut session: McpSession, args: ConnectArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let typed = core.parse_server(args.address)?
     session.check_may("connect to servers")?
     let env = core.env()?
@@ -308,7 +308,7 @@ fn run_connect(session: McpSession, args: ConnectArgs) -> ToolReply needs { core
             ToolReply.new("$saved is at $at\n", ConnectedSaid { name: saved, mount: .Some(at) })
         }
         .Sftp { host, start } => {
-            let source = core.settled(core.session_connect_sftp(host, start)?)?
+            let source = try { session.remotes.add(env.store, host, start)? } catch { e => fail e.to_tool_error() }
             let starts = source.start ?? "its default folder"
             ToolReply.new(
                 "${source.id}: ${source.host}, starts at $starts; browse it as ${source.id}:/path\n"
@@ -323,10 +323,10 @@ priv fn is_ssh_server(store: core.Store, name: str) -> bool needs { core.Core } 
     false
 }
 
-fn run_disconnect(session: McpSession, args: DisconnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_disconnect(mut session: McpSession, args: DisconnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let env = core.env()?
     if is_ssh_server(env.store, args.server)? {
-        let text = if core.session_disconnect_sftp(args.server)? {
+        let text = if session.remotes.disconnect(args.server) {
             "Disconnected from ${args.server}. Its jobs on the owner keep their own connection.\n"
         } else {
             "${args.server} wasn't connected.\n"
@@ -351,11 +351,11 @@ fn run_add_server(session: McpSession, args: AddServerArgs) -> ToolReply needs {
     ToolReply.new(text, AddedSaid { id: source.id, host: source.host, start: source.start })
 }
 
-fn run_forget_server(args: ForgetServerArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
+fn run_forget_server(mut session: McpSession, args: ForgetServerArgs) -> ToolReply needs { core.Core } fails { core.Failure } {
     let env = core.env()?
     if is_ssh_server(env.store, args.server)? {
         let source = core.forget_remote(env.store, args.server)?
-        let _ = core.session_disconnect_sftp(source.id)?
+        let _ = session.remotes.disconnect(source.id)
         return ToolReply.new("Forgot ${source.id}; nothing on the server changed.\n", DoneSaid { name: source.id })
     }
     let address = core.parse_smb_address(args.server)?

@@ -8,6 +8,7 @@ use crate::Origin;
 use crate::entries;
 #[cfg(feature = "rules")]
 use crate::ops::{self, Done, Job};
+#[cfg(feature = "rules")]
 use crate::remote::RemoteError;
 #[cfg(feature = "rules")]
 use crate::user_commands::{Ended, Run, RunState};
@@ -244,6 +245,7 @@ impl From<&str> for ToolError {
     }
 }
 
+#[cfg(feature = "rules")]
 impl From<RemoteError> for ToolError {
     fn from(e: RemoteError) -> Self {
         let code = match &e {

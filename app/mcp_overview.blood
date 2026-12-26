@@ -71,10 +71,10 @@ fn overview_tool() -> ToolSpec {
     }
 }
 
-fn run_overview(args: OverviewArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { core.Failure } {
+fn run_overview(session: McpSession, args: OverviewArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let (env, volumes, cloud) = (core.env()?, core.volumes()?, core.cloud_folders()?)
     let sources = core.said(try core.remotes(env.store))? ?? []
-    let connected = core.session_connected(sources.map { source => source.id.clone() })?
+    let connected = session.remotes.connected_ids(sources.map { source => source.id.clone() })
     let started = std.sys.Clock.now()
 
     // Only an index this session already started: looking at the Overview must

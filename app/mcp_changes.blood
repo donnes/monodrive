@@ -62,7 +62,7 @@ impl Shaped for owner.Rule {
 }
 
 /// Whether `path` names an item on a saved SSH server (`id:/path` or `id:`).
-priv fn is_remote(path: str) -> bool {
+fn is_remote(path: str) -> bool {
     !path.starts_with("/") && !path.starts_with("~") && path.contains(":")
 }
 
@@ -232,8 +232,8 @@ fn run_rename(mut session: McpSession, args: RenameArgs) -> ToolReply needs { co
                     fail ToolError.new(.UnsupportedOnSource, "A server's rename has no dry run: it renames at once, with no undo.")
                 }
                 session.check_may("change files")?
-                let moved = core.settled(core.session_remote_rename(given, name)?)?
-                return one_change("Rename", moved.a, moved.b)
+                let (old, next) = try { session.remotes.rename_qualified(session.store, given, name)? } catch { e => fail e.to_tool_error() }
+                return one_change("Rename", old, next)
             }
             if !args.dry_run {
                 let path = tool.local([given])?[0].clone()
@@ -285,13 +285,13 @@ fn create_folder_tool() -> ToolSpec {
     }
 }
 
-fn run_create_folder(session: McpSession, args: CreateFolderArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_create_folder(mut session: McpSession, args: CreateFolderArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     if is_remote(args.path) {
         if !args.with.is_empty() {
             fail ToolError.new(.UnsupportedOnSource, "with only works on ${this_computer()}'s files.")
         }
         session.check_may("change files")?
-        let at = core.settled(core.session_remote_mkdir(args.path)?)?
+        let at = try { session.remotes.mkdir_qualified(session.store, args.path)? } catch { e => fail e.to_tool_error() }
         return one_change("New Folder", at, at)
     }
     let path = OwnTool.CreateFolder.local([args.path.clone()])?[0].clone()

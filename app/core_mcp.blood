@@ -11,19 +11,14 @@ pub enum McpAsk {
     WatchJournal
     WaitJournal { wait_ms: u64 }
     Clones { pairs: Vec<Pair<str, str>> }
-    RemoteRename { qualified: str, name: str }
-    RemoteMkdir { qualified: str }
     OpenEdit { path: str }
     RenderImage { source: str, steps: Vec<monodrive.McpEditStep>, extension: str }
     RenderVideo { source: str, steps: Vec<monodrive.McpVideoClip>, extension: str }
     DiscardEdit { path: str }
-    Connected { ids: Vec<str> }
     Find { name: str, limit: u64 }
     SearchIndex { query: str, limit: u64 }
     Misread { line: str }
     Eject { path: str, origin: Origin }
-    ConnectSftp { host: str, start: Option<str> = .None }
-    DisconnectSftp { id: str }
 }
 
 /// Where a session keeps things, and what to run as the operation owner.
@@ -101,16 +96,6 @@ pub fn session_clones(pairs: Vec<Pair<str, str>>) -> Vec<bool> needs { Core } fa
     mcp(.Clones { pairs: pairs.clone() })?
 }
 
-/// Renames `qualified` on its SSH server to `name`.
-pub fn session_remote_rename(qualified: str, name: str) -> Tried<Pair<str, str>> needs { Core } fails { Failure } {
-    mcp(.RemoteRename { qualified: qualified.clone(), name: name.clone() })?
-}
-
-/// Creates `qualified` on its SSH server.
-pub fn session_remote_mkdir(qualified: str) -> Tried<str> needs { Core } fails { Failure } {
-    mcp(.RemoteMkdir { qualified: qualified.clone() })?
-}
-
 /// Reads the file stamp an edit starts from.
 pub fn open_edit(path: str) -> Tried<monodrive.owner.Opened> needs { Core } fails { Failure } {
     mcp(.OpenEdit { path: path.clone() })?
@@ -131,9 +116,6 @@ pub fn discard_edit(path: str) needs { Core } fails { Failure } {
     let _ = Core.ask(.Mcp { ask: .DiscardEdit { path: path.clone() } })?
 }
 
-/// Which of the SSH servers `ids` the session has open.
-pub fn session_connected(ids: Vec<str>) -> Vec<str> needs { Core } fails { Failure } { mcp(.Connected { ids: ids.clone() })? }
-
 /// What the session's index finds by name, or `None` when no tool has started
 /// one.
 pub fn session_find(name: str, limit: u64) -> Option<Vec<str>> needs { Core } fails { Failure } { mcp(.Find { name: name.clone(), limit })? }
@@ -149,14 +131,4 @@ pub fn misread(line: str) -> Option<str> needs { Core } fails { Failure } { mcp(
 /// Ejects the volume mounted at `path` for whoever asked, and says so.
 pub fn eject_volume(path: str, origin: Origin) -> str needs { Core } fails { Failure } {
     mcp(.Eject { path: path.clone(), origin: origin.clone() })?
-}
-
-/// Connects to an SSH server and saves it if new.
-pub fn session_connect_sftp(host: str, start: Option<str>) -> Tried<monodrive.RemoteSource> needs { Core } fails { Failure } {
-    mcp(.ConnectSftp { host: host.clone(), start: start.clone() })?
-}
-
-/// Ends this session's connection to an SSH server.
-pub fn session_disconnect_sftp(id: str) -> bool needs { Core } fails { Failure } {
-    mcp(.DisconnectSftp { id: id.clone() })?
 }

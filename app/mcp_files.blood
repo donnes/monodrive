@@ -290,10 +290,18 @@ fn run_grep(args: GrepArgs) -> ToolReply needs { core.Core, std.sys.Clock } fail
     ToolReply.new(text, LinesSaid { items: move items, truncated: next.is_some() || !found.complete, next_cursor: next.clone() })
 }
 
-fn run_list_dir(args: ListDirArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_list_dir(mut session: McpSession, args: ListDirArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let page = ToolPage.new(args.cursor, args.limit)?
-    let order = Order { by: std.Name.name(args.sort), descending: args.descending, folders_first: args.folders_first }
-    let listed = core.session_list(args.path, args.show_hidden, order, page.offset, page.limit)?
+    let listed = if is_remote(args.path) {
+        let (at, rpage) = try { session.remotes.list_at(session.store, args.path, page.offset, page.limit)? } catch { e => fail e.to_tool_error() }
+        let items: Vec<core.ListedItem> = []
+        for e in rpage.entries { items.push(core.ListedItem { name: e.name.clone(), kind: e.kind, size: e.size }) }
+        let short: core.Short = if rpage.left_out == 0 { .Nothing } else { .Names { count: rpage.left_out } }
+        core.ListedPage { path: at.label(), items: move items, more: rpage.more, short }
+    } else {
+        let order = Order { by: std.Name.name(args.sort), descending: args.descending, folders_first: args.folders_first }
+        core.session_list(args.path, args.show_hidden, order, page.offset, page.limit)?
+    }
     let next: Option<str> = if listed.more { .Some("${page.offset.saturating_add(listed.items.len())}") } else { .None }
     let text = ""
     let items = Vec.with_capacity<ItemSaid>(listed.items.len())
@@ -324,14 +332,24 @@ fn run_list_dir(args: ListDirArgs) -> ToolReply needs { core.Core, std.sys.Clock
     ToolReply.new(text, ListingSaid { path: listed.path.clone(), items: move items, truncated: next.is_some(), next_cursor: next.clone() })
 }
 
-fn run_stat(args: StatArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_stat(mut session: McpSession, args: StatArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let blocks: Vec<str> = []
     let items: Vec<AboutSaid> = []
     let refused: Option<ToolError> = .None
-    let seen = core.session_stat(args.paths)?
-    for i in 0..seen.len() {
+    let local_paths: Vec<str> = []
+    for p in args.paths { if !is_remote(p) { local_paths.push(p.clone()) } }
+    let local_seen = if local_paths.is_empty() { [] } else { core.session_stat(local_paths)? }
+    let local_i = 0u64
+    for i in 0..args.paths.len() {
         let path = args.paths[i]
-        let error = match seen[i] {
+        let seen_one: core.Statted = if is_remote(path) {
+            try { .Remote { entry: session.remotes.stat_at(session.store, path)?.to_server_entry() } } catch { e => .Failed { error: e.to_tool_error() } }
+        } else {
+            let s = local_seen[local_i].clone()
+            local_i += 1
+            move s
+        }
+        let error = match seen_one {
             .Local { info } => { blocks.push(info_text(info)); items.push(info_said(info)); continue }
             .Remote { entry } => { blocks.push(server_text(entry)); items.push(server_said(entry)); continue }
             .InArchive => ToolError.new(.UnsupportedOnSource, "$path: stat can't reach inside an archive; list_dir shows its entries.")
@@ -439,9 +457,14 @@ priv fn escaped(text: str) -> str {
     move out
 }
 
-fn run_read_file(args: ReadFileArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    let (part, data) = core.session_read(args.path, args.offset, args.limit)?.get() ?? {
-        fail ToolError.new(.UnsupportedOnSource, "${args.path}: read_file can't reach inside an archive; archive_extract takes it out.")
+fn run_read_file(mut session: McpSession, args: ReadFileArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let (part, data) = if is_remote(args.path) {
+        let (at, bytes, size) = try { session.remotes.read_at(session.store, args.path, args.offset, args.limit)? } catch { e => fail e.to_tool_error() }
+        (core.FilePart { path: at.label(), size }, move bytes)
+    } else {
+        core.session_read(args.path, args.offset, args.limit)?.get() ?? {
+            fail ToolError.new(.UnsupportedOnSource, "${args.path}: read_file can't reach inside an archive; archive_extract takes it out.")
+        }
     }
     let more = args.offset.saturating_add(data.len()) < part.size
     let length = data.len()

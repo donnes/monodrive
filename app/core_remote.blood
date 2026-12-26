@@ -1,0 +1,1280 @@
+namespace monodrive.core
+
+/// How many entries one listing returns at most.
+pub const REMOTE_MOST_LISTED: u64 = 100_000
+/// How much one read returns at most (1 MiB).
+pub const REMOTE_MOST_READ: u64 = 1_048_576
+/// How many items a folder being copied may hold.
+pub const REMOTE_MOST_IN_FOLDER: u64 = 500_000
+/// Maximum folder nesting depth for copies and discards.
+pub const REMOTE_DEEPEST: u64 = 256
+/// Prefix for unfinished copy temps on a server.
+pub const REMOTE_TEMP_PREFIX: str = ".monodrive-"
+/// 1 GiB preview cache budget.
+pub const REMOTE_PREVIEW_LIMIT: u64 = 1_073_741_824
+
+const MODE_DIR: u32 = 0o040_000u32
+priv const MODE_FILE: u32 = 0o100_000u32
+
+/// One file, folder or link on a remote source.
+@derive(Eq)
+pub struct RemoteEntry {
+    path: RemotePath
+    name: str
+    kind: EntryKind
+    size: u64 = 0
+    modified: u64 = 0
+    permissions: Option<u64> = .None
+    link: Option<str> = .None
+}
+
+/// One stretch of a remote listing, in the server's order.
+pub struct RemotePage {
+    entries: Vec<RemoteEntry> = []
+    more: bool = false
+    left_out: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum RemoteNode { Dir(u32), File, Link }
+
+pub struct RemoteTreeItem { name: str, node: RemoteNode }
+
+/// What's inside a folder being copied, by path relative to it, each folder
+/// before what it holds.
+pub struct RemoteTree {
+    items: Vec<RemoteTreeItem> = []
+    bytes: u64 = 0
+    left_out: u64 = 0
+}
+
+priv fn kind_of_attrs(attrs: SftpAttrs) -> EntryKind {
+    if attrs.permissions is .Some(mode) {
+        let ty = mode & MODE_TYPE
+        if ty == MODE_DIR { return .Dir }
+        if ty == MODE_FILE { return .File }
+        if ty == MODE_LINK { return .Link }
+    }
+    .Other
+}
+
+priv fn remote_entry_new(move path: RemotePath, attrs: SftpAttrs) -> RemoteEntry {
+    RemoteEntry {
+        name: path.name() ?? "/"
+        path: move path
+        kind: kind_of_attrs(attrs)
+        size: attrs.size ?? 0
+        modified: if attrs.modified is .Some(m) { m.to_u64() } else { 0 }
+        permissions: if attrs.permissions is .Some(m) { .Some((m & 0o7777u32).to_u64()) } else { .None }
+        link: .None
+    }
+}
+
+pub fn RemoteEntry.to_server_entry(e: RemoteEntry) -> ServerEntry {
+    ServerEntry {
+        path: e.path.label(), kind: e.kind, size: e.size, modified: e.modified
+        permissions: e.permissions, link: e.link.clone()
+    }
+}
+
+/// One live connection to a saved SSH source.
+pub struct RemoteConn {
+    source: monodrive.RemoteSource
+    sftp: SftpConn
+}
+
+pub fn RemoteConn.open(move source: monodrive.RemoteSource, move sftp: SftpConn) -> RemoteConn {
+    RemoteConn { source: move source, sftp: move sftp }
+}
+
+pub fn RemoteConn.open_ssh(move source: monodrive.RemoteSource) -> RemoteConn needs { Core, std.sys.Clock } fails { RemoteError } {
+    let sftp = SftpConn.open_ssh(source.host, REMOTE_CONNECT_MS, REMOTE_REQUEST_MS)?
+    RemoteConn.open(move source, move sftp)
+}
+
+pub fn RemoteConn.is_alive(c: RemoteConn) -> bool { c.sftp.is_alive() }
+
+pub fn RemoteConn.can_replace(c: RemoteConn) -> bool { c.sftp.can_replace }
+
+pub fn RemoteConn.close(mut c: RemoteConn) needs { Core } { c.sftp.close() }
+
+priv fn RemoteConn.on(c: RemoteConn, at: RemotePath) -> str fails { RemoteError } {
+    if at.source != c.source.id {
+        fail .BadPath("${at.label()} isn't on ${c.source.id}.")
+    }
+    at.path.clone()
+}
+
+pub fn RemoteConn.start(mut c: RemoteConn) -> RemotePath needs { Core, std.sys.Clock } fails { RemoteError } {
+    match c.source.start {
+        .Some(start) => remote_path_new(c.source.id, start)?
+        .None => c.realpath(".")?
+    }
+}
+
+pub fn RemoteConn.realpath(mut c: RemoteConn, path: str) -> RemotePath needs { Core, std.sys.Clock } fails { RemoteError } {
+    let real = try { c.sftp.realpath(path)? } catch { e => fail e.at("${c.source.id}:$path") }
+    remote_path_new(c.source.id, real)?
+}
+
+pub fn RemoteConn.metadata(mut c: RemoteConn, at: RemotePath) -> RemoteEntry needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(at)?
+    let attrs = try { c.sftp.lstat(path)? } catch { e => fail e.at(at.label()) }
+    let entry = remote_entry_new(at.clone(), attrs)
+    if entry.kind == .Link {
+        entry.link = if (try c.sftp.readlink(path)) is .Ok(target) { .Some(move target) } else { .None }
+    }
+    move entry
+}
+
+pub fn RemoteConn.follow(mut c: RemoteConn, at: RemotePath) -> RemoteEntry needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(at)?
+    let attrs = try { c.sftp.stat(path)? } catch { e => fail e.at(at.label()) }
+    remote_entry_new(at.clone(), attrs)
+}
+
+/// Calls `visit` with each usable entry of a folder until it returns `.Ok(false)`.
+/// Returns how many names were left out.
+priv fn RemoteConn.each(
+    mut c: RemoteConn, at: RemotePath, visit: |RemoteEntry| -> Result<bool, RemoteError> from {}
+) -> u64 needs { Core, std.sys.Clock } fails { RemoteError } {
+    let label = at.label()
+    let handle = try { c.sftp.opendir(c.on(at)?)? } catch { e => fail e.at(label) }
+    let left_out = 0u64
+    let failed: Option<RemoteError> = .None
+    let done = false
+    while !done {
+        let names = try { c.sftp.readdir(handle.view_of())? } catch { e => { failed = .Some(e.at(label)); break } }
+        let .Some(batch) = names else { break }
+        for item in move batch {
+            let .Some(text) = item.name else { left_out += 1; continue }
+            if text == "." || text == ".." { continue }
+            let joined: Result<RemotePath, RemoteError> = try { .Ok(at.join(text)?) } catch { e => .Err(e) }
+            let .Ok(path) = joined else { left_out += 1; continue }
+            let entry = remote_entry_new(move path, item.attrs)
+            let keep = visit(entry)
+            if keep is .Ok(false) { done = true; break }
+            if keep is .Err(e) { failed = .Some(e.clone()); done = true; break }
+        }
+    }
+    let closed: Option<RemoteError> = try { c.sftp.close_handle(handle.view_of(), false)?; .None } catch { e => .Some(e.at(label)) }
+    if failed is .Some(e) { fail move e }
+    if closed is .Some(e) { fail move e }
+    left_out
+}
+
+pub fn RemoteConn.list(mut c: RemoteConn, at: RemotePath, offset: u64, limit: u64) -> RemotePage needs { Core, std.sys.Clock } fails { RemoteError } {
+    let lim = std.num.clamp(limit, 1, REMOTE_MOST_LISTED)
+    let page = RemotePage {}
+    let seen = 0u64
+    page.left_out = c.each(at) { entry =>
+        if seen >= offset {
+            if page.entries.len() == lim {
+                page.more = true
+                return .Ok(false)
+            }
+            page.entries.push(entry.clone())
+        }
+        seen += 1
+        .Ok(true)
+    }?
+    move page
+}
+
+/// Up to `len` bytes of a file from `offset`, at most `REMOTE_MOST_READ`, and the file's size.
+pub fn RemoteConn.read(mut c: RemoteConn, at: RemotePath, offset: u64, len: u64) -> (Vec<u8>, u64) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(at)?
+    let label = at.label()
+    let entry = c.follow(at)?
+    if entry.kind != .File { fail .Failed("$label: not a file.") }
+    let handle = try { c.sftp.open_file(path, SFTP_OPEN_READ, 0u32)? } catch { e => fail e.at(label) }
+    let max_len = std.num.min(len, REMOTE_MOST_READ)
+    let out = Vec.with_capacity<u8>(std.num.min(max_len, entry.size))
+    let failed: Option<RemoteError> = .None
+    while out.len() < max_len {
+        let want = std.num.min(max_len - out.len(), SFTP_CHUNK.to_u64()).to_u32()
+        let at_off = offset.saturating_add(out.len())
+        let got: Result<Vec<u8>, RemoteError> = try {
+            let frame = std.bytes.Bytes.with_capacity(48)
+            let id = c.sftp.encode_read(mut frame, handle.view_of(), at_off, want)?
+            c.sftp.write_raw(std.bytes.Bytes.into_vec(move frame), c.sftp.timeout_ms, .None)?
+            let reply = c.sftp.read_reply(id, c.sftp.timeout_ms, .None, [])?
+            .Ok(c.sftp.parse_data(reply, want)?)
+        } catch { e => .Err(e) }
+        match move got {
+            .Ok(data) => {
+                if data.is_empty() { break }
+                out.append_cloned(data)
+            }
+            .Err(e) => { failed = .Some(e.at(label)); break }
+        }
+    }
+    let closed: Option<RemoteError> = try { c.sftp.close_handle(handle.view_of(), false)?; .None } catch { e => .Some(e.at(label)) }
+    if failed is .Some(e) { fail move e }
+    if closed is .Some(e) { fail move e }
+    (move out, entry.size)
+}
+
+pub fn RemoteConn.mkdir(mut c: RemoteConn, at: RemotePath) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(at)?
+    try { c.sftp.mkdir(path, 0o755u32)? } catch { e => fail e.at(at.label()) }
+}
+
+pub fn RemoteConn.make_new_folder(mut c: RemoteConn, at: RemotePath, mode: u32) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(at)?
+    try { c.sftp.mkdir(path, mode)? } catch { e => fail e.at(at.label()) }
+}
+
+pub fn RemoteConn.rename(mut c: RemoteConn, from: RemotePath, to: RemotePath) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (old, next) = (c.on(from)?, c.on(to)?)
+    let check: Result<SftpAttrs, RemoteError> = try { .Ok(c.sftp.lstat(next)?) } catch { e => .Err(e) }
+    match check {
+        .Ok(_) => fail .Failed("${to.label()} already exists.")
+        .Err(.NotFound(_)) => {}
+        .Err(e) => fail e.at(to.label())
+    }
+    try { c.sftp.rename(old, next)? } catch { e => fail e.at(from.label()) }
+}
+
+pub fn remote_temp_in(into: RemotePath, tag: str) -> RemotePath fails { RemoteError } {
+    into.join("$REMOTE_TEMP_PREFIX$tag")?
+}
+
+priv fn job_cancelled(job: Option<u64>) -> bool needs { Core } fails { RemoteError } {
+    let .Some(id) = job else { return false }
+    try { remote_ask(.JobCancelled { job: id })? } catch {
+        Failure.Cancelled => fail RemoteError.Cancelled
+        Failure.Said(_) => false
+    }
+}
+
+priv fn add_copied(job: Option<u64>, bytes: u64) needs { Core } {
+    if bytes == 0 { return }
+    if job is .Some(id) {
+        let _ = try { let _: bool = remote_ask(.AddCopied { job: id, bytes })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+    }
+}
+
+priv struct WalkFolder { path: RemotePath, inside: str, depth: u64 }
+
+/// Walks everything under `from` on the server, without following links.
+pub fn RemoteConn.walk(mut c: RemoteConn, from: RemoteEntry, job: Option<u64>) -> RemoteTree needs { Core, std.sys.Clock } fails { RemoteError } {
+    let tree = RemoteTree { bytes: if from.kind == .File { from.size } else { 0 } }
+    if from.kind != .Dir { return move tree }
+    let folders: Vec<WalkFolder> = [WalkFolder { path: from.path.clone(), inside: "", depth: 0 }]
+    while !folders.is_empty() {
+        let cur = folders.pop() ?? break
+        if cur.depth > REMOTE_DEEPEST {
+            fail .TooBig("${cur.path.label()}: folders go deeper than Monodrive copies.")
+        }
+        tree.left_out += c.each(cur.path) { entry =>
+            let stop: Result<bool, RemoteError> = try { .Ok(job_cancelled(job)?) } catch { e => .Err(e) }
+            if stop is .Ok(true) { return .Err(.Cancelled) }
+            if stop is .Err(e) { return .Err(e.clone()) }
+            if tree.items.len() >= REMOTE_MOST_IN_FOLDER {
+                return .Err(.TooBig("${from.path.label()}: holds more than $REMOTE_MOST_IN_FOLDER items, more than Monodrive copies."))
+            }
+            let rel = if cur.inside == "" { entry.name.clone() } else { "${cur.inside}/${entry.name}" }
+            let node: RemoteNode = match entry.kind {
+                .Dir => {
+                    folders.push(WalkFolder { path: entry.path.clone(), inside: rel.clone(), depth: cur.depth + 1 })
+                    .Dir(0o755u32)
+                }
+                .File => {
+                    tree.bytes = tree.bytes.saturating_add(entry.size)
+                    .File
+                }
+                .Link => .Link
+                .Other => {
+                    tree.left_out += 1
+                    return .Ok(true)
+                }
+            }
+            tree.items.push(RemoteTreeItem { name: move rel, node })
+            .Ok(true)
+        }?
+    }
+    move tree
+}
+
+priv fn join_local_checked(dir: str, relative: str) -> str needs { Core } fails { RemoteError } {
+    let parts: Vec<str> = []
+    for part in relative.split("/") { parts.push(part.clone()) }
+    let problems = try { name_problems(parts)? } catch {
+        Failure.Said(why) => fail RemoteError.Failed(why)
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let out = dir.clone()
+    for i in 0..parts.len() {
+        if i < problems.len() && problems[i] is .Some(why) {
+            fail .BadPath("$dir: $why")
+        }
+        out = if out.ends_with("/") { "$out${parts[i]}" } else { "$out/${parts[i]}" }
+    }
+    move out
+}
+
+priv fn make_local_dir(path: str, mode: Option<u64>) needs { Core } fails { RemoteError } {
+    let m = ((mode ?? 0o755) & 0o777 | 0o700).to_u32()
+    let res: LocalIo<Option<bool>> = try { remote_ask(.MakeDir { path: path.clone(), mode: m })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$path: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    match res {
+        .Ok { .. } => {}
+        .Exists => fail local_io_error(path, true, "")
+        .Err { message: why } => fail local_io_error(path, false, why)
+    }
+}
+
+priv fn RemoteConn.fetch_link(mut c: RemoteConn, from: RemotePath, to: str) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let target = try { c.sftp.readlink(c.on(from)?)? } catch { e => fail e.at(from.label()) }
+    let res: LocalIo<Option<bool>> = try { remote_ask(.MakeSymlink { target, link: to.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$to: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    match res {
+        .Ok { .. } => {}
+        .Exists => fail local_io_error(to, true, "")
+        .Err { message: why } => fail local_io_error(to, false, why)
+    }
+}
+
+priv fn flush_local_buf(fd: u64, to: str, mut buf: std.bytes.Bytes) needs { Core } fails { RemoteError } {
+    if buf.is_empty() { return }
+    let bytes = std.bytes.Bytes.into_vec(std.mem.replace(mut buf, std.bytes.Bytes.with_capacity(SFTP_BULK_BUFFER)))
+    let raw = try { remote_carry(.WriteFile { id: fd }, move bytes)? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$to: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let res: LocalIo<Option<bool>> = try { decoded(raw.view_of())? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$to: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    match res {
+        .Ok { .. } => {}
+        .Exists => fail local_io_error(to, true, "")
+        .Err { message: why } => fail local_io_error(to, false, why)
+    }
+}
+
+priv fn close_local_file(fd: u64) needs { Core } {
+    let _ = try { let _: bool = remote_ask(.CloseFile { id: fd })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+}
+
+@derive(Copy)
+priv struct ReadInFlight { id: u32, offset: u64, len: u32 }
+
+/// Downloads one remote file to a brand new local file, pipelining `SFTP_WINDOW`
+/// reads and verifying size and mtime before and after.
+pub fn RemoteConn.fetch_file(mut c: RemoteConn, from: RemotePath, to: str, most: u64, job: Option<u64>) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(from)?
+    let label = from.label()
+    let was = try { c.sftp.lstat(path)? } catch { e => fail e.at(label) }
+    let size = was.size ?? 0
+    if size > most {
+        fail .TooBig("$label: is $size bytes now, more than the $most there's room for.")
+    }
+    let mode = ((was.permissions ?? 0o644u32) & 0o777u32) | 0o600u32
+    let opened: LocalIo<u64> = try { remote_ask(.CreateWrite { path: to.clone(), mode })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$to: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let fd = match opened {
+        .Ok { value: id } => id
+        .Exists => fail local_io_error(to, true, "")
+        .Err { message: why } => fail local_io_error(to, false, why)
+    }
+    let handle_res: Result<Vec<u8>, RemoteError> = try { .Ok(c.sftp.open_file(path, SFTP_OPEN_READ, 0u32)?) } catch { e => .Err(e.at(label)) }
+    let handle = match move handle_res {
+        .Ok(h) => move h
+        .Err(e) => { close_local_file(fd); fail move e }
+    }
+    let copied: Option<RemoteError> = try {
+        c.read_whole(handle.view_of(), size, fd, to, job)?
+        .None
+    } catch { e => .Some(e) }
+    let cancelled = copied is .Some(.Cancelled)
+    let closed: Option<RemoteError> = try {
+        c.sftp.close_handle(handle.view_of(), cancelled)?
+        .None
+    } catch { e => .Some(e.at(label)) }
+    if copied is .Some(e) {
+        close_local_file(fd)
+        fail e.at(label)
+    }
+    if closed is .Some(e) {
+        close_local_file(fd)
+        fail move e
+    }
+    if job_cancelled(job)? {
+        close_local_file(fd)
+        fail RemoteError.Cancelled
+    }
+    let now_res: Result<SftpAttrs, RemoteError> = try { .Ok(c.sftp.lstat(path)?) } catch { e => .Err(e.at(label)) }
+    let now = match now_res {
+        .Ok(a) => a
+        .Err(e) => { close_local_file(fd); fail move e }
+    }
+    if now.size != was.size || now.modified != was.modified {
+        close_local_file(fd)
+        fail .Changed("$label changed during the copy.")
+    }
+    let mtime: Option<u64> = if was.modified is .Some(m) { .Some(m.to_u64()) } else { .None }
+    let fin: LocalIo<u64> = try { remote_ask(.FinishWrite { id: fd, mtime })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$to: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let written = match fin {
+        .Ok { value: w } => w
+        .Exists => fail local_io_error(to, true, "")
+        .Err { message: why } => fail local_io_error(to, false, why)
+    }
+    if written != size {
+        fail .Changed("$label: copied $written bytes of $size.")
+    }
+}
+
+priv fn RemoteConn.read_whole(mut c: RemoteConn, handle: [u8], size: u64, fd: u64, to: str, job: Option<u64>) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let on_way: Vec<ReadInFlight> = []
+    let head = 0u64
+    let next = 0u64
+    let write_buf = std.bytes.Bytes.with_capacity(std.num.min(size, SFTP_BULK_BUFFER) + 65_536)
+    let pending_copied = 0u64
+    let refill_at = SFTP_WINDOW / 2
+    loop {
+        // Fill the read window in batches of SFTP_WINDOW/2 to minimize FFI writes.
+        if next < size && (on_way.len() - head) <= refill_at {
+            let batch = std.bytes.Bytes.with_capacity((SFTP_WINDOW - (on_way.len() - head)) * (25 + handle.len))
+            while (on_way.len() - head) < SFTP_WINDOW && next < size {
+                let len = std.num.min(SFTP_CHUNK.to_u64(), size - next).to_u32()
+                let id = c.sftp.encode_read(mut batch, handle, next, len)?
+                on_way.push(ReadInFlight { id, offset: next, len })
+                next += len.to_u64()
+            }
+            if !batch.is_empty() {
+                c.sftp.write_raw(std.bytes.Bytes.into_vec(move batch), c.sftp.timeout_ms, job)?
+            }
+        }
+        if head >= on_way.len() { break }
+        let req = on_way[head]
+        head += 1
+        if head >= 64 && head * 2 >= on_way.len() {
+            let rest: Vec<ReadInFlight> = []
+            for i in head..on_way.len() { rest.push(on_way[i]) }
+            on_way = move rest
+            head = 0
+        }
+        let (min_keep, max_keep) = if head < on_way.len() { (on_way[head].id, on_way[on_way.len() - 1].id) } else { (1u32, 0u32) }
+        let got = c.sftp.read_data_into(req.id, min_keep, max_keep, req.len, c.sftp.timeout_ms, job, mut write_buf)?
+        let have = got
+        if got > 0u32 {
+            pending_copied += got.to_u64()
+            if write_buf.len() >= SFTP_BULK_BUFFER {
+                flush_local_buf(fd, to, mut write_buf)?
+                add_copied(job, pending_copied)
+                pending_copied = 0
+            }
+        }
+        while have < req.len {
+            let want = req.len - have
+            let retry = std.bytes.Bytes.with_capacity(32 + handle.len)
+            let rid = c.sftp.encode_read(mut retry, handle, req.offset + have.to_u64(), want)?
+            c.sftp.write_raw(std.bytes.Bytes.into_vec(move retry), c.sftp.timeout_ms, job)?
+            let rgot = c.sftp.read_data_into(rid, min_keep, max_keep, want, c.sftp.timeout_ms, job, mut write_buf)?
+            if rgot == 0u32 {
+                fail .Changed("The file got shorter during the copy.")
+            }
+            have += rgot
+            pending_copied += rgot.to_u64()
+            if write_buf.len() >= SFTP_BULK_BUFFER {
+                flush_local_buf(fd, to, mut write_buf)?
+                add_copied(job, pending_copied)
+                pending_copied = 0
+            }
+        }
+    }
+    flush_local_buf(fd, to, mut write_buf)?
+    add_copied(job, pending_copied)
+}
+
+/// Copies the remote item `from` (already walked into `tree`) to the new local path `to`.
+pub fn RemoteConn.fetch(mut c: RemoteConn, from: RemoteEntry, tree: RemoteTree, to: str, job: Option<u64>) needs { Core, std.sys.Clock } fails { RemoteError } {
+    match from.kind {
+        .File => c.fetch_file(from.path, to, u64.MAX, job)?
+        .Link => c.fetch_link(from.path, to)?
+        .Dir => {
+            make_local_dir(to, from.permissions)?
+            for item in tree.items {
+                if job_cancelled(job)? { fail RemoteError.Cancelled }
+                let remote = from.path.joined(item.name)?
+                let local = join_local_checked(to, item.name)?
+                match item.node {
+                    .Dir(_) => make_local_dir(local, .None)?
+                    .File => c.fetch_file(remote, local, u64.MAX, job)?
+                    .Link => c.fetch_link(remote, local)?
+                }
+            }
+        }
+        .Other => fail .Failed("${from.path.label()}: isn't a file, folder or link.")
+    }
+}
+
+/// Walks the local item at `from` using batched `ReadDirs` asks.
+pub fn walk_local_tree(from: str, job: Option<u64>) -> RemoteTree needs { Core } fails { RemoteError } {
+    let st: LocalIo<LocalMeta> = try { remote_ask(.StatLocal { path: from.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let meta = match st {
+        .Ok { value: m } => m
+        .Exists => fail local_io_error(from, true, "")
+        .Err { message: why } => fail local_io_error(from, false, why)
+    }
+    let tree = RemoteTree {}
+    if meta.kind != .Dir {
+        tree.bytes = if meta.kind == .File { meta.size } else { 0 }
+        return move tree
+    }
+    // Walk breadth-first by level so each level is ONE batched ReadDirs ask.
+    let level: Vec<(str, str)> = [(from.clone(), "")]
+    let depth = 0u64
+    while !level.is_empty() {
+        if depth > REMOTE_DEEPEST {
+            fail .TooBig("${level[0].0}: folders go deeper than Monodrive copies.")
+        }
+        let dirs: Vec<str> = []
+        for pair in level { dirs.push(pair.0.clone()) }
+        let batches: Vec<LocalIo<Vec<LocalDirEntry>>> = try { remote_ask(.ReadDirs { dirs })? } catch {
+            Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+            Failure.Cancelled => fail RemoteError.Cancelled
+        }
+        let next_level: Vec<(str, str)> = []
+        for i in 0..level.len() {
+            let (folder, inside) = (level[i].0.clone(), level[i].1.clone())
+            let entries = match batches[i] {
+                .Ok { value: list } => list.clone()
+                .Exists => fail local_io_error(folder, true, "")
+                .Err { message: why } => fail local_io_error(folder, false, why)
+            }
+            for item in entries {
+                if job_cancelled(job)? { fail RemoteError.Cancelled }
+                if tree.items.len() >= REMOTE_MOST_IN_FOLDER {
+                    fail .TooBig("$from: holds more than $REMOTE_MOST_IN_FOLDER items, more than Monodrive copies.")
+                }
+                let .Some(name) = item.name else {
+                    tree.left_out += 1
+                    continue
+                }
+                let rel = if inside == "" { name.clone() } else { "$inside/$name" }
+                let full = if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" }
+                let node: RemoteNode = match item.kind {
+                    .Dir => {
+                        next_level.push((move full, rel.clone()))
+                        .Dir((item.mode & 0o777u32) | 0o700u32)
+                    }
+                    .File => {
+                        tree.bytes = tree.bytes.saturating_add(item.size)
+                        .File
+                    }
+                    .Link => .Link
+                    .Other => {
+                        tree.left_out += 1
+                        continue
+                    }
+                }
+                tree.items.push(RemoteTreeItem { name: move rel, node })
+            }
+        }
+        level = move next_level
+        depth += 1
+    }
+    move tree
+}
+
+priv fn RemoteConn.put_link(mut c: RemoteConn, from: str, to: RemotePath) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let res: LocalIo<Option<str>> = try { remote_ask(.ReadSymlink { path: from.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let target = match res {
+        .Ok { value: .Some(t) } => move t
+        .Ok { value: .None } => fail .Failed("$from: its target isn't UTF-8.")
+        .Exists => fail local_io_error(from, true, "")
+        .Err { message: why } => fail local_io_error(from, false, why)
+    }
+    try { c.sftp.symlink(target, c.on(to)?)? } catch { e => fail e.at(to.label()) }
+}
+
+@derive(Copy)
+priv struct WriteInFlight { id: u32, len: u64 }
+
+priv fn RemoteConn.put_file(
+    mut c: RemoteConn, from: str, to: RemotePath, job: Option<u64>,
+    on_created: || -> Option<RemoteError>
+) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(to)?
+    let label = to.label()
+    let opened_res: LocalIo<OpenedLocal> = try { remote_ask(.OpenRead { path: from.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let opened = match opened_res {
+        .Ok { value: o } => o
+        .Exists => fail local_io_error(from, true, "")
+        .Err { message: why } => fail local_io_error(from, false, why)
+    }
+    let handle_res: Result<Vec<u8>, RemoteError> = try {
+        .Ok(c.sftp.open_file(path, SFTP_OPEN_NEW, opened.mode)?)
+    } catch { e => .Err(e.at(label)) }
+    let handle = match move handle_res {
+        .Ok(h) => move h
+        .Err(e) => { close_local_file(opened.id); fail move e }
+    }
+    let sent_res: Result<u64, RemoteError> = if on_created() is .Some(err) {
+        .Err(move err)
+    } else {
+        try { .Ok(c.write_whole(handle.view_of(), opened.id, from, job)?) } catch { e => .Err(e) }
+    }
+    let cancelled = sent_res is .Err(.Cancelled)
+    let closed: Option<RemoteError> = try {
+        c.sftp.close_handle(handle.view_of(), cancelled)?
+        .None
+    } catch { e => .Some(e.at(label)) }
+    let sent = match sent_res {
+        .Ok(n) => n
+        .Err(e) => { close_local_file(opened.id); fail e.at(label) }
+    }
+    if closed is .Some(e) { close_local_file(opened.id); fail move e }
+    let fin: LocalIo<FileStamp> = try { remote_ask(.FinishRead { id: opened.id })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let now = match fin {
+        .Ok { value: s } => s
+        .Exists => fail local_io_error(from, true, "")
+        .Err { message: why } => fail local_io_error(from, false, why)
+    }
+    if now.size != opened.size || now.mtime_secs != opened.mtime_secs || now.mtime_nanos != opened.mtime_nanos || sent != opened.size {
+        fail .Changed("$from changed during the copy.")
+    }
+    let there = try { c.sftp.stat(path)? } catch { e => fail e.at(label) }
+    if there.size != .Some(sent) {
+        fail .Changed("$label: the server has ${there.size ?? 0} bytes of $sent.")
+    }
+}
+
+priv fn RemoteConn.drain_writes(
+    mut c: RemoteConn, mut on_way: Vec<WriteInFlight>, mut head: u64, target_remaining: u64, job: Option<u64>
+) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let done_bytes = 0u64
+    while (on_way.len() - head) > target_remaining {
+        let req = on_way[head]
+        head += 1
+        let (min_keep, max_keep) = if head < on_way.len() { (on_way[head].id, on_way[on_way.len() - 1].id) } else { (1u32, 0u32) }
+        c.sftp.read_checked_range(req.id, min_keep, max_keep, c.sftp.timeout_ms, job)?
+        done_bytes += req.len
+    }
+    add_copied(job, done_bytes)
+    if head >= 64 && head * 2 >= on_way.len() {
+        let rest: Vec<WriteInFlight> = []
+        for i in head..on_way.len() { rest.push(on_way[i]) }
+        on_way = move rest
+        head = 0
+    }
+}
+
+priv fn RemoteConn.write_whole(mut c: RemoteConn, handle: [u8], fd: u64, from: str, job: Option<u64>) -> u64 needs { Core, std.sys.Clock } fails { RemoteError } {
+    let on_way: Vec<WriteInFlight> = []
+    let head = 0u64
+    let sent = 0u64
+    let batch_limit = SFTP_WINDOW / 2
+    loop {
+        if job_cancelled(job)? { fail RemoteError.Cancelled }
+        let chunk = try { remote_raw(.ReadFile { id: fd, max: SFTP_BULK_BUFFER })? } catch {
+            Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+            Failure.Cancelled => fail RemoteError.Cancelled
+        }
+        if chunk.is_empty() { break }
+        let pos = 0u64
+        while pos < chunk.len() {
+            if (on_way.len() - head) >= SFTP_WINDOW {
+                c.drain_writes(mut on_way, mut head, SFTP_WINDOW - batch_limit, job)?
+            }
+            let batch_cap = std.num.min(chunk.len() - pos, batch_limit * SFTP_CHUNK.to_u64()) + batch_limit * (32 + handle.len)
+            let batch = std.bytes.Bytes.with_capacity(batch_cap)
+            let count = 0u64
+            while pos < chunk.len() && count < batch_limit && (on_way.len() - head) < SFTP_WINDOW {
+                let n = std.num.min(SFTP_CHUNK.to_u64(), chunk.len() - pos)
+                let id = c.sftp.encode_write(mut batch, handle, sent, chunk.view_range(pos, pos + n))?
+                on_way.push(WriteInFlight { id, len: n })
+                sent += n
+                pos += n
+                count += 1
+            }
+            if !batch.is_empty() {
+                c.sftp.write_raw(std.bytes.Bytes.into_vec(move batch), c.sftp.timeout_ms, job)?
+            }
+        }
+    }
+    c.drain_writes(mut on_way, mut head, 0, job)?
+    sent
+}
+
+/// Copies the local item `from` (already walked into `tree`) to the new remote
+/// path `to`. Calls `on_created` as soon as the server confirmed creating `to`.
+pub fn RemoteConn.put(
+    mut c: RemoteConn, from: str, tree: RemoteTree, to: RemotePath, job: Option<u64>,
+    on_created: || -> Option<RemoteError>
+) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let st: LocalIo<LocalMeta> = try { remote_ask(.StatLocal { path: from.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$from: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let meta = match st {
+        .Ok { value: m } => m
+        .Exists => fail local_io_error(from, true, "")
+        .Err { message: why } => fail local_io_error(from, false, why)
+    }
+    if meta.kind == .File {
+        c.put_file(from, to, job, on_created)?
+        return
+    }
+    if meta.kind == .Link {
+        c.put_link(from, to)?
+        if on_created() is .Some(err) { fail move err }
+        return
+    }
+    c.make_new_folder(to, (meta.mode & 0o777u32) | 0o700u32)?
+    if on_created() is .Some(err) { fail move err }
+    for item in tree.items {
+        if job_cancelled(job)? { fail RemoteError.Cancelled }
+        let local = if from.ends_with("/") { "$from${item.name}" } else { "$from/${item.name}" }
+        let remote = to.joined(item.name)?
+        match item.node {
+            .Dir(mode) => c.make_new_folder(remote, mode)?
+            .File => c.put_file(local, remote, job) { => .None }?
+            .Link => c.put_link(local, remote)?
+        }
+    }
+}
+
+/// Puts the finished `temp` at `to`. Without `replacing`, never over anything.
+/// With it, only over the file still matching `(size, modified)` via posix-rename.
+pub fn RemoteConn.place(mut c: RemoteConn, temp: RemotePath, to: RemotePath, replacing: Option<(u64, u64)>) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (old, next) = (c.on(temp)?, c.on(to)?)
+    let label = to.label()
+    let .Some((seen_size, seen_mod)) = replacing else {
+        let check: Result<SftpAttrs, RemoteError> = try { .Ok(c.sftp.lstat(next)?) } catch { e => .Err(e) }
+        match check {
+            .Ok(_) => fail .Changed("$label already exists.")
+            .Err(.NotFound(_)) => {}
+            .Err(e) => fail e.at(label)
+        }
+        try { c.sftp.rename(old, next)? } catch { e => fail e.at(label) }
+        return
+    }
+    let there = c.metadata(to)?
+    if there.kind != .File || there.size != seen_size || there.modified != seen_mod {
+        fail .Changed("$label changed since the copy started, so it wasn't replaced.")
+    }
+    try { c.sftp.replace(old, next)? } catch { e => fail e.at(label) }
+}
+
+/// Removes a temp this copy made on the server, refusing any name without `.monodrive-`.
+pub fn RemoteConn.discard(mut c: RemoteConn, temp: RemotePath) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let ok = if temp.name() is .Some(n) { n.starts_with(REMOTE_TEMP_PREFIX) } else { false }
+    if !ok {
+        fail .BadPath("${temp.label()}: not an unfinished copy of Monodrive's.")
+    }
+    let found: Result<RemoteEntry, RemoteError> = try { .Ok(c.metadata(temp)?) } catch { e => .Err(e) }
+    match move found {
+        .Ok(entry) => c.remove_all(entry, 0)?
+        .Err(.NotFound(_)) => {}
+        .Err(e) => fail move e
+    }
+}
+
+priv fn RemoteConn.remove_all(mut c: RemoteConn, entry: RemoteEntry, depth: u64) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let path = c.on(entry.path)?
+    let label = entry.path.label()
+    if entry.kind != .Dir {
+        try { c.sftp.remove(path)? } catch { e => fail e.at(label) }
+        return
+    }
+    if depth > REMOTE_DEEPEST {
+        fail .TooBig("$label: goes deeper than Monodrive removes.")
+    }
+    let inside: Vec<RemoteEntry> = []
+    let _ = c.each(entry.path) { item =>
+        inside.push(item.clone())
+        .Ok(inside.len() <= REMOTE_MOST_IN_FOLDER)
+    }?
+    for item in inside { c.remove_all(item, depth + 1)? }
+    try { c.sftp.rmdir(path)? } catch { e => fail e.at(label) }
+}
+
+// --- Preview cache for remote files ---
+
+pub struct PreviewCache {
+    dir: str
+    lock_id: u64
+    limit: u64
+    used: u64 = 0
+    next: u64 = 0
+    /// Held preview subfolders and their reserved sizes, kept until the cache closes.
+    kept: Vec<(str, u64)> = []
+}
+
+pub fn PreviewCache.open(root: str, limit: u64) -> PreviewCache needs { Core, std.sys.Clock } fails { RemoteError } {
+    let made: LocalIo<Option<bool>> = try { remote_ask(.MakeDirAll { path: root.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$root: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    if made is .Err { message: why } { fail .Failed("$root: $why") }
+    sweep_preview_caches(root)
+    let pid: u32 = try { remote_ask(.Pid)? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$root: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let started = std.num.max(std.sys.Clock.wall().ns, 0)
+    let dir = "$root/$pid-$started"
+    let lock_path = "$dir.lock"
+    let locked: LocalIo<u64> = try { remote_ask(.TryLock { path: lock_path.clone() })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$root: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let lock_id = match locked {
+        .Ok { value: id } => id
+        .Exists => fail local_io_error(root, true, "")
+        .Err { message: why } => fail .Failed("$root: $why")
+    }
+    let dir_made: LocalIo<Option<bool>> = try { remote_ask(.MakeDir { path: dir.clone(), mode: 0o755u32 })? } catch {
+        Failure.Said(why) => fail RemoteError.Failed("$root: $why")
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    if dir_made is .Err { message: why } {
+        let _ = try { let _: bool = remote_ask(.Unlock { id: lock_id })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+        fail .Failed("$root: $why")
+    }
+    PreviewCache { dir: move dir, lock_id, limit }
+}
+
+priv fn sweep_preview_caches(root: str) needs { Core } {
+    let listed: Vec<LocalIo<Vec<LocalDirEntry>>> = try { remote_ask(.ReadDirs { dirs: [root.clone()] })? } catch { Failure.Said(_) | Failure.Cancelled => return }
+    if listed.is_empty() { return }
+    let entries = if listed[0] is .Ok { value: e } { e.clone() } else { return }
+    for item in entries {
+        let .Some(name) = item.name else { continue }
+        if !name.ends_with(".lock") { continue }
+        let lock_path = "$root/$name"
+        let got: LocalIo<u64> = try { remote_ask(.TryLock { path: lock_path.clone() })? } catch { Failure.Said(_) | Failure.Cancelled => continue }
+        let .Ok { value: lid } = got else { continue }
+        let dir_path = "$root/${name[..name.len() - 5]}"
+        let _ = try { let _: bool = remote_ask(.RemoveCache { path: dir_path })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+        let _ = try { let _: bool = remote_ask(.RemoveCache { path: lock_path })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+        let _ = try { let _: bool = remote_ask(.Unlock { id: lid })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+    }
+}
+
+pub fn PreviewCache.fetch(mut cache: PreviewCache, mut conn: RemoteConn, at: RemotePath) -> str needs { Core, std.sys.Clock } fails { RemoteError } {
+    let entry = conn.follow(at)?
+    if entry.kind != .File { fail .Failed("${at.label()}: not a file.") }
+    let name = at.name() ?? "file"
+    let reserved = entry.size
+    if cache.used.saturating_add(reserved) > cache.limit {
+        fail .TooBig("${at.label()}: $reserved bytes doesn't fit in the preview cache's ${cache.limit} bytes.")
+    }
+    cache.used = cache.used.saturating_add(reserved)
+    let n = cache.next
+    cache.next += 1
+    let folder = "${cache.dir}/$n"
+    let done: Result<str, RemoteError> = try {
+        make_local_dir(folder, .None)?
+        let part = "$folder/.part"
+        let real = conn.realpath(at.path)?
+        conn.fetch_file(real, part, reserved, .None)?
+        let dest = join_local_checked(folder, name)?
+        let ro: LocalIo<Option<bool>> = try { remote_ask(.SetReadOnly { path: part.clone() })? } catch {
+            Failure.Said(why) => fail RemoteError.Failed("$dest: $why")
+            Failure.Cancelled => fail RemoteError.Cancelled
+        }
+        if ro is .Err { message: why } { fail local_io_error(dest, false, why) }
+        let ren: LocalIo<Option<bool>> = try { remote_ask(.RenameFile { from: part, to: dest.clone() })? } catch {
+            Failure.Said(why) => fail RemoteError.Failed("$dest: $why")
+            Failure.Cancelled => fail RemoteError.Cancelled
+        }
+        match ren {
+            .Ok { .. } => .Ok(move dest)
+            .Exists => fail local_io_error(dest, true, "")
+            .Err { message: why } => fail local_io_error(dest, false, why)
+        }
+    } catch { e => .Err(e) }
+    match move done {
+        .Ok(dest) => {
+            cache.kept.push((move folder, reserved))
+            move dest
+        }
+        .Err(e) => {
+            let _ = try { let _: bool = remote_ask(.RemoveCache { path: folder })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+            cache.used -= reserved
+            fail move e
+        }
+    }
+}
+
+pub fn PreviewCache.close(mut cache: PreviewCache) needs { Core } {
+    let _ = try { let _: bool = remote_ask(.RemoveCache { path: cache.dir.clone() })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+    let _ = try { let _: bool = remote_ask(.RemoveCache { path: "${cache.dir}.lock" })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+    let _ = try { let _: bool = remote_ask(.Unlock { id: cache.lock_id })?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+    cache.kept.clear()
+    cache.used = 0
+}
+
+// --- Connection pool (used by window lane, MCP session, and operation owner) ---
+
+pub struct Remotes {
+    conns: Vec<RemoteConn> = []
+    previews: Option<PreviewCache> = .None
+}
+
+pub fn Remotes.new() -> Remotes { Remotes {} }
+
+priv fn Remotes.find_index(r: Remotes, id: str) -> Option<u64> {
+    for i in 0..r.conns.len() {
+        if r.conns[i].source.id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Remotes.is_connected(r: Remotes, id: str) -> bool {
+    if r.find_index(id) is .Some(i) { r.conns[i].is_alive() } else { false }
+}
+
+pub fn Remotes.connected_ids(r: Remotes, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids { if r.is_connected(id) { out.push(id.clone()) } }
+    move out
+}
+
+pub fn Remotes.disconnect(mut r: Remotes, id: str) -> bool needs { Core } {
+    let .Some(i) = r.find_index(id) else { return false }
+    r.conns[i].close()
+    let _ = try r.conns.remove(i)
+    true
+}
+
+/// Takes an idle live connection for `id` out of the pool (for owner jobs).
+pub fn Remotes.take_idle(mut r: Remotes, id: str) -> Option<RemoteConn> needs { Core } {
+    let .Some(i) = r.find_index(id) else { return .None }
+    let .Ok(conn) = try r.conns.remove(i) else { return .None }
+    if conn.is_alive() { return .Some(move conn) }
+    conn.close()
+    .None
+}
+
+/// Returns a live connection to the pool (for owner jobs).
+pub fn Remotes.put_idle(mut r: Remotes, move conn: RemoteConn) needs { Core } {
+    if !conn.is_alive() { conn.close(); return }
+    if r.find_index(conn.source.id) is .Some(i) {
+        if r.conns[i].is_alive() { conn.close(); return }
+        r.conns[i].close()
+        r.conns[i] = move conn
+        return
+    }
+    r.conns.push(move conn)
+}
+
+/// Closes every idle connection in the pool.
+pub fn Remotes.release_idle(mut r: Remotes) needs { Core } {
+    let all = std.mem.take(mut r.conns)
+    for conn in move all { conn.close() }
+}
+
+/// Closes every connection and the preview cache, if opened.
+pub fn Remotes.close_all(mut r: Remotes) needs { Core } {
+    r.release_idle()
+    if r.previews.take() is .Some(cache) { cache.close() }
+}
+
+/// Finds saved source `id` in `store`.
+pub fn lookup_remote_source(store: Store, id: str) -> monodrive.RemoteSource needs { Core } fails { RemoteError } {
+    let list = try { remotes(store)? } catch {
+        Failure.Said(why) => fail RemoteError.Failed(why)
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    for source in list {
+        if source.id == id { return source.clone() }
+    }
+    fail .UnknownSource(id.clone())
+}
+
+/// Ensures source `id` has a live connection in `r` and returns its index.
+pub fn Remotes.connect_index(mut r: Remotes, store: Store, id: str) -> u64 needs { Core, std.sys.Clock } fails { RemoteError } {
+    if r.find_index(id) is .Some(i) {
+        if r.conns[i].is_alive() { return i }
+        r.conns[i].close()
+        let _ = try r.conns.remove(i)
+    }
+    let source = lookup_remote_source(store, id)?
+    let conn = RemoteConn.open_ssh(move source)?
+    r.conns.push(move conn)
+    r.conns.len() - 1
+}
+
+/// Saves a source for `host` and connects to it. A new source stays saved only
+/// if it connected and wasn't cancelled; one saved before stays whatever happens.
+pub fn Remotes.add(mut r: Remotes, store: Store, host: str, start: Option<str>) -> monodrive.RemoteSource needs { Core, std.sys.Clock } fails { RemoteError } {
+    let checked = try { new_remote_source("new", host, start)? } catch {
+        Failure.Said(why) => fail RemoteError.BadPath(why)
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let existing = try { remotes(store)? } catch {
+        Failure.Said(why) => fail RemoteError.Failed(why)
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let known = for s in existing {
+        if s.host == checked.host && s.start == checked.start { break true }
+    } else { false }
+    let source = try { add_remote(store, host, .None, start)? } catch {
+        Failure.Said(why) => fail RemoteError.Failed(why)
+        Failure.Cancelled => fail RemoteError.Cancelled
+    }
+    let connected: Option<RemoteError> = try {
+        let _ = r.connect_index(store, source.id)?
+        .None
+    } catch { e => .Some(e) }
+    if connected is .Some(err) {
+        if !known {
+            let _ = r.disconnect(source.id)
+            let _ = try { let _ = forget_remote(store, source.id)?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+        }
+        fail move err
+    }
+    move source
+}
+
+/// Resolves `qualified` (`source:` for start, or `source:/path`) and connects.
+pub fn Remotes.remote_at(mut r: Remotes, store: Store, qualified: str) -> (u64, RemotePath) needs { Core, std.sys.Clock } fails { RemoteError } {
+    if qualified.ends_with(":") {
+        let source = qualified[..qualified.len() - 1].clone()
+        let idx = r.connect_index(store, source)?
+        let at = r.conns[idx].start()?
+        return (idx, move at)
+    }
+    let at = remote_path_parse(qualified)?
+    let idx = r.connect_index(store, at.source)?
+    (idx, move at)
+}
+
+pub fn Remotes.list_at(mut r: Remotes, store: Store, qualified: str, offset: u64, limit: u64) -> (RemotePath, RemotePage) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (idx, at) = r.remote_at(store, qualified)?
+    let page = r.conns[idx].list(at, offset, limit)?
+    (move at, move page)
+}
+
+pub fn Remotes.stat_at(mut r: Remotes, store: Store, qualified: str) -> RemoteEntry needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (idx, at) = r.remote_at(store, qualified)?
+    r.conns[idx].metadata(at)?
+}
+
+pub fn Remotes.read_at(mut r: Remotes, store: Store, qualified: str, offset: u64, limit: u64) -> (RemotePath, Vec<u8>, u64) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (idx, at) = r.remote_at(store, qualified)?
+    let (data, size) = r.conns[idx].read(at, offset, limit)?
+    (move at, move data, size)
+}
+
+pub fn Remotes.rename_qualified(mut r: Remotes, store: Store, qualified: str, name: str) -> (str, str) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (idx, at) = r.remote_at(store, qualified)?
+    let parent = at.parent() ?? { fail .BadPath("${at.label()} has no name to change.") }
+    let to = parent.join(name)?
+    r.conns[idx].rename(at, to)?
+    (at.label(), to.label())
+}
+
+pub fn Remotes.mkdir_qualified(mut r: Remotes, store: Store, qualified: str) -> str needs { Core, std.sys.Clock } fails { RemoteError } {
+    let (idx, at) = r.remote_at(store, qualified)?
+    r.conns[idx].mkdir(at)?
+    at.label()
+}
+
+pub fn Remotes.kind_at(mut r: Remotes, store: Store, at: RemotePath) -> EntryKind needs { Core, std.sys.Clock } fails { RemoteError } {
+    let idx = r.connect_index(store, at.source)?
+    r.conns[idx].follow(at)?.kind
+}
+
+pub fn Remotes.make_folder_in(mut r: Remotes, store: Store, folder: RemotePath, name: str) -> str needs { Core, std.sys.Clock } fails { RemoteError } {
+    let made = folder.join(name)?
+    let idx = r.connect_index(store, made.source)?
+    r.conns[idx].mkdir(made)?
+    made.path.clone()
+}
+
+pub fn Remotes.rename_in(mut r: Remotes, store: Store, at: RemotePath, name: str) -> str needs { Core, std.sys.Clock } fails { RemoteError } {
+    let parent = at.parent() ?? { fail .Failed("Can't rename the root folder.") }
+    let to = parent.join(name)?
+    if to != at {
+        let idx = r.connect_index(store, at.source)?
+        r.conns[idx].rename(at, to)?
+    }
+    to.path.clone()
+}
+
+pub fn Remotes.fetch_preview(mut r: Remotes, store: Store, at: RemotePath) -> str needs { Core, std.sys.Clock } fails { RemoteError } {
+    let idx = r.connect_index(store, at.source)?
+    if r.previews.is_none() {
+        let dir = try { support_dir()? } catch {
+            Failure.Said(why) => fail RemoteError.Failed(why)
+            Failure.Cancelled => fail RemoteError.Cancelled
+        }
+        r.previews = .Some(PreviewCache.open("$dir/previews", REMOTE_PREVIEW_LIMIT)?)
+    }
+    let .Some(cache) = r.previews.take() else { fail .Failed("Preview cache unavailable.") }
+    let res: Result<str, RemoteError> = try { .Ok(cache.fetch(mut r.conns[idx], at)?) } catch { e => .Err(e) }
+    r.previews = .Some(move cache)
+    match move res {
+        .Ok(path) => move path
+        .Err(e) => fail move e
+    }
+}
+
+/// Lists a server folder for the window, returning its resolved path and page.
+pub fn Remotes.browse_folder(mut r: Remotes, store: Store, source: str, path: str, limit: u64) -> (RemotePath, RemotePage) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let idx = r.connect_index(store, source)?
+    let at = if path == "" { r.conns[idx].start()? } else { r.conns[idx].realpath(path)? }
+    let page = r.conns[idx].list(at, 0, limit)?
+    (move at, move page)
+}
+
+// --- Natural sorting and packed listing builder for window server views ---
+
+priv struct SortKey {
+    index: u64
+    after_folders: bool
+    number: u64
+    head: u64
+    start: u64
+    end: u64
+}
+
+priv fn push_natural_bytes(name: str, mut out: std.bytes.Bytes) {
+    let bytes = std.bytes.of_str(name)
+    let i = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < '0' || b > '9' {
+            out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+            i += 1
+            continue
+        }
+        let start = i
+        while i < bytes.len() && bytes[i] >= '0' && bytes[i] <= '9' { i += 1 }
+        let z = start
+        while z < i && bytes[z] == '0' { z += 1 }
+        let val_len = i - z
+        out.push_byte('0')
+        out.push_u64_be(val_len)
+        for j in z..i { out.push_byte(bytes[j]) }
+    }
+}
+
+priv fn remote_kind_label(kind: EntryKind, name: str) -> str {
+    match kind {
+        .Dir => "Folder"
+        .Link => "Alias"
+        .Other => "--"
+        .File => match try std.path.extension(name) {
+            .Ok(ext) => if std.text.is_ascii(ext) { "${std.text.ascii_upper_str(ext)} file" } else { "${std.text.upper(ext)} file" }
+            .Err(_) => "Document"
+        }
+    }
+}
+
+/// Orders `entries` identically to `monodrive_core::entries::sort`.
+pub fn sort_remote_entries(mut entries: Vec<RemoteEntry>, sort: monodrive.Order) needs { Core } {
+    if entries.len() <= 1 { return }
+    let non_ascii_idx: Vec<u64> = []
+    let non_ascii_names: Vec<str> = []
+    for i in 0..entries.len() {
+        if !std.text.is_ascii(entries[i].name) {
+            non_ascii_idx.push(i)
+            non_ascii_names.push(std.text.lower(entries[i].name))
+        }
+    }
+    let normalized: Vec<str> = if non_ascii_names.is_empty() { [] } else {
+        try { remote_ask(.Nfd { names: non_ascii_names.clone() })? } catch { Failure.Said(_) | Failure.Cancelled => non_ascii_names }
+    }
+    let norm_map: Map<u64, str> = Map.new()
+    for i in 0..non_ascii_idx.len() {
+        if i < normalized.len() { norm_map.insert(non_ascii_idx[i], normalized[i].clone()) }
+    }
+    let buf = std.bytes.Bytes.with_capacity(entries.len() * 24)
+    let keys: Vec<SortKey> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let start = buf.len()
+        let number = if sort.by == "modified" { e.modified } else if sort.by == "size" {
+            if e.kind == .File { e.size } else { 0 }
+        } else { 0 }
+        if sort.by == "kind" {
+            buf.push_str(remote_kind_label(e.kind, e.name))
+            buf.push_byte(0u8)
+        }
+        let key_name = if norm_map.get_view(i) is .Some(n) { n.to_owned() } else { e.name.clone() }
+        push_natural_bytes(key_name, mut buf)
+        let end = buf.len()
+        let head = 0u64
+        let head_len = std.num.min(end - start, 8)
+        for j in 0..head_len {
+            head = head | (buf.byte(start + j).to_u64() << (56 - 8 * j))
+        }
+        keys.push(SortKey {
+            index: i, after_folders: sort.folders_first && e.kind != .Dir, number, head, start, end
+        })
+    }
+    let all = buf.view_of()
+    let desc = sort.descending
+    keys.sort_by { (a: SortKey, b: SortKey) -> std.Ordering =>
+        if a.after_folders != b.after_folders {
+            return if a.after_folders { .Greater } else { .Less }
+        }
+        let ord = a.number.cmp(b.number)
+        if ord == .Equal { ord = a.head.cmp(b.head) }
+        if ord == .Equal { ord = std.bytes.cmp(all[a.start..a.end], all[b.start..b.end]) }
+        if desc {
+            match ord { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
+        } else { ord }
+    }
+    let reordered = Vec.with_capacity<RemoteEntry>(entries.len())
+    for k in keys { reordered.push(entries[k.index].clone()) }
+    entries = move reordered
+}
+
+/// Packs sorted remote entries into `Packed`, matching `bridge/browse.rs`.
+pub fn pack_remote_entries(entries: Vec<RemoteEntry>, complete: bool, path: str) -> Packed {
+    let head = Head { complete, path: path.clone() }
+    let count = entries.len()
+    let rows = std.bytes.Bytes.with_capacity(count * 64)
+    let starts = Vec.with_capacity<u64>(count)
+    for e in entries {
+        starts.push(rows.len())
+        let kind: u8 = match e.kind { .File => 0u8, .Dir => 1u8, .Link => 2u8, .Other => 3u8 }
+        rows.push_byte(kind | 128u8)
+        rows.push_u64_le(e.size)
+        rows.push_u64_le(e.modified)
+        let nb = std.bytes.of_str(e.name)
+        rows.push_u32_be_to_le(nb.len().to_u32())
+        rows.push_bytes(nb.view_of())
+        let pb = std.bytes.of_str(e.path.path)
+        rows.push_u32_be_to_le(pb.len().to_u32())
+        rows.push_bytes(pb.view_of())
+    }
+    let block = std.bytes.Bytes.with_capacity(count * 8 + rows.len())
+    for s in starts { block.push_u64_le(count * 8 + s) }
+    block.push_bytes(rows.view_of())
+    Packed { head: move head, block: std.bytes.Bytes.into_vec(move block), base: 0, count }
+}
+
+priv fn std.bytes.Bytes.push_u32_be_to_le(mut b: std.bytes.Bytes, v: u32) {
+    b.push_u32_le(v)
+}

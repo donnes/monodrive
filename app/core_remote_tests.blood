@@ -1,0 +1,601 @@
+namespace monodrive.core
+
+priv fn find_sftp_bin() -> Option<str> needs { std.sys.Fs } {
+    for path in ["/usr/libexec/sftp-server", "/usr/lib/ssh/sftp-server", "/usr/lib/openssh/sftp-server"] {
+        if (std.sys.Fs.exists(path) ?? false) { return .Some(path.clone()) }
+    }
+    .None
+}
+
+priv fn open_sftp_conn(bin: str) -> RemoteConn needs { Core, std.sys.Clock } fails { RemoteError } {
+    let sftp = SftpConn.open(bin, [], "box.example", false, 10_000, 10_000)?
+    RemoteConn.open(monodrive.RemoteSource { id: "box", host: "box.example" }, move sftp)
+}
+
+priv fn open_fake_conn(script_path: str, mode: str, connect_ms: u64, request_ms: u64) -> RemoteConn needs { Core, std.sys.Clock } fails { RemoteError } {
+    let sftp = SftpConn.open("/usr/bin/python3", ["-u", script_path.clone(), mode.clone()], "box.example", false, connect_ms, request_ms)?
+    RemoteConn.open(monodrive.RemoteSource { id: "box", host: "box.example" }, move sftp)
+}
+
+/// A scripted fake SFTP server exercising malformed frames, timeouts, lies,
+/// short reads, unsolicited ids, non-plain names, missing extensions and hangs.
+priv const FAKE_SFTP_PY: str = r#"
+import struct, sys
+
+r = sys.stdin.buffer
+w = sys.stdout.buffer
+mode = sys.argv[1]
+
+def read_exact(n):
+    out = bytearray()
+    while len(out) < n:
+        chunk = r.read(n - len(out))
+        if not chunk:
+            return None
+        out.extend(chunk)
+    return bytes(out)
+
+def recv():
+    hdr = read_exact(4)
+    if hdr is None:
+        return None
+    (n,) = struct.unpack(">I", hdr)
+    body = read_exact(n)
+    if body is None or len(body) == 0:
+        return None
+    kind = body[0]
+    rid = struct.unpack(">I", body[1:5])[0] if len(body) >= 5 else 0
+    return kind, rid, body[5:]
+
+def sbytes(b):
+    return struct.pack(">I", len(b)) + b
+
+def frame(kind, rid, body):
+    if rid is None:
+        p = bytes([kind]) + body
+    else:
+        p = bytes([kind]) + struct.pack(">I", rid) + body
+    return struct.pack(">I", len(p)) + p
+
+def status(code, msg=b""):
+    return struct.pack(">I", code) + sbytes(msg) + sbytes(b"")
+
+def attrs(size=None, perm=None, mtime=None):
+    flags = 0
+    b = bytearray()
+    if size is not None:
+        flags |= 1
+        b.extend(struct.pack(">Q", size))
+    if perm is not None:
+        flags |= 4
+        b.extend(struct.pack(">I", perm))
+    if mtime is not None:
+        flags |= 8
+        b.extend(struct.pack(">II", 0, mtime))
+    return struct.pack(">I", flags) + bytes(b)
+
+def send(data):
+    w.write(data)
+    w.flush()
+
+if mode == "text_banner":
+    recv()
+    send(b"Welcome to my server\n")
+    recv()
+    sys.exit(0)
+
+if mode == "old_version":
+    recv()
+    send(frame(2, None, struct.pack(">I", 2)))
+    recv()
+    sys.exit(0)
+
+if mode == "silent_start":
+    while recv() is not None:
+        pass
+    sys.exit(0)
+
+# Normal version 3 handshake (no posix-rename extension for mode == "no_posix_rename")
+if recv() is None:
+    sys.exit(0)
+if mode == "no_posix_rename":
+    send(frame(2, None, struct.pack(">I", 3)))
+else:
+    send(frame(2, None, struct.pack(">I", 3) + sbytes(b"posix-rename@openssh.com") + sbytes(b"1")))
+
+if mode == "only_init_then_list":
+    # Record every request kind in the handle or exit on close
+    seen = []
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, _ = req
+        seen.append(kind)
+        if kind == 11:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 12:
+            send(frame(101, rid, status(1)))
+        elif kind == 4:
+            send(frame(101, rid, status(0)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode.startswith("malformed_"):
+    req = recv()
+    if req is None:
+        sys.exit(0)
+    _, rid, _ = req
+    which = mode[len("malformed_"):]
+    if which == "over_limit":
+        send(struct.pack(">I", 262145))
+    elif which == "max_len":
+        send(b"\xff\xff\xff\xff")
+    elif which == "empty_frame":
+        send(b"\x00\x00\x00\x00")
+    elif which == "short_id":
+        send(frame(105, None, b""))
+    elif which == "string_past_end":
+        send(frame(102, rid, b"\xff\xff\xff\xff\x00"))
+    elif which == "attrs_short":
+        send(frame(105, rid, struct.pack(">I", 1)))
+    elif which == "wrong_kind":
+        send(frame(102, rid, sbytes(b"h")))
+    elif which == "ok_status_for_attrs":
+        send(frame(101, rid, status(0)))
+    elif which == "cut_short":
+        send(b"\x00\x00\x00\x64\x69\x00\x00")
+        sys.exit(0)
+    recv()
+    sys.exit(0)
+
+if mode == "silent_request":
+    while recv() is not None:
+        pass
+    sys.exit(0)
+
+if mode == "unsolicited_and_extra_data":
+    req = recv()
+    if req is None:
+        sys.exit(0)
+    _, rid, _ = req
+    send(frame(105, rid + 1000, struct.pack(">I", 0)))
+    send(frame(105, rid, struct.pack(">I", 0)))
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, _ = req
+        if kind == 3:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 5:
+            send(frame(103, rid, sbytes(b"\x00" * 11)))
+        elif kind == 17:
+            send(frame(105, rid, attrs(size=100, perm=0o100644)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode == "bad_names":
+    done = False
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, _ = req
+        if kind == 11:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 12 and not done:
+            done = True
+            names = [b".", b"..", b"../../etc/passwd", b"sub/dir", b"nul\x00name", b"caf\xe9", b"fine"]
+            body = bytearray(struct.pack(">I", len(names)))
+            for nm in names:
+                body.extend(sbytes(nm))
+                body.extend(sbytes(b"longname"))
+                body.extend(struct.pack(">I", 0))
+            send(frame(104, rid, bytes(body)))
+        elif kind == 12:
+            send(frame(101, rid, status(1)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode == "short_reads":
+    # File of 70_000 bytes; every read answers at most 5_000 bytes!
+    content = bytes([(i * 13 + 7) % 251 for i in range(70000)])
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, body = req
+        if kind in (7, 17):
+            send(frame(105, rid, attrs(size=len(content), perm=0o100644, mtime=1700000000)))
+        elif kind == 3:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 5:
+            hlen = struct.unpack(">I", body[:4])[0]
+            off, want = struct.unpack(">QI", body[4+hlen:4+hlen+12])
+            chunk = content[off:off + min(want, 5000)]
+            if not chunk:
+                send(frame(101, rid, status(1)))
+            else:
+                send(frame(103, rid, sbytes(chunk)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode == "shrunk_file":
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, body = req
+        if kind in (7, 17):
+            send(frame(105, rid, attrs(size=40000, perm=0o100644, mtime=1700000000)))
+        elif kind == 3:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 5:
+            hlen = struct.unpack(">I", body[:4])[0]
+            off, _ = struct.unpack(">QI", body[4+hlen:4+hlen+12])
+            if off == 0:
+                send(frame(103, rid, sbytes(b"abc")))
+            else:
+                send(frame(101, rid, status(1)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode == "lie_upload_size":
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, _ = req
+        if kind == 3:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind in (7, 17):
+            # Lie: claim size is 1 byte instead of real uploaded length
+            send(frame(105, rid, attrs(size=1, perm=0o100644, mtime=1700000000)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode == "hang_on_read":
+    gate = sys.argv[2]
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, _ = req
+        if kind in (7, 17):
+            send(frame(105, rid, attrs(size=100000, perm=0o100644, mtime=1700000000)))
+        elif kind == 3:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 5:
+            with open(gate, "w") as f:
+                f.write("r")
+            # Hang silently without replying to READ
+            while recv() is not None:
+                pass
+            break
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
+if mode == "no_posix_rename":
+    while True:
+        req = recv()
+        if req is None:
+            break
+        kind, rid, _ = req
+        if kind in (7, 17):
+            send(frame(105, rid, attrs(size=10, perm=0o100644, mtime=1700000000)))
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+"#
+
+test "remote paths keep to one shape and escape control characters" {
+    let p = remote_path_parse("box:/a//b/./c/")?
+    assert p.source == "box" && p.path == "/a/b/c" && p.label() == "box:/a/b/c"
+    assert p.name() == .Some("c")
+    let parent = p.parent() ?? { std.r#test.fail_msg("expected parent"); return }
+    assert parent.label() == "box:/a/b"
+    let root = remote_path_parse("box:/")?
+    assert root.name().is_none() && root.parent().is_none()
+    assert root.join("a")?.label() == "box:/a"
+    let ctrl = root.join("new\nline\there")?
+    assert !ctrl.label().contains("\n") && ctrl.label() == "box:/new\\nline\\there"
+    for bad in ["box:/a/../b", "box:relative", "/local", "bad id:/a", "box:/a\0b", ":/a"] {
+        assert (try remote_path_parse(bad)) is .Err(_)
+    }
+    for bad in ["", ".", "..", "a/b", "/a", "a\0"] {
+        assert (try p.join(bad)) is .Err(_)
+    }
+}
+
+test "ssh arguments and stderr diagnosis match ssh's messages" {
+    assert ssh_arguments("nas") == [
+        "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=15",
+        "-oForwardAgent=no", "-oForwardX11=no", "-oPermitLocalCommand=no",
+        "-oClearAllForwardings=yes", "-s", "--", "nas", "sftp"
+    ]
+    let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n"
+    assert diagnose_ssh(changed, "nas") == .Some(.HostKeyChanged("nas"))
+    assert diagnose_ssh("No ED25519 host key is known for nas.\nHost key verification failed.\n", "nas") == .Some(.HostKeyUnknown("nas"))
+    assert diagnose_ssh("me@nas: Permission denied (publickey,password,keyboard-interactive).\n", "nas") == .Some(.InteractiveAuth("nas"))
+    assert diagnose_ssh("me@nas: Permission denied (publickey).\n", "nas") == .Some(.AuthFailed { host: "nas", said: "Permission denied (publickey)." })
+    assert diagnose_ssh("ssh: Could not resolve hostname nas: nodename nor servname provided\n", "nas") == .Some(.Unreachable { host: "nas", said: "ssh: Could not resolve hostname nas: nodename nor servname provided" })
+    assert diagnose_ssh("ssh: connect to host nas port 22: Connection refused\n", "nas") == .Some(.Unreachable { host: "nas", said: "ssh: connect to host nas port 22: Connection refused" })
+    assert diagnose_ssh("ssh: connect to host nas port 22: Operation timed out\n", "nas") == .Some(.Unreachable { host: "nas", said: "ssh: connect to host nas port 22: Operation timed out" })
+    assert diagnose_ssh("subsystem request failed on channel 0\n", "nas") == .Some(.NoSftp("nas"))
+    assert diagnose_ssh("Welcome, your access is logged.\nme@nas: Permission denied (publickey).\n", "nas") == .Some(.AuthFailed { host: "nas", said: "Permission denied (publickey)." })
+    assert diagnose_ssh("Too many authentication failures\n", "nas") == .Some(.AuthFailed { host: "nas", said: "Too many authentication failures." })
+    assert diagnose_ssh("", "nas").is_none()
+    assert diagnose_ssh("Remember: Permission denied means ask IT.\n", "nas").is_none()
+    assert RemoteError.InteractiveAuth("nas").message().contains("interactive authentication required")
+    assert RemoteError.HostKeyChanged("nas").message().contains("didn't connect")
+    assert RemoteError.HostKeyUnknown("nas").message().contains("connect once with ssh in a terminal so it's in known_hosts")
+}
+
+test "a program failing like ssh reports why, and a missing program doesn't panic" {
+    provide { std.sys.Host, Calls } {
+        let desk = Calls.open()
+        defer Calls.close(desk)
+        Calls.begin(desk, 1)
+        provide { Native(desk, 1) } {
+            let e1: RemoteError = try { let _ = SftpConn.open("/bin/sh", ["-c", "echo 'me@nas: Permission denied (publickey,password).' >&2; exit 255"], "nas", true, 5000, 5000)?; .Cancelled } catch { e => e }
+            assert e1 == .InteractiveAuth("nas")
+            let e2: RemoteError = try { let _ = SftpConn.open("/bin/sh", ["-c", "echo '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @' >&2; exit 255"], "nas", true, 5000, 5000)?; .Cancelled } catch { e => e }
+            assert e2 == .HostKeyChanged("nas")
+            let e3: RemoteError = try { let _ = SftpConn.open("/bin/sh", ["-c", "echo 'said nothing known' >&2; exit 255"], "nas", true, 5000, 5000)?; .Cancelled } catch { e => e }
+            assert e3 is .Disconnected(_)
+            let e4: RemoteError = try { let _ = SftpConn.open("/nonexistent/ssh", ["x"], "nas", true, 5000, 5000)?; .Cancelled } catch { e => e }
+            assert e4 is .Unreachable { .. }
+        }
+    }
+}
+
+test "real sftp-server lists unusual names, pages, reads ranges, renames safely and checks sources" {
+    provide { std.sys.Host, Calls } {
+        let bin = find_sftp_bin() ?? { std.r#test.fail_msg("sftp-server not found"); return }
+        let tmp = std.r#test.TempDir.with_prefix("md-sftp-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let unusual: Vec<str> = [
+            "plain.txt", "with space.txt", "new\nline", "tab\there", "'quote\"s",
+            "-rf", "--help", "ünicode-日本語-🚀", "$(not a command)", ".hidden", "back\\slash", "empty"
+        ]
+        for name in unusual {
+            std.sys.write_text("$root/$name", if name == "empty" { "" } else { name.clone() })?
+        }
+        std.sys.Fs.make_dir_all("$root/folder")?
+        let sh = std.sys.command("ln")
+        for arg in ["-s", "plain.txt", "$root/link"] { std.sys.arg(mut sh, arg) }
+        let _ = std.sys.Process.run(sh)?
+
+        let desk = Calls.open()
+        defer Calls.close(desk)
+        Calls.begin(desk, 1)
+        provide { Native(desk, 1) } {
+            let conn = open_sftp_conn(bin)?
+            defer conn.close()
+            let root_at = remote_path_new("box", root)?
+            let page = conn.list(root_at, 0, 100)?
+            assert !page.more && page.left_out == 0 && page.entries.len() == unusual.len() + 2
+            let expected: Vec<str> = []
+            for n in unusual { expected.push(n.clone()) }
+            expected.push("folder")
+            expected.push("link")
+            expected.sort()
+            let got: Vec<str> = page.entries.map { e => e.name.clone() }
+            got.sort()
+            assert got == expected
+
+            // Paging without repeats
+            let paged: Vec<str> = []
+            let offset = 0u64
+            loop {
+                let part = conn.list(root_at, offset, 4)?
+                assert part.entries.len() <= 4
+                offset += part.entries.len()
+                for e in part.entries { paged.push(e.name.clone()) }
+                if !part.more { break }
+            }
+            paged.sort()
+            assert paged == expected
+
+            // Metadata vs follow vs realpath vs NotFound
+            let link = conn.metadata(remote_path_new("box", "$root/link")?)?
+            assert link.kind == .Link && link.link == .Some("plain.txt")
+            let followed = conn.follow(remote_path_new("box", "$root/link")?)?
+            assert followed.kind == .File
+            assert conn.realpath("$root/folder/../link")?.path == "$root/plain.txt"
+            let missing: RemoteError = try { let _ = conn.metadata(remote_path_new("box", "$root/nope")?)?; .Cancelled } catch { e => e }
+            assert missing is .NotFound(_) && missing.message().starts_with("box:/")
+
+            // Bounded reads and exact ranges
+            let big = Vec.with_capacity<u8>(1_200_000)
+            for i in 0..1_200_000u64 { big.push((i % 251).to_u8()) }
+            let fd = std.sys.Fs.open("$root/big", std.sys.OpenHow.Truncate)?
+            let _ = try { std.sys.Fs.write_all(fd, big.view_of())?; true } catch { std.sys.IoError { .. } => false }
+            std.sys.Fs.close(move fd)?
+            let big_at = remote_path_new("box", "$root/big")?
+            let (slice, total) = conn.read(big_at, 100, 50)?
+            assert total == 1_200_000 && slice.len() == 50 && std.bytes.eq(slice.view_of(), big.view_range(100, 150))
+            let (clamped, _) = conn.read(big_at, 0, 5_000_000)?
+            assert clamped.len() == REMOTE_MOST_READ && std.bytes.eq(clamped.view_of(), big.view_range(0, REMOTE_MOST_READ))
+            let (tail, _) = conn.read(big_at, 1_199_990, 100)?
+            assert tail.len() == 10 && std.bytes.eq(tail.view_of(), big.view_range(1_199_990, 1_200_000))
+            let (past, _) = conn.read(big_at, 9_000_000, 100)?
+            assert past.is_empty()
+            let not_file: RemoteError = try { let _ = conn.read(root_at, 0, 10)?; .Cancelled } catch { e => e }
+            assert not_file.message().contains("not a file")
+
+            // Rename never replaces; mkdir needs parent; wrong source refused
+            std.sys.write_text("$root/a", "a")?
+            std.sys.write_text("$root/b", "b")?
+            let exists: RemoteError = try { conn.rename(remote_path_new("box", "$root/a")?, remote_path_new("box", "$root/b")?)?; .Cancelled } catch { e => e }
+            assert exists.message().contains("already exists") && (std.sys.Fs.read_text("$root/b") ?? "") == "b"
+            conn.rename(remote_path_new("box", "$root/a")?, remote_path_new("box", "$root/c")?)?
+            assert (std.sys.Fs.read_text("$root/c") ?? "") == "a"
+            conn.mkdir(remote_path_new("box", "$root/made")?)?
+            assert (try conn.mkdir(remote_path_new("box", "$root/no/parent")?)) is .Err(_)
+            let other = remote_path_new("other", root)?
+            let wrong_src: RemoteError = try { let _ = conn.list(other, 0, 10)?; .Cancelled } catch { e => e }
+            assert wrong_src.message().contains("isn't on box")
+
+            // Discard refuses non-temp names, removes temp trees without following links
+            let refused_discard: RemoteError = try { conn.discard(remote_path_new("box", "$root/b")?)?; .Cancelled } catch { e => e }
+            assert refused_discard is .BadPath(_) && (std.sys.Fs.read_text("$root/b") ?? "") == "b"
+            std.sys.Fs.make_dir_all("$root/.monodrive-1-0-abc/sub")?
+            std.sys.write_text("$root/.monodrive-1-0-abc/sub/x", "x")?
+            let ln = std.sys.command("ln")
+            for arg in ["-s", "$root/b", "$root/.monodrive-1-0-abc/lnk"] { std.sys.arg(mut ln, arg) }
+            let _ = std.sys.Process.run(ln)?
+            conn.discard(remote_path_new("box", "$root/.monodrive-1-0-abc")?)?
+            assert !(std.sys.Fs.exists("$root/.monodrive-1-0-abc") ?? true)
+            assert (std.sys.Fs.read_text("$root/b") ?? "") == "b"
+
+            // PreviewCache downloads read-only and enforces limit
+            let cache = PreviewCache.open("$root/cache", 10)?
+            let fetched = cache.fetch(mut conn, remote_path_new("box", "$root/plain.txt")?)?
+            assert (std.sys.Fs.read_text(fetched) ?? "") == "plain.txt"
+            let too_big: RemoteError = try { let _ = cache.fetch(mut conn, big_at)?; .Cancelled } catch { e => e }
+            assert too_big is .TooBig(_)
+            cache.close()
+        }
+    }
+}
+
+test "scripted hostile and broken SFTP servers are caught without hanging" {
+    provide { std.sys.Host, Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("md-fake-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let script = "$dir/fake_sftp.py"
+        std.sys.write_text(script, FAKE_SFTP_PY)?
+        let desk = Calls.open()
+        defer Calls.close(desk)
+        Calls.begin(desk, 1)
+        provide { Native(desk, 1) } {
+            let a = remote_path_new("box", "/a")?
+
+            // 1. All 8 malformed reply cases -> Protocol, connection ends, error persists
+            for which in ["over_limit", "max_len", "empty_frame", "short_id", "string_past_end", "attrs_short", "wrong_kind", "ok_status_for_attrs"] {
+                let conn = open_fake_conn(script, "malformed_$which", 5000, 1000)?
+                let err: RemoteError = try { let _ = conn.follow(a)?; .Cancelled } catch { e => e }
+                assert err is .Protocol(_) && err.is_connection() && !conn.is_alive()
+                let again: RemoteError = try { let _ = conn.follow(a)?; .Cancelled } catch { e => e }
+                assert again == err
+                conn.close()
+            }
+
+            // 2. Reply cut short -> Disconnected
+            let cut = open_fake_conn(script, "malformed_cut_short", 5000, 1000)?
+            let cut_err: RemoteError = try { let _ = cut.follow(a)?; .Cancelled } catch { e => e }
+            assert cut_err is .Disconnected(_) && !cut.is_alive()
+            cut.close()
+
+            // 3. Silent server -> Timeout
+            let silent = open_fake_conn(script, "silent_request", 5000, 150)?
+            let timeout_err: RemoteError = try { let _ = silent.follow(a)?; .Cancelled } catch { e => e }
+            assert timeout_err is .Timeout(_) && !silent.is_alive()
+            silent.close()
+
+            // 4. Shell startup banner before SFTP -> Protocol mentioning shell startup file
+            let banner_err: RemoteError = try { let _ = open_fake_conn(script, "text_banner", 5000, 1000)?; .Cancelled } catch { e => e }
+            assert banner_err is .Protocol(_) && banner_err.message().contains("shell startup file")
+
+            // 5. Old SFTP version 2 -> Protocol mentioning SFTP 2
+            let old_err: RemoteError = try { let _ = open_fake_conn(script, "old_version", 5000, 1000)?; .Cancelled } catch { e => e }
+            assert old_err is .Protocol(_) && old_err.message().contains("SFTP 2")
+
+            // 6. Silent handshake -> Timeout
+            let silent_start: RemoteError = try { let _ = open_fake_conn(script, "silent_start", 80, 80)?; .Cancelled } catch { e => e }
+            assert silent_start is .Timeout(_)
+
+            // 7. Unsolicited id ignored; more data than requested refused
+            let extra = open_fake_conn(script, "unsolicited_and_extra_data", 5000, 1000)?
+            assert extra.follow(a)?.kind == .Other
+            let more_err: RemoteError = try { let _ = extra.read(a, 0, 10)?; .Cancelled } catch { e => e }
+            assert more_err.message().contains("more data") && !extra.is_alive()
+            extra.close()
+
+            // 8. Non-plain and non-UTF-8 names left out and counted
+            let bad = open_fake_conn(script, "bad_names", 5000, 1000)?
+            let page = bad.list(remote_path_new("box", "/srv")?, 0, 10)?
+            assert page.entries.len() == 1 && page.entries[0].name == "fine" && page.left_out == 4
+            bad.close()
+
+            // 9. Short reads re-requested and assembled exact; shrunk file reports Changed
+            let sr = open_fake_conn(script, "short_reads", 5000, 5000)?
+            sr.fetch_file(a, "$dir/downloaded", u64.MAX, .None)?
+            let expected = Vec.with_capacity<u8>(70_000)
+            for i in 0..70_000u64 { expected.push(((i * 13 + 7) % 251).to_u8()) }
+            let got = std.sys.Fs.read("$dir/downloaded")?
+            assert got.len() == 70_000 && std.bytes.eq(got.view_of(), expected.view_of())
+            sr.close()
+
+            let shrunk = open_fake_conn(script, "shrunk_file", 5000, 5000)?
+            let shrunk_err: RemoteError = try { shrunk.fetch_file(a, "$dir/shrunk", u64.MAX, .None)?; .Cancelled } catch { e => e }
+            assert shrunk_err is .Changed(_) && shrunk_err.message().contains("shorter")
+            shrunk.close()
+
+            // 10. Server lies about uploaded file size -> Changed
+            std.sys.write_text("$dir/up.txt", "hello world!")?
+            let liar = open_fake_conn(script, "lie_upload_size", 5000, 5000)?
+            let lie_err: RemoteError = try { liar.put("$dir/up.txt", RemoteTree {}, a, .None) { => .None }?; .Cancelled } catch { e => e }
+            assert lie_err is .Changed(_) && lie_err.message().contains("the server has 1 bytes of 12")
+            liar.close()
+
+            // 11. Server without posix-rename reports can_replace == false and refuses replace
+            let no_pr_sftp = SftpConn.open("/usr/bin/python3", ["-u", script.clone(), "no_posix_rename"], "box.example", false, 5000, 1000)?
+            assert !no_pr_sftp.can_replace
+            let no_pr_err: RemoteError = try { no_pr_sftp.replace("/a", "/b")?; .Cancelled } catch { e => e }
+            assert no_pr_err is .Unsupported(_)
+            no_pr_sftp.close()
+        }
+    }
+}
+
+test "cancelling a hung SFTP transfer from another thread stops promptly without sleeping" {
+    provide { std.sys.Host, Calls, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("md-cancel-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let script = "$dir/fake_sftp.py"
+        let gate = "$dir/gate"
+        std.sys.write_text(script, FAKE_SFTP_PY)?
+        let mk = std.sys.command("mkfifo")
+        std.sys.arg(mut mk, gate)
+        let _ = std.sys.Process.run(mk)?
+        let desk = Calls.open()
+        defer Calls.close(desk)
+        Calls.begin(desk, 1)
+        Calls.begin(desk, 2)
+        let err_was_cancel = false
+        scope {
+            let stopper = fork {
+                provide { Native(desk, 2) } {
+                    let _: Option<str> = try std.sys.Fs.read_text(gate)
+                    let _: Option<Vec<u8>> = try Core.ask(.Owner { ask: .StopJob { job: 77 } })
+                }
+            }
+            provide { Native(desk, 1) } {
+                let res: RemoteError = try {
+                    let sftp = SftpConn.open("/usr/bin/python3", ["-u", script.clone(), "hang_on_read", gate.clone()], "box.example", false, 5000, 30_000)?
+                    let conn = RemoteConn.open(monodrive.RemoteSource { id: "box", host: "box.example" }, move sftp)
+                    let a = remote_path_new("box", "/a")?
+                    let out: RemoteError = try { conn.fetch_file(a, "$dir/out", u64.MAX, .Some(77))?; .Failed("none") } catch { e => e }
+                    conn.close()
+                    out
+                } catch { e => e }
+                err_was_cancel = res == .Cancelled
+            }
+            stopper.join_ok()
+        }
+        assert err_was_cancel
+    }
+}

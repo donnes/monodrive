@@ -572,6 +572,46 @@ pub fn name_key(name: &str, ignores_case: bool) -> String {
     }
 }
 
+/// Puts a pipe descriptor into non-blocking mode so polling bounds waits.
+#[cfg(unix)]
+pub fn set_nonblocking(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: `fd` is an open descriptor owned by the caller.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is open and `flags | O_NONBLOCK` is a valid flag mask.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Waits up to `timeout_ms` ms for `fd` to become readable or writable.
+/// Returns `Ok(true)` if ready or closed/errored, `Ok(false)` on timeout.
+#[cfg(unix)]
+pub fn poll_fd(fd: std::os::fd::RawFd, writable: bool, timeout_ms: i32) -> io::Result<bool> {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: if writable {
+            libc::POLLOUT
+        } else {
+            libc::POLLIN
+        },
+        revents: 0,
+    };
+    // SAFETY: `pfd` points to one valid `pollfd` for the duration of the call.
+    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    if ready < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(err);
+    }
+    Ok(ready > 0)
+}
+
 /// Where a test's own Trash goes in `dir`, as a volume's `.Trashes/<uid>`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_trash_in(dir: &Path) -> PathBuf {
@@ -657,7 +697,7 @@ fn c_path(path: &Path) -> io::Result<CString> {
 }
 
 /// A flock held on a file, let go when dropped.
-pub(crate) struct Lock(File);
+pub struct Lock(File);
 
 /// Waits for the lock on the file at `path`, making the file if it's missing.
 pub(crate) fn lock(path: &Path) -> io::Result<Lock> {
@@ -665,7 +705,7 @@ pub(crate) fn lock(path: &Path) -> io::Result<Lock> {
 }
 
 /// The lock on the file at `path`, or `WouldBlock` while someone holds it.
-pub(crate) fn try_lock(path: &Path) -> io::Result<Lock> {
+pub fn try_lock(path: &Path) -> io::Result<Lock> {
     platform::lock(path, false)
 }
 
@@ -711,11 +751,11 @@ pub fn numbered_name(name: &str, n: u32) -> String {
     format!("{stem} {n}{ext}")
 }
 
-/// Waits for the child `pid` to exit without reaping it, so its pid can't
-/// be reused before `stop` or `wait` reaps it.
 #[cfg(unix)]
 pub const O_NONBLOCK: i32 = libc::O_NONBLOCK;
 
+/// Waits for the child `pid` to exit without reaping it, so its pid can't
+/// be reused before `stop` or `wait` reaps it.
 #[cfg(unix)]
 pub fn exited(pid: libc::id_t) {
     loop {
@@ -742,18 +782,6 @@ pub fn signal_process(pid: u32, group: bool, force: bool) {
             libc::killpg(pid, sig);
         } else {
             libc::kill(pid, sig);
-        }
-    }
-}
-
-/// Marks a pipe descriptor non-blocking.
-#[cfg(unix)]
-pub fn set_nonblocking(fd: std::os::fd::RawFd) {
-    // SAFETY: fcntl F_GETFL/F_SETFL on an open file descriptor owned by the caller.
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags >= 0 {
-            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
     }
 }

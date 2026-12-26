@@ -375,10 +375,10 @@ enum Fill {
     Copy { seen: Inspected }
     Compress { items: Vec<str>, make: Make }
     Extract { entry: str, archive: str }
-    Fetch
+    Fetch { entry: monodrive.core.RemoteEntry, tree: monodrive.core.RemoteTree }
 }
 
-priv fn Turn.fill(t: Turn, engine: std.sync.Mutex<Engine>, temp: str, how: Fill) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
+priv fn Turn.fill(t: Turn, engine: std.sync.Mutex<Engine>, temp: str, how: Fill, mut conn: Option<monodrive.core.RemoteConn>) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
     let source = t.work.source
     match how {
         .Copy { seen } => {
@@ -397,19 +397,32 @@ priv fn Turn.fill(t: Turn, engine: std.sync.Mutex<Engine>, temp: str, how: Fill)
                 Refused { why } => fail Refused { why: "$archive: $why" }
             }
         }
-        .Fetch => done(.Fetch { job: t.op, to: temp.clone() })?
+        .Fetch { entry, tree } => {
+            let .Some(server) = conn.take() else { fail Refused { why: "No server is connected." } }
+            let fetched: Option<monodrive.core.RemoteError> = try {
+                server.fetch(entry, tree, temp, .Some(t.op))?
+                .None
+            } catch { e => .Some(e) }
+            conn = .Some(move server)
+            if fetched is .Some(e) { fail lost_of(e) }
+        }
     }
 }
 
 /// Makes the item at a hidden name beside `to`, then puts it in place, sending
 /// what it replaces to the Trash first, so nothing partial ever sits at `to`.
 fn Turn.make_here(mut t: Turn, engine: std.sync.Mutex<Engine>, to: str, replacing: Option<Step>, how: Fill) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
+    let none: Option<monodrive.core.RemoteConn> = .None
+    t.make_here_conn(engine, to, replacing, how, mut none)?
+}
+
+fn Turn.make_here_conn(mut t: Turn, engine: std.sync.Mutex<Engine>, to: str, replacing: Option<Step>, how: Fill, mut conn: Option<monodrive.core.RemoteConn>) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
     let temp = join(t.spec.into, ".monodrive-${t.op}-${t.index}")
     if id_at(temp) is .Some(_) { fail Refused { why: "$temp: already exists." } }
     t.work.temp = .Some(temp.clone())
     t.before(engine, t.spec.into)?
     let made = try {
-        t.fill(engine, temp, how)?
+        t.fill(engine, temp, how, mut conn)?
         existing(temp)?
     } catch {
         Lost { kind, why } => {

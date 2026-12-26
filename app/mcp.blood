@@ -24,6 +24,8 @@ struct McpSession {
     localsend_id: Option<core.LsIdentity> = .None
     /// The LocalSend devices this session listed, which it may send to.
     nearby: Vec<core.McpDevice> = []
+    /// Open SFTP connections for this session.
+    remotes: core.Remotes = core.Remotes.new()
     /// Read on the first request that needs them, since their schemas are
     /// worked out each time core lists them.
     tools: Vec<core.ToolListed> = []
@@ -148,6 +150,7 @@ fn run_mcp(profile: Option<core.McpProfile>) -> u8 needs { core.Calls, std.sys.C
 fn serve_mcp(profile: Option<core.McpProfile>) -> u8 needs { core.Core, std.sys.Clock, std.sys.Stdio } {
     try {
         let session = McpSession.open(profile)?
+        defer session.remotes.close_all()
         let input = std.bytes.Bytes.new()
         loop {
             let read = std.sys.Stdio.read_in(mut input)?

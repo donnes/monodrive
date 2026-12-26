@@ -246,8 +246,8 @@ impl Table {
         let (wake_rx, wake_tx) = io::pipe().map_err(|e| e.to_string())?;
         let wake_rx = OwnedFd::from(wake_rx);
         let wake_tx = OwnedFd::from(wake_tx);
-        disk::set_nonblocking(wake_rx.as_raw_fd());
-        disk::set_nonblocking(wake_tx.as_raw_fd());
+        disk::set_nonblocking(wake_rx.as_raw_fd()).map_err(|e| e.to_string())?;
+        disk::set_nonblocking(wake_tx.as_raw_fd()).map_err(|e| e.to_string())?;
 
         let (exit_rx, exit_tx) = io::pipe().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&spec.program);
