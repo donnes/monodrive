@@ -16,7 +16,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+#[cfg(feature = "rules")]
 mod create;
+#[cfg(feature = "rules")]
 mod listing;
 mod pack;
 #[cfg_attr(unix, path = "archives/unix.rs")]
@@ -28,6 +30,7 @@ mod zip;
 
 #[cfg(all(test, feature = "rules"))]
 pub(crate) use listing::tests;
+#[cfg(feature = "rules")]
 pub use listing::*;
 pub use pack::{Body, Item, seven as pack_seven, tar_zst as pack_tar};
 pub use stream::{SevenItem, TarItem, TarKind, seven_items, tar_items};

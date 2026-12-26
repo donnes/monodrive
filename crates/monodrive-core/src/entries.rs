@@ -30,6 +30,7 @@ impl Kind {
     }
 }
 
+#[cfg(feature = "rules")]
 /// The type bits of a Unix mode, which ZIP archives and SFTP carry with the
 /// same values whatever the host.
 pub(crate) mod mode {
