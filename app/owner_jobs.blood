@@ -408,7 +408,7 @@ fn Entry.settle(j: Entry) -> Vec<Record> needs { monodrive.core.Core } {
 
 priv fn settle_work(mut work: Work, kind: monodrive.core.JobKind) needs { monodrive.core.Core } {
     for i in 0..work.steps.len() {
-        if !work.steps[i].applied { try { let _ = work.steps[i].locate()? } catch { Refused { .. } => {} } }
+        if !work.steps[i].applied { let _ = work.steps[i].locate() ?? "" }
     }
     work.steps.retain { step => step.applied }
     let to = work.to.clone() ?? ""

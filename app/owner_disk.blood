@@ -127,6 +127,9 @@ fn known<T: std.Json>(move ask: Ask, move other: T) -> T needs { monodrive.core.
 
 fn first<T: std.Clone>(list: Vec<T>) -> Option<T> { if list.is_empty() { .None } else { .Some(list[0].clone()) } }
 
+/// Asks for something nothing goes by, whose failure changes nothing.
+fn ask_only(move ask: Ask) needs { monodrive.core.Core } { let _: Option<bool> = known(move ask, .None) }
+
 /// The item at `path` itself, not what a link there points to.
 fn id_at(path: str) -> Option<FileId> needs { monodrive.core.Core } {
     let found: Vec<Try<FileId>> = known(.Ids { paths: [path.clone()] }, [])

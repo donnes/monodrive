@@ -131,11 +131,11 @@ priv fn next_item(engine: std.sync.Mutex<Engine>, op: u64) -> bool needs { monod
         .Some(.Over(state)) => { finish_job(engine, op, state); return false }
         .Some(.Item(turn)) => move turn
     }
-    try { let _ = call(.BeginItem { job: op })? } catch { Refused { .. } => {} }
+    ask_only(.BeginItem { job: op })
     let next = turn.go(engine)
     let state: Option<monodrive.core.JobState> = match next { .Done(_) => .None, .Stop(_) => .Some(.Waiting), .Interrupt(_) => .Some(.Interrupted) }
     turn.work.done = .Some(match move next { .Done(done) => move done, .Stop(why) => .Failed(move why), .Interrupt(why) => .Failed(move why) })
-    try { turn.note(engine, if turn.spec.kind is .Download | .Upload { .Now } else { .Later })? } catch { Refused { .. } => {} }
+    let _ = try { turn.note(engine, if turn.spec.kind is .Download | .Upload { .Now } else { .Later })?; true } catch { Refused { .. } => false }
     if state is .Some(ended) { finish_job(engine, op, ended); return false }
     true
 }
@@ -145,8 +145,8 @@ priv fn next_item(engine: std.sync.Mutex<Engine>, op: u64) -> bool needs { monod
 priv fn finish_job(engine: std.sync.Mutex<Engine>, op: u64, state: monodrive.core.JobState) needs { monodrive.core.Core } {
     engine.with { mut e =>
         let record = Record.Finish { op, state }
-        try { e.write(record)? } catch { Refused { .. } => {} }
-        try { let _ = call(.EndJob { job: op })? } catch { Refused { .. } => {} }
+        let _ = try { e.write(record)?; true } catch { Refused { .. } => false }
+        ask_only(.EndJob { job: op })
         e.fold(record.clone())
     }
 }
@@ -486,7 +486,7 @@ priv const FSMONITOR: str = "fsmonitor--daemon.ipc"
 priv fn Turn.remove_worktree(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused } {
     let source = t.work.source.clone()
     let confirmed = t.spec.worktree.clone() ?? { fail Refused { why: "$source: no removal was confirmed." } }
-    let removal = try { monodrive.core.worktree_removal(confirmed.repo, source)? } catch {
+    let removal = try { monodrive.core.inspect_worktree(confirmed.repo, source)? } catch {
         monodrive.core.Failure.Said(why) => fail Refused { why }
         monodrive.core.Failure.Cancelled => fail Refused { why: "$source: Git's answer didn't come." }
     }

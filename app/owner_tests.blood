@@ -27,11 +27,10 @@ priv fn ignored() -> u64 needs { std.sys.Fs, std.test.Asserts } fails { std.sys.
 }
 
 test "a server that hangs up can't end the process, whatever is being written to it" {
-    if std.os.target() is .Linux {
-        provide { std.sys.Host, monodrive.core.Calls } {
-            let desk = monodrive.core.Calls.open()
-            defer monodrive.core.Calls.close(desk)
-            assert ignored()? & 0x1000 != 0
-        }
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let desk = monodrive.core.Calls.open()
+        defer monodrive.core.Calls.close(desk)
+        assert ignored()? & 0x1000 != 0
     }
 }

@@ -44,7 +44,7 @@ fn run() -> u8 needs { monodrive.core.Calls, std.sys.Clock, std.sys.Env, std.sys
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } {
-    try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())? } catch { std.sys.IoError { .. } => {} }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())?; true } catch { std.sys.IoError { .. } => false }
 }
 
 /// Takes ownership of `paths.state`, settles what the last owner left
@@ -78,7 +78,8 @@ priv fn work_through(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>
     loop {
         let op = try { work.recv()? } catch { std.sync.ChannelClosed => return }
         run_job(engine, op)
-        try { let _ = call(.ReleaseServers)?; let _ = call(.Wake)? } catch { Refused { .. } => {} }
+        ask_only(.ReleaseServers)
+        ask_only(.Wake)
     }
 }
 

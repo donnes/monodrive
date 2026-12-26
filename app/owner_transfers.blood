@@ -82,7 +82,7 @@ priv fn left_out(to: str, count: u64) -> str {
 /// conflicts, Trash and undo are the same.
 fn Turn.download(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt } {
     let label = t.work.source.clone()
-    defer { try { let _ = call(.Disconnect { job: t.op })? } catch { Refused { .. } => {} } }
+    defer ask_only(.Disconnect { job: t.op })
     try { t.fetch(engine)? } catch {
         Lost { kind, why } => fail ended(Lost { kind, why }, label)
         Halt.Now(next) => fail Halt.Now(next)
@@ -102,7 +102,7 @@ priv fn Turn.fetch(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { m
     t.connect(engine, from.source)?
     let entry: There = remote(.RemoteLook { job: t.op, at: from.clone(), follow: false })?
     let seen = seen_remote(entry)
-    if t.work.seen is .Some(was) && was != seen { fail Refused { why: changed(label) } }
+    if (t.work.seen ?? seen) != seen { fail Refused { why: changed(label) } }
     t.work.seen = .Some(seen)
     let (to, replacing) = t.claim(join(into, name), label, .None)?
     let tree: Walked = remote(.WalkRemote { job: t.op, at: from })?
@@ -124,7 +124,7 @@ priv fn Turn.fetch(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { m
 /// destination again and starts the item over.
 fn Turn.upload(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt } {
     let source = t.work.source.clone()
-    defer { try { let _ = call(.Disconnect { job: t.op })? } catch { Refused { .. } => {} } }
+    defer ask_only(.Disconnect { job: t.op })
     try { t.send(engine)? } catch {
         Lost { kind, why } => fail ended(Lost { kind, why }, source)
         Halt.Now(next) => fail Halt.Now(next)
@@ -159,7 +159,7 @@ priv fn Turn.send(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { mo
     if t.work.id is .Some(accepted) && accepted != id { fail Refused { why: swapped(source) } }
     let _ = call(.Placeholders { path: source.clone() })?
     let (is_file, seen) = seen_local(source)?
-    if t.work.seen is .Some(was) && was != seen { fail Refused { why: changed(source) } }
+    if (t.work.seen ?? seen) != seen { fail Refused { why: changed(source) } }
     t.work.seen = .Some(seen)
     let name = name_of(source)
     if name == "" || !monodrive.core.whole(name) { fail Refused { why: "$source: has no UTF-8 name to copy it under." } }

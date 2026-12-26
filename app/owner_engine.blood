@@ -589,7 +589,7 @@ priv fn Engine.begin(mut e: Engine, submission: Submission, target: Option<u64>,
 priv fn Engine.end(mut e: Engine, op: u64, title: str, move items: Vec<Item>, move steps: Vec<Step>) -> Outcome needs { monodrive.core.Core } {
     let outcome = Outcome { op, title: title.clone(), items: move items, interrupted: false }
     let record = Record.End { op, outcome: outcome.clone(), steps: move steps }
-    try { e.write(record)? } catch { Refused { .. } => {} }
+    let _ = try { e.write(record)?; true } catch { Refused { .. } => false }
     e.fold(move record)
     outcome
 }

@@ -280,7 +280,7 @@ priv fn Scene.blood(s: Scene, stage: Stage, most: i64, mut said: Vec<str>) -> i6
         defer { let _ = std.sync.Mutex.into_inner(move engine) }
         for i in 0..s.acts.len() {
             if left.with({ left => left.load(.SeqCst) }) < 0 { break }
-            let line = try { s.acts[i].request_line(stage.dir, stage.trash, i)? } catch { Refused { .. } => .None, _ => .None }
+            let line = try { s.acts[i].request_line(stage.dir, stage.trash, i)? } catch { Refused { .. } | std.sys.IoError { .. } | std.sys.Nonzero { .. } => .None }
             let line = line ?? { continue }
             said.push(reply(engine, line, stage.paths))
             work_all(engine)
@@ -579,15 +579,14 @@ test "both owners remove a worktree only at the risk confirmed, and settle any o
 
 // Linux always has a second volume a test may write to.
 test "both owners move between volumes by copying first, and settle any of it with every file" {
-    if std.os.target() is .Linux {
-        provide { std.sys.Host, monodrive.core.Calls } {
-            let far = std.r#test.TempDir.new_in("/dev/shm", "md-")?
-            defer std.r#test.TempDir.close(move far)?
-            let files = "mkdir -p dir/in \"${far.path()}/$$(basename \"$$(dirname @)\")\"; ln -s \"${far.path()}/$$(basename \"$$(dirname @)\")\" far; mkdir -p \"far/.Trashes/$$(id -u)\"; echo a > a; echo x > dir/in/x; echo old > far/a"
-            for choice in ["replace", "keep_both"] {
-                let told = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"move\",\"paths\":[\"@/a\",\"@/dir\"],\"into\":\"@/far\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, 1, true)?
-                assert told.said[1].contains("completed") && told.journal.contains(".monodrive-") && told.tree.contains("files/far/.Trashes")
-            }
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let far = std.r#test.TempDir.new_in("/dev/shm", "md-")?
+        defer std.r#test.TempDir.close(move far)?
+        let files = "mkdir -p dir/in \"${far.path()}/$$(basename \"$$(dirname @)\")\"; ln -s \"${far.path()}/$$(basename \"$$(dirname @)\")\" far; mkdir -p \"far/.Trashes/$$(id -u)\"; echo a > a; echo x > dir/in/x; echo old > far/a"
+        for choice in ["replace", "keep_both"] {
+            let told = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"move\",\"paths\":[\"@/a\",\"@/dir\"],\"into\":\"@/far\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, 1, true)?
+            assert told.said[1].contains("completed") && told.journal.contains(".monodrive-") && told.tree.contains("files/far/.Trashes")
         }
     }
 }
