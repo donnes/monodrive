@@ -5,11 +5,23 @@ pub enum McpAsk {
     Paths
     Open { paths: McpPaths }
     Named { client: Option<str> }
-    Tools
-    Call { name: str, @std.Json(raw: true) arguments: str }
     Local { paths: Vec<str>, tool: str }
-    Keep { tool: str }
+    Keep { tool: str, skip_problems: bool = false }
     Confirm { tool: str, token: str, request_id: Option<str> }
+    Spend { token: str, request_id: Option<str> }
+    Submit { request: monodrive.owner.Request, request_id: Option<str> = .None }
+    Jobs
+    Runs
+    CancelRun { run: u64 }
+    WatchJournal
+    WaitJournal { wait_ms: u64 }
+    Clones { pairs: Vec<Pair<str, str>> }
+    RemoteRename { qualified: str, name: str }
+    RemoteMkdir { qualified: str }
+    OpenEdit { path: str }
+    RenderImage { source: str, steps: Vec<monodrive.McpEditStep>, extension: str }
+    RenderVideo { source: str, steps: Vec<monodrive.McpVideoClip>, extension: str }
+    DiscardEdit { path: str }
     Connected { ids: Vec<str> }
     Find { name: str, limit: u64 }
     SearchIndex { query: str, limit: u64 }
@@ -56,10 +68,6 @@ pub fn settled<T>(move tried: Tried<T>) -> T fails { monodrive.ToolError } {
         .Refused { error } => { fail move error }
     }
 }
-
-/// What carrying out a dry run's plan did, in words and as a change's data.
-@derive(std.Json)
-pub struct Ran { text: str, @std.Json(raw: true) change: str }
 
 @derive(std.Json)
 pub struct KeptCommandValue { name: str, paths: Vec<str> }
@@ -118,16 +126,6 @@ pub fn open_session(paths: McpPaths) needs { Core } fails { Failure } { let _ = 
 /// The name the agent's client gave, which its changes go under.
 pub fn name_session(client: Option<str>) needs { Core } fails { Failure } { let _ = Core.ask(.Mcp { ask: .Named { client: client.clone() } })? }
 
-/// Every tool that hasn't moved, in the order agents see them.
-pub fn tools_in_core() -> Vec<ToolListed> needs { Core } fails { Failure } { mcp(.Tools)? }
-
-/// `tools/call`'s result from a tool that hasn't moved, or `None` when there's
-/// no such tool.
-pub fn call_tool(name: str, arguments: str) -> Option<str> needs { Core } fails { Failure } {
-    let said = std.text.from_utf8(Core.ask(.Mcp { ask: .Call { name: name.clone(), arguments: arguments.clone() } })?) ?? { fail .Said(UNREADABLE) }
-    if said == "null" { .None } else { .Some(said) }
-}
-
 /// The local files `paths` name, for `tool`, which works on no others.
 pub fn local_paths(paths: Vec<str>, tool: str) -> Tried<Vec<str>> needs { Core } fails { Failure } {
     mcp(.Local { paths: paths.clone(), tool: tool.clone() })?
@@ -137,10 +135,75 @@ pub fn local_paths(paths: Vec<str>, tool: str) -> Tried<Vec<str>> needs { Core }
 /// answers with the token that carries it out once, within 10 minutes.
 pub fn keep_plan(tool: str) -> str needs { Core } fails { Failure } { mcp(.Keep { tool: tool.clone() })? }
 
-/// Carries out what a dry run of `tool` kept under `token`, for the session's
-/// agent.
-pub fn confirm_plan(tool: str, token: str, request_id: Option<str>) -> Tried<Ran> needs { Core } fails { Failure } {
+/// Like `keep_plan`, setting `skip_problems` on a held batch rename.
+pub fn keep_plan_with(tool: str, skip_problems: bool) -> str needs { Core } fails { Failure } {
+    mcp(.Keep { tool: tool.clone(), skip_problems })?
+}
+
+/// Submits what a dry run of `tool` kept under `token`, without spending the
+/// token yet.
+pub fn confirm_held(tool: str, token: str, request_id: Option<str>) -> Tried<monodrive.owner.Outcome> needs { Core } fails { Failure } {
     mcp(.Confirm { tool: tool.clone(), token: token.clone(), request_id: request_id.clone() })?
+}
+
+/// Marks the plan under `token` as spent.
+pub fn spend_plan(token: str, request_id: Option<str>) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Mcp { ask: .Spend { token: token.clone(), request_id: request_id.clone() } })?
+}
+
+/// Submits an operation owner request for this session's agent.
+pub fn session_submit(request: monodrive.owner.Request, request_id: Option<str>) -> Tried<monodrive.owner.Outcome> needs { Core } fails { Failure } {
+    mcp(.Submit { request: request.clone(), request_id: request_id.clone() })?
+}
+
+/// Lists the owner's jobs for this session.
+pub fn session_jobs() -> Tried<Vec<monodrive.owner.Job>> needs { Core } fails { Failure } { mcp(.Jobs)? }
+
+/// Lists the owner's saved-command runs for this session.
+pub fn session_runs() -> Tried<Vec<WireRun>> needs { Core } fails { Failure } { mcp(.Runs)? }
+
+/// Cancels a saved-command run.
+pub fn session_cancel_run(run: u64) -> Tried<Option<bool>> needs { Core } fails { Failure } { mcp(.CancelRun { run })? }
+
+/// Arms a watcher on the owner's journal before checking jobs.
+pub fn session_watch_journal() -> bool needs { Core } fails { Failure } { mcp(.WatchJournal)? }
+
+/// Waits up to `wait_ms` ms for the owner's journal to change.
+pub fn session_wait_journal(wait_ms: u64) -> bool needs { Core } fails { Failure } { mcp(.WaitJournal { wait_ms })? }
+
+/// Whether copying each `(from, into)` pair shares blocks.
+pub fn session_clones(pairs: Vec<Pair<str, str>>) -> Vec<bool> needs { Core } fails { Failure } {
+    mcp(.Clones { pairs: pairs.clone() })?
+}
+
+/// Renames `qualified` on its SSH server to `name`.
+pub fn session_remote_rename(qualified: str, name: str) -> Tried<Pair<str, str>> needs { Core } fails { Failure } {
+    mcp(.RemoteRename { qualified: qualified.clone(), name: name.clone() })?
+}
+
+/// Creates `qualified` on its SSH server.
+pub fn session_remote_mkdir(qualified: str) -> Tried<str> needs { Core } fails { Failure } {
+    mcp(.RemoteMkdir { qualified: qualified.clone() })?
+}
+
+/// Reads the file stamp an edit starts from.
+pub fn open_edit(path: str) -> Tried<monodrive.owner.Opened> needs { Core } fails { Failure } {
+    mcp(.OpenEdit { path: path.clone() })?
+}
+
+/// Draws an edited picture into a hidden prepared file beside `source`.
+pub fn render_image(source: str, steps: Vec<monodrive.McpEditStep>, extension: str) -> Tried<str> needs { Core } fails { Failure } {
+    mcp(.RenderImage { source: source.clone(), steps: steps.clone(), extension: extension.clone() })?
+}
+
+/// Exports an edited video into a hidden prepared file beside `source`.
+pub fn render_video(source: str, steps: Vec<monodrive.McpVideoClip>, extension: str) -> Tried<str> needs { Core } fails { Failure } {
+    mcp(.RenderVideo { source: source.clone(), steps: steps.clone(), extension: extension.clone() })?
+}
+
+/// Removes a hidden prepared edit file that wasn't moved into place.
+pub fn discard_edit(path: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Mcp { ask: .DiscardEdit { path: path.clone() } })?
 }
 
 /// Which of the SSH servers `ids` the session has open.

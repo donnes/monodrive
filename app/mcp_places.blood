@@ -120,7 +120,7 @@ priv struct ForgetServerArgs {
 
 fn list_places_tool() -> ToolSpec {
     ToolSpec {
-        after: "suggest_names", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<ListPlacesArgs>(), output: Shaped.shape<PlacesSaid>()
         description: "The sidebar's favorite folders, the mounted volumes with free space, the cloud folders with iCloud Drive's free space, and the saved servers: smb:// addresses and SSH servers by id. Reads no contents and connects to no server."
     }
@@ -128,7 +128,7 @@ fn list_places_tool() -> ToolSpec {
 
 fn pin_tool() -> ToolSpec {
     ToolSpec {
-        after: "list_places", profile: .All, hints: ToolHints { idempotent: true }
+        profile: .All, hints: ToolHints { idempotent: true }
         input: Shaped.shape<PinArgs>(), output: Shaped.shape<DoneSaid>()
         description: "Add a folder to the sidebar's favorites, or move one there to position at (0 is first). Changes no files."
     }
@@ -136,7 +136,7 @@ fn pin_tool() -> ToolSpec {
 
 fn unpin_tool() -> ToolSpec {
     ToolSpec {
-        after: "pin", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        profile: .All, hints: ToolHints { destructive: true, idempotent: true }
         input: Shaped.shape<UnpinArgs>(), output: Shaped.shape<DoneSaid>()
         description: "Remove a folder from the sidebar's favorites. The folder stays."
     }
@@ -144,7 +144,7 @@ fn unpin_tool() -> ToolSpec {
 
 fn eject_tool() -> ToolSpec {
     ToolSpec {
-        after: "unpin", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        profile: .All, hints: ToolHints { destructive: true, idempotent: true }
         input: Shaped.shape<EjectArgs>(), output: Shaped.shape<DoneSaid>()
         description: "Eject or unmount the volume at path, as Finder does. Refuses the startup disk, an internal disk's volume on Linux, one a Monodrive job is using, and one the system says is busy; never forces."
     }
@@ -152,7 +152,7 @@ fn eject_tool() -> ToolSpec {
 
 fn connect_tool() -> ToolSpec {
     ToolSpec {
-        after: "eject", profile: .All, hints: ToolHints { idempotent: true, open_world: true }
+        profile: .All, hints: ToolHints { idempotent: true, open_world: true }
         input: Shaped.shape<ConnectArgs>(), output: Shaped.shape<ConnectedSaid>()
         description: "Mount an smb:// share, or say where it's mounted, and save its address. An sftp://host/folder address saves an SSH server once it connects, browsed as id:/path. Uses credentials macOS and ssh already have; takes no password."
     }
@@ -160,7 +160,7 @@ fn connect_tool() -> ToolSpec {
 
 fn disconnect_tool() -> ToolSpec {
     ToolSpec {
-        after: "connect", profile: .All, hints: ToolHints { destructive: true, idempotent: true, open_world: true }
+        profile: .All, hints: ToolHints { destructive: true, idempotent: true, open_world: true }
         input: Shaped.shape<DisconnectArgs>(), output: Shaped.shape<DoneSaid>()
         description: "Unmount an smb:// share, or end this session's connection to an SSH server by id. Never forces."
     }
@@ -168,7 +168,7 @@ fn disconnect_tool() -> ToolSpec {
 
 fn add_server_tool() -> ToolSpec {
     ToolSpec {
-        after: "disconnect", profile: .All, hints: ToolHints {}
+        profile: .All, hints: ToolHints {}
         input: Shaped.shape<AddServerArgs>(), output: Shaped.shape<AddedSaid>()
         description: "Save an SSH server to browse as id:/path: a host, user@host or an alias in the user's ssh config. Doesn't connect. A server that needs a password reports auth_required."
     }
@@ -176,7 +176,7 @@ fn add_server_tool() -> ToolSpec {
 
 fn forget_server_tool() -> ToolSpec {
     ToolSpec {
-        after: "add_server", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        profile: .All, hints: ToolHints { destructive: true, idempotent: true }
         input: Shaped.shape<ForgetServerArgs>(), output: Shaped.shape<DoneSaid>()
         description: "Forget a saved smb:// address or SSH server id. A mounted share stays mounted; nothing on the server changes."
     }
@@ -296,10 +296,6 @@ fn run_eject(args: EjectArgs) -> ToolReply needs { core.Core } fails { ToolError
     let path = OwnTool.Eject.local([args.path.clone()])?[0].clone()
     let done = core.settled(core.session_eject(path)?)?
     ToolReply.new("$done\n", DoneSaid { name: path })
-}
-
-priv fn check_may(what: str) needs { core.Core } fails { ToolError, core.Failure } {
-    let _ = core.settled(core.session_may(what)?)?
 }
 
 fn run_connect(args: ConnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {

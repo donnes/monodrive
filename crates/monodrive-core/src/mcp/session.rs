@@ -1,17 +1,20 @@
 //! What a session's tools share: its connections, its index once started,
 //! and the plans its dry runs kept.
 
-use super::contract::{self, Code, JobView, Method, Page, Reply, ToolError};
+#[cfg(feature = "rules")]
+use super::contract::{self, JobView, Method, Reply};
+use super::contract::{Code, Page, ToolError};
+#[cfg(feature = "rules")]
 use super::tools;
 use crate::Origin;
-use crate::disk::FileId;
+use crate::disk::{FileId, Watch};
 use crate::entries::{self, Entry};
 use crate::index::{self, Index, Status};
 #[cfg(feature = "rules")]
 use crate::localsend::{self, Device};
+use crate::ops::{self, Job, Request};
 #[cfg(feature = "rules")]
-use crate::ops::organize;
-use crate::ops::{self, Job, Request, rename};
+use crate::ops::{organize, rename};
 use crate::places;
 use crate::remote::{self, Connection, Connections, RemoteError, RemotePath};
 #[cfg(feature = "rules")]
@@ -21,18 +24,26 @@ use crate::user_commands::Run;
 use crate::volumes::{self, Volume};
 #[cfg(feature = "rules")]
 use crate::worktrees::Git;
+#[cfg(feature = "rules")]
 use serde_json::Value;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a call may hold its reply for a job.
+#[cfg(feature = "rules")]
 const MOST_WAIT: u64 = 60;
 
 /// How many previews a session keeps, and for how long.
 const PREVIEWS_KEPT: usize = 16;
 const PREVIEW_LIFE: Duration = Duration::from_secs(600);
+
+struct JournalWatch {
+    _watch: Watch,
+    told: Receiver<()>,
+}
 
 pub struct Session {
     /// Started on the first tool that needs it, so connecting an agent
@@ -67,6 +78,8 @@ pub struct Session {
     nearby: Vec<Device>,
     /// The folder `list_dir` last read whole, for the pages after its first.
     listed: Option<Listed>,
+    /// Watches the owner's journal so job waits wake on events, never a clock.
+    journal: Option<JournalWatch>,
 }
 
 /// A folder as `list_dir` read it, and how, when it was the item `id` and its
@@ -92,6 +105,7 @@ struct Kept {
 /// A plan a dry run showed, kept for the confirm that runs exactly it.
 #[derive(Clone)]
 pub(super) enum Preview {
+    #[cfg(feature = "rules")]
     Rename {
         paths: Vec<PathBuf>,
         rule: rename::Rule,
@@ -137,6 +151,7 @@ impl Session {
             #[cfg(feature = "rules")]
             nearby: Vec::new(),
             listed: None,
+            journal: None,
         }
     }
 
@@ -147,6 +162,7 @@ impl Session {
 
     /// `tools/call`'s result for the tool `name`, or `None` when there's no
     /// such tool here.
+    #[cfg(feature = "rules")]
     pub fn call(&mut self, name: &str, arguments: Value) -> Option<Value> {
         let tool = tools::TOOLS.iter().find(|tool| tool.name == name)?;
         Some(tools::answer(tool.run(self, arguments)))
@@ -219,7 +235,7 @@ impl Session {
     }
 
     /// Runs a change through the operation owner.
-    pub(super) fn submit(
+    pub fn submit(
         &mut self,
         request: Request,
         request_id: Option<&str>,
@@ -228,8 +244,44 @@ impl Session {
         Ok(self.ops.submit_as(request_id, origin, request)?)
     }
 
+    /// Arms a watcher on the owner's journal and drains stale events, before
+    /// reading jobs so no write between the two is missed.
+    pub fn watch_journal(&mut self) -> bool {
+        if self.journal.is_none() {
+            let (tell, told) = std::sync::mpsc::channel();
+            if let Ok(_watch) = self.ops.watch(move || {
+                let _ = tell.send(());
+            }) {
+                self.journal = Some(JournalWatch { _watch, told });
+            }
+        }
+        if let Some(journal) = &self.journal {
+            while journal.told.try_recv().is_ok() {}
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Waits for the owner's journal to change, up to `wait_ms` milliseconds.
+    pub fn wait_journal(&mut self, wait_ms: u64) -> bool {
+        let Some(journal) = &self.journal else {
+            return false;
+        };
+        if journal
+            .told
+            .recv_timeout(Duration::from_millis(wait_ms))
+            .is_err()
+        {
+            return false;
+        }
+        while journal.told.try_recv().is_ok() {}
+        true
+    }
+
     /// A change the owner makes at once. The call fails only when no item
     /// changed; otherwise each item says how it went.
+    #[cfg(feature = "rules")]
     pub(super) fn change(
         &mut self,
         request: Request,
@@ -252,6 +304,7 @@ impl Session {
 
     /// Queues a job, waits up to `wait_seconds` for it to end, and replies
     /// with where it's got.
+    #[cfg(feature = "rules")]
     pub(super) fn queue(
         &mut self,
         request: Request,
@@ -263,6 +316,7 @@ impl Session {
     }
 
     /// The job `id`, once it ends or `wait_seconds` pass, whichever is first.
+    #[cfg(feature = "rules")]
     pub(super) fn job_reply(
         &mut self,
         id: u64,
@@ -275,6 +329,7 @@ impl Session {
 
     /// Waits on the owner's journal, which it writes as each item ends,
     /// never on a clock.
+    #[cfg(feature = "rules")]
     fn wait(&mut self, id: u64, wait_seconds: u64) -> Result<Job, ToolError> {
         let deadline = Instant::now() + Duration::from_secs(wait_seconds.min(MOST_WAIT));
         let (tell, told) = std::sync::mpsc::channel();
@@ -305,6 +360,7 @@ impl Session {
     }
 
     /// Refuses before anything is written when agents may not change files.
+    #[cfg(feature = "rules")]
     pub(super) fn can_change(&self) -> Result<(), ToolError> {
         self.may("change files")
     }
@@ -343,6 +399,28 @@ impl Session {
         self.remote.disconnect(id)
     }
 
+    /// Renames `qualified` on its SSH server to `name`.
+    pub fn remote_rename(
+        &self,
+        qualified: &str,
+        name: &str,
+    ) -> Result<(String, String), ToolError> {
+        let (open, at) = self.remote_at(qualified)?;
+        let to = at
+            .parent()
+            .ok_or_else(|| ToolError::invalid(format!("{at} has no name to change.")))?
+            .join(name)?;
+        open.rename(&at, &to)?;
+        Ok((at.to_string(), to.to_string()))
+    }
+
+    /// Creates the folder `qualified` on its SSH server.
+    pub fn remote_mkdir(&self, qualified: &str) -> Result<String, ToolError> {
+        let (open, at) = self.remote_at(qualified)?;
+        open.mkdir(&at)?;
+        Ok(at.to_string())
+    }
+
     /// Starts the saved command `name` on `paths` for this session's agent.
     pub(super) fn run_command(
         &mut self,
@@ -353,15 +431,15 @@ impl Session {
         Ok(self.ops.run_command(origin, name, paths)?)
     }
 
-    pub(super) fn jobs(&mut self) -> Result<Vec<Job>, ToolError> {
+    pub fn jobs(&mut self) -> Result<Vec<Job>, ToolError> {
         Ok(self.ops.jobs()?)
     }
 
-    pub(super) fn runs(&mut self) -> Result<Vec<Run>, ToolError> {
+    pub fn runs(&mut self) -> Result<Vec<Run>, ToolError> {
         Ok(self.ops.runs()?)
     }
 
-    pub(super) fn cancel_run(&mut self, run: u64) -> Result<(), ToolError> {
+    pub fn cancel_run(&mut self, run: u64) -> Result<(), ToolError> {
         Ok(self.ops.cancel_run(run)?)
     }
 
@@ -469,15 +547,14 @@ impl Session {
         self.keep(Preview::Held { tool, request })
     }
 
-    /// Carries out what the dry run of `tool` held under `token`, and says so
-    /// in words and as data. It stays held when the owner refuses it whole,
-    /// such as while agents may not change files.
-    pub fn confirm(
+    /// Submits what the dry run of `tool` held under `token`, without marking
+    /// it spent yet so a failed job doesn't spend the plan.
+    pub fn confirm_held(
         &mut self,
         tool: &str,
         token: &str,
         request_id: Option<&str>,
-    ) -> Result<(String, contract::Change), ToolError> {
+    ) -> Result<ops::Outcome, ToolError> {
         let request = match self.kept(token, request_id)? {
             Preview::Held {
                 tool: held,
@@ -485,9 +562,12 @@ impl Session {
             } if held == tool => request,
             _ => return Err(ToolError::invalid("That token is another tool's plan.")),
         };
-        let done = self.change(request, request_id)?;
+        self.submit(request, request_id)
+    }
+
+    /// Marks the plan under `token` as run by `request_id`.
+    pub fn spend(&mut self, token: &str, request_id: Option<&str>) {
         self.spent(token, request_id);
-        Ok((done.text, done.data))
     }
 
     pub fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
@@ -600,6 +680,7 @@ impl Session {
 
 /// How a finished copy's data was written. Copies to or from a server
 /// never clone; moves and archives aren't copies.
+#[cfg(feature = "rules")]
 fn method(job: &Job, source: &Path) -> Option<Method> {
     match job.kind {
         ops::JobKind::Copy if ops::clones(source, &job.into) => Some(Method::Clone),

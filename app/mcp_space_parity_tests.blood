@@ -6,6 +6,8 @@ enum Step {
     Say(str)
     /// Another process writes the file `at` meanwhile.
     Write { at: str, text: str }
+    /// Runs a shell script in the made-up folder, e.g. to reset files between sessions.
+    Shell(str)
 }
 
 fn tool_step(name: str, arguments: str) -> Step { .Say(call_line(name, arguments)) }
@@ -34,7 +36,7 @@ priv fn hear(reply: str, mut token: str, mut said: Vec<str>) {
 
 /// What the Rust server, or Blood's, says at each step, over an operation
 /// owner of its own. The steps leave the files as they found them.
-priv fn MadeUp.session(m: MadeUp, blood: bool, steps: Vec<Step>) -> Vec<str> needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+priv fn MadeUp.session(m: MadeUp, blood: bool, steps: Vec<Step>) -> Vec<str> needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let own = MadeUp { state: "${m.state}-${if blood { "blood" } else { "rust" }}-${std.sys.Clock.now()}", ..m.clone() }
     let setup = "${own.state}.json"
     std.sys.write_text(setup, std.json.encode(own))?
@@ -53,6 +55,7 @@ priv fn MadeUp.session(m: MadeUp, blood: bool, steps: Vec<Step>) -> Vec<str> nee
             for step in steps {
                 match step {
                     .Write { at, text } => m.file(at, text)?
+                    .Shell(script) => m.shell(script)?
                     .Say(line) => {
                         let reply = session.handle(line.replace("TOKEN", token)) ?? Option.Some("the session ended")
                         hear(reply ?? "no reply", mut token, mut said)
@@ -66,6 +69,7 @@ priv fn MadeUp.session(m: MadeUp, blood: bool, steps: Vec<Step>) -> Vec<str> nee
         for step in steps {
             match step {
                 .Write { at, text } => m.file(at, text)?
+                .Shell(script) => m.shell(script)?
                 .Say(line) => {
                     std.sys.IoChild.write_all(mut server, std.bytes.of_str("${line.replace("TOKEN", token)}\n").view_of())?
                     hear(next_line(mut server)?, mut token, mut said)
@@ -77,7 +81,7 @@ priv fn MadeUp.session(m: MadeUp, blood: bool, steps: Vec<Step>) -> Vec<str> nee
 }
 
 /// What Blood's server says at each step, and where the Rust one's differs.
-fn MadeUp.converse(m: MadeUp, steps: Vec<Step>) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+fn MadeUp.converse(m: MadeUp, steps: Vec<Step>) -> Compared needs { core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let rust = m.session(false, steps)?
     let blood = m.session(true, steps)?
     Compared { differ: compared(rust, blood), said: move blood }

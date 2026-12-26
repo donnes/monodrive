@@ -8,11 +8,21 @@ enum Shape {
     /// A whole number, by the name serde has for its type, and its limits.
     /// `most` is 0 for none.
     Count { of: str, least: u64, most: u64 }
+    /// A signed integer, by the name serde has for its type.
+    Signed { of: str }
+    /// A JSON number.
+    Float
+    /// A fixed string constant (a tagged enum's tag).
+    Const { value: str }
     List(Vec<Shape>)
+    /// A fixed-length array, such as `[f64; 2]` or `[f64; 4]`.
+    Fixed { of: Vec<Shape>, len: u64 }
     /// Left out when there's none.
     Maybe(Vec<Shape>)
-    Choice { about: str, of: Vec<str> }
+    Choice { about: str, of: Vec<str>, nullable: bool = true, serde_of: Vec<str> = [] }
     Record { about: str, fields: Vec<ShapeField> }
+    /// An internally tagged enum (`#[serde(tag = "type")]`).
+    OneOf { about: str, called: str, tag: str, variants: Vec<Shape> }
 }
 
 /// `default` is the JSON an absent argument reads as. `optional` says it has one
@@ -39,6 +49,8 @@ struct ShapedAttrs {
 
 impl Shaped for str { fn shape() -> Shape { .Text } }
 impl Shaped for bool { fn shape() -> Shape { .Flag } }
+impl Shaped for i32 { fn shape() -> Shape { .Signed { of: "i32" } } }
+impl Shaped for f64 { fn shape() -> Shape { .Float } }
 impl Shaped for u16 { fn shape() -> Shape { .Count { of: "u16", least: 0, most: 65_535 } } }
 impl Shaped for u64 { fn shape() -> Shape { .Count { of: "u64", least: 0, most: 0 } } }
 impl<T: Shaped> Shaped for Vec<T> { fn shape() -> Shape { .List([Shaped.shape<T>()]) } }
@@ -136,7 +148,7 @@ fn output_schema(shape: Shape) -> str {
 priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: str, top: bool, input: bool, maybe: bool = false) {
     if shape is .Maybe(of) { write_schema(mut w, of[0], about, default, top, input, true); return }
     w.begin_object()
-    let own = match shape { .Choice { about: doc, .. } | .Record { about: doc, .. } => doc.clone(), _ => "" }
+    let own = match shape { .Choice { about: doc, .. } | .Record { about: doc, .. } | .OneOf { about: doc, .. } => doc.clone(), _ => "" }
     let said = if about != "" { about.clone() } else { own }
     if said != "" && !top { w.field_str("description", said) }
     match shape {
@@ -147,11 +159,21 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
             w.field_u64("minimum", least)
             if most > 0 { w.field_u64("maximum", most) }
         }
+        .Signed { .. } => w.field_str("type", "integer")
+        .Float => w.field_str("type", "number")
+        .Const { value } => { w.field_str("const", value); w.field_str("type", "string") }
         .List(of) => { w.field_str("type", "array"); w.key("items"); write_schema(mut w, of[0], "", "", false, input) }
-        .Choice { of, .. } => {
+        .Fixed { of, len } => {
+            w.field_str("type", "array")
+            w.key("items")
+            write_schema(mut w, of[0], "", "", false, input)
+            w.field_u64("minItems", len)
+            w.field_u64("maxItems", len)
+        }
+        .Choice { of, nullable, .. } => {
             w.field_str("type", "string")
             let names: Vec<Option<str>> = of.map { name => Option.Some(name.clone()) }
-            if maybe { names.push(.None) }
+            if maybe && nullable { names.push(.None) }
             w.field("enum", names)
         }
         .Record { fields, .. } => {
@@ -166,7 +188,13 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
             }
             w.end_object()
             if !required.is_empty() && !(top && !input) { w.field("required", required) }
-            if input { w.field_bool("additionalProperties", false) }
+            if input && top { w.field_bool("additionalProperties", false) }
+        }
+        .OneOf { variants, .. } => {
+            w.key("oneOf")
+            w.begin_array()
+            for variant in variants { write_schema(mut w, variant, "", "", false, input, false) }
+            w.end_array()
         }
         .Maybe(_) => {}
     }
@@ -176,35 +204,71 @@ priv fn write_schema(mut w: std.json.Writer, shape: Shape, about: str, default: 
 
 priv fn ShapeField.needed(field: ShapeField, input: bool) -> bool { !(field.shape is .Maybe(_)) && !(input && (field.default != "" || field.optional)) }
 
+priv fn variant_tag(variant: Shape, tag: str) -> str {
+    if variant is .Record { fields, .. } {
+        for field in fields {
+            if field.name == tag && field.shape is .Const { value } { return value.clone() }
+        }
+    }
+    ""
+}
+
 /// Why `value` doesn't fit, in the words agents already get from serde, which
 /// call it `called`.
-fn Shape.misfit(shape: Shape, value: std.json.Value, called: str) -> Option<str> {
+fn Shape.misfit(shape: Shape, value: std.json.Value, called: str, strict: bool = true) -> Option<str> {
     match shape {
         .Text => if value.is_str() { .None } else { wrong_type(value, "a string") }
         .Flag => if value.is_bool() { .None } else { wrong_type(value, "a boolean") }
         .Count { of: number, .. } => if value.as_u64() is .Some(n) && (number != "u32" || n <= 4_294_967_295) { .None }
             else if value.as_u64().is_some() || value.as_i64().is_some() { .Some("invalid value: ${found(value)}, expected $number") }
             else { wrong_type(value, number) }
-        .Maybe(of) => if value.is_null() { .None } else { of[0].misfit(value, called) }
+        .Signed { of: number } => if value.as_i64() is .Some(n) && (number != "i32" || (n >= -2_147_483_648 && n <= 2_147_483_647)) { .None }
+            else if value.as_u64().is_some() || value.as_i64().is_some() { .Some("invalid value: ${found(value)}, expected $number") }
+            else { wrong_type(value, number) }
+        .Float => if value is .Number { .. } { .None } else { wrong_type(value, "f64") }
+        .Const { value: want } => if value.as_str() == .Some(want.clone()) { .None } else { wrong_type(value, "a string") }
+        .Maybe(of) => if value.is_null() { .None } else { of[0].misfit(value, called, strict) }
         .List(of) => {
             if !value.is_array() { return wrong_type(value, "a sequence") }
-            for i in 0..value.len() { if value.at_view(i) is .Some(item) && of[0].misfit(item, called) is .Some(why) { return .Some(why) } }
+            for i in 0..value.len() { if value.at_view(i) is .Some(item) && of[0].misfit(item, called, false) is .Some(why) { return .Some(why) } }
             .None
         }
-        .Choice { of, .. } => {
+        .Fixed { of, len } => {
+            if !value.is_array() { return wrong_type(value, "an array of length $len") }
+            if value.len() != len { return .Some("invalid length ${value.len()}, expected an array of length $len") }
+            for i in 0..value.len() { if value.at_view(i) is .Some(item) && of[0].misfit(item, called, false) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Choice { of, serde_of, .. } => {
             if value is .Object { keys, .. } && keys.len() != 1 { return .Some("invalid value: map, expected map with a single key") }
             let .Some(name) = value.as_str() else { return wrong_type(value, "string or map") }
-            if of.contains(name) { .None } else { .Some("unknown variant `$name`, ${expected(of)}") }
+            let names = if serde_of.is_empty() { of } else { serde_of }
+            if names.contains(name) { .None } else { .Some("unknown variant `$name`, ${expected(names)}") }
         }
         .Record { fields, .. } => {
             let .Object { keys, values } = value else { return wrong_type(value, "struct $called") }
             for i in 0..keys.len() {
                 let field: Option<ShapeField> = for field in fields { if field.name == keys[i] { break .Some(field.clone()) } } else { .None }
-                let .Some(known) = field else { return .Some("unknown field `${keys[i]}`, ${expected(fields.map { field => field.name.clone() })}") }
-                if known.shape.misfit(values[i], known.name) is .Some(why) { return .Some(why) }
+                let .Some(known) = field else {
+                    if strict { return .Some("unknown field `${keys[i]}`, ${expected(fields.map { field => field.name.clone() })}") }
+                    continue
+                }
+                if known.shape.misfit(values[i], known.name, false) is .Some(why) { return .Some(why) }
             }
             for field in fields { if field.needed(true) && value.get_view(field.name).is_none() { return .Some("missing field `${field.name}`") } }
             .None
+        }
+        .OneOf { called: enum_name, tag, variants, .. } => {
+            if !value.is_object() { return wrong_type(value, "internally tagged enum $enum_name") }
+            let .Some(tag_val) = value.get_view(tag) else { return .Some("missing field `$tag`") }
+            let .Some(tag_str) = tag_val.as_str() else { return wrong_type(tag_val, "a string") }
+            let names: Vec<str> = []
+            for variant in variants {
+                let name = variant_tag(variant, tag)
+                if name == tag_str { return variant.misfit(value, enum_name, false) }
+                names.push(move name)
+            }
+            .Some("unknown variant `$tag_str`, ${expected(names)}")
         }
     }
 }

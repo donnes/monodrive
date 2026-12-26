@@ -1,0 +1,261 @@
+namespace monodrive
+
+/// In pixels of the picture as earlier steps left it, from its top left.
+@derive(std.Json, Shaped, Copy)
+pub struct McpEditRect { x: f64, y: f64, width: f64, height: f64 }
+
+/// One edit, applied to what the ones before it left.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum McpEditStep {
+    Crop { rect: McpEditRect }
+    Rotate { quarter_turns: i32 }
+    Flip { vertical: bool = false }
+    Pen { points: Vec<Vec<f64>>, color: Vec<f64> = [0.9, 0.2, 0.15, 1.0], width: f64 = 6.0, rotation: f64 = 0.0 }
+    Highlighter { points: Vec<Vec<f64>>, color: Vec<f64> = [1.0, 0.85, 0.1, 0.4], width: f64 = 24.0, rotation: f64 = 0.0 }
+    Arrow { from: Vec<f64>, to: Vec<f64>, color: Vec<f64> = [0.9, 0.2, 0.15, 1.0], width: f64 = 6.0 }
+    Rectangle { rect: McpEditRect, color: Vec<f64> = [0.9, 0.2, 0.15, 1.0], width: f64 = 6.0, rotation: f64 = 0.0 }
+    Ellipse { rect: McpEditRect, color: Vec<f64> = [0.9, 0.2, 0.15, 1.0], width: f64 = 6.0, rotation: f64 = 0.0 }
+    Text { at: Vec<f64>, text: str, size: f64 = 36.0, color: Vec<f64> = [0.9, 0.2, 0.15, 1.0], @std.Json(omit_empty: true) wrap: Option<f64> = .None, rotation: f64 = 0.0 }
+    Redact { rect: McpEditRect, rotation: f64 = 0.0 }
+}
+
+/// One edit. Crop and rotate apply in order, in the video's picture as it plays.
+@derive(std.Json, Copy)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum McpVideoClip {
+    Trim { start: f64, end: f64 }
+    Crop { rect: McpEditRect }
+    Rotate { quarter_turns: i32 }
+    Mute
+}
+
+priv fn point_shape() -> Shape { .Fixed { of: [.Float], len: 2 } }
+priv fn color_shape() -> Shape { .Fixed { of: [.Float], len: 4 } }
+priv fn rotation_field() -> ShapeField {
+    ShapeField { name: "rotation", about: "Degrees clockwise about its center.", shape: .Float, optional: true }
+}
+
+impl Shaped for McpEditStep {
+    fn shape() -> Shape {
+        let red = "[0.9,0.2,0.15,1.0]"
+        let yellow = "[1.0,0.85,0.1,0.4]"
+        .OneOf {
+            about: "One edit, applied to what the ones before it left."
+            called: "Step", tag: "type"
+            variants: [
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "crop" } }
+                        ShapeField { name: "rect", about: "", shape: Shaped.shape<McpEditRect>() }
+                    ]
+                }
+                .Record {
+                    about: "Clockwise."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "rotate" } }
+                        ShapeField { name: "quarter_turns", about: "", shape: Shaped.shape<i32>() }
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "flip" } }
+                        ShapeField { name: "vertical", about: "", shape: .Flag, default: "false" }
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "pen" } }
+                        ShapeField { name: "points", about: "", shape: .List([point_shape()]) }
+                        ShapeField { name: "color", about: "", shape: color_shape(), default: red.clone() }
+                        ShapeField { name: "width", about: "", shape: .Float, default: "6.0" }
+                        rotation_field()
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "highlighter" } }
+                        ShapeField { name: "points", about: "", shape: .List([point_shape()]) }
+                        ShapeField { name: "color", about: "", shape: color_shape(), default: yellow }
+                        ShapeField { name: "width", about: "", shape: .Float, default: "24.0" }
+                        rotation_field()
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "arrow" } }
+                        ShapeField { name: "from", about: "", shape: point_shape() }
+                        ShapeField { name: "to", about: "", shape: point_shape() }
+                        ShapeField { name: "color", about: "", shape: color_shape(), default: red.clone() }
+                        ShapeField { name: "width", about: "", shape: .Float, default: "6.0" }
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "rectangle" } }
+                        ShapeField { name: "rect", about: "", shape: Shaped.shape<McpEditRect>() }
+                        ShapeField { name: "color", about: "", shape: color_shape(), default: red.clone() }
+                        ShapeField { name: "width", about: "", shape: .Float, default: "6.0" }
+                        rotation_field()
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "ellipse" } }
+                        ShapeField { name: "rect", about: "", shape: Shaped.shape<McpEditRect>() }
+                        ShapeField { name: "color", about: "", shape: color_shape(), default: red.clone() }
+                        ShapeField { name: "width", about: "", shape: .Float, default: "6.0" }
+                        rotation_field()
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "text" } }
+                        ShapeField { name: "at", about: "", shape: point_shape() }
+                        ShapeField { name: "text", about: "", shape: .Text }
+                        ShapeField { name: "size", about: "", shape: .Float, default: "36.0" }
+                        ShapeField { name: "color", about: "", shape: color_shape(), default: red }
+                        ShapeField { name: "wrap", about: "Where lines wrap, in pixels. Without it they wrap at the picture's right edge.", shape: .Maybe([.Float]) }
+                        rotation_field()
+                    ]
+                }
+                .Record {
+                    about: "Solid black, since a blur can be reversed. Saving then strips the metadata, as an embedded thumbnail can show what's hidden."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "redact" } }
+                        ShapeField { name: "rect", about: "", shape: Shaped.shape<McpEditRect>() }
+                        rotation_field()
+                    ]
+                }
+            ]
+        }
+    }
+}
+
+impl Shaped for McpVideoClip {
+    fn shape() -> Shape {
+        .OneOf {
+            about: "One edit. Crop and rotate apply in order, in the video's picture as it plays."
+            called: "Clip", tag: "type"
+            variants: [
+                .Record {
+                    about: "Seconds from the start."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "trim" } }
+                        ShapeField { name: "start", about: "", shape: .Float }
+                        ShapeField { name: "end", about: "", shape: .Float }
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "crop" } }
+                        ShapeField { name: "rect", about: "", shape: Shaped.shape<McpEditRect>() }
+                    ]
+                }
+                .Record {
+                    about: "Clockwise."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "rotate" } }
+                        ShapeField { name: "quarter_turns", about: "", shape: Shaped.shape<i32>() }
+                    ]
+                }
+                .Record {
+                    about: ""
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "mute" } }
+                    ]
+                }
+            ]
+        }
+    }
+}
+
+@derive(std.Json, Shaped)
+struct EditImageArgs {
+    path: str
+    steps: Vec<McpEditStep>
+    replace: bool = false
+    request_id: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+struct EditVideoArgs {
+    path: str
+    steps: Vec<McpVideoClip>
+    replace: bool = false
+    request_id: Option<str> = .None
+}
+
+fn edit_image_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .All, hints: CHANGES
+        input: Shaped.shape<EditImageArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Edit a picture by steps, each applied to what the last left, in pixels from the top left. Writes `name edited.ext` beside it unless replace, which trashes the original and takes its name. Undo reverses either. Formats macOS can't write, such as WebP, save as PNG and refuse replace. redact fills black and strips metadata."
+    }
+}
+
+fn edit_video_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .All, hints: CHANGES
+        input: Shaped.shape<EditVideoArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Edit a video by steps. trim and mute need no re-encode, so cuts snap to keyframes; crop and rotate re-encode and can take minutes. Writes `name edited.ext` beside it unless replace, which trashes the original and takes its name. Undo reverses either. .mkv and .webm fail."
+    }
+}
+
+priv fn path_extension(path: str) -> Option<str> {
+    let name = std.path.file_name(path) ?? { return .None }
+    let last: Option<u64> = .None
+    for i in 0..name.len() { if name.byte(i) == '.' { last = .Some(i) } }
+    if last is .Some(dot) && dot > 0 && dot + 1 < name.len() { .Some(name[dot + 1..].clone()) } else { .None }
+}
+
+fn picture_extension(path: str) -> str {
+    if path_extension(path) is .Some(ext) {
+        match core.ascii_lower(ext) {
+            "jpg" | "jpeg" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "png" => return ext
+            _ => {}
+        }
+    }
+    "png"
+}
+
+fn video_extension(path: str) -> str {
+    if path_extension(path) is .Some(ext) {
+        match core.ascii_lower(ext) {
+            "mov" | "mp4" | "m4v" => return ext
+            _ => {}
+        }
+    }
+    "mp4"
+}
+
+fn run_edit_image(args: EditImageArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let path = OwnTool.EditImage.local([args.path.clone()])?[0].clone()
+    check_may("change files")?
+    let opened = core.settled(core.open_edit(path)?)?
+    let _ = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
+    let prepared = core.settled(core.render_image(path, args.steps, picture_extension(path))?)?
+    defer { let _ = try core.discard_edit(prepared) }
+    let save: owner.SaveTo = if args.replace { .Replace } else { .Copy }
+    submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
+}
+
+fn run_edit_video(args: EditVideoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let path = OwnTool.EditVideo.local([args.path.clone()])?[0].clone()
+    check_may("change files")?
+    let opened = core.settled(core.open_edit(path)?)?
+    let _ = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
+    let prepared = core.settled(core.render_video(path, args.steps, video_extension(path))?)?
+    defer { let _ = try core.discard_edit(prepared) }
+    let save: owner.SaveTo = if args.replace { .Replace } else { .Copy }
+    submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
+}

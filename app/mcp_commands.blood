@@ -21,7 +21,7 @@ priv struct CommandsOut { commands: Vec<CommandOut> }
 
 fn list_commands_tool() -> ToolSpec {
     ToolSpec {
-        after: "forget_repo", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<ListCommandsArgs>(), output: Shaped.shape<CommandsOut>()
         description: "The commands the user saved in Monodrive: name, program and arguments, what they run on and where. Only the user saves commands."
     }
@@ -70,147 +70,25 @@ priv struct PlannedInvocations {
     @std.Json(omit_empty: true) token: Option<str> = .None
 }
 
-@derive(std.Json)
-priv struct JobKindText { value: str }
-
-impl Shaped for JobKindText {
-    fn shape() -> Shape {
-        .Choice {
-            about: ""
-            of: ["copy", "move", "compress", "extract", "download", "upload", "command", "trash", "empty_trash", "remove_worktree"]
-        }
-    }
-}
-
-@derive(std.Json)
-priv struct JobStateText { value: str }
-
-impl Shaped for JobStateText {
-    fn shape() -> Shape {
-        .Choice {
-            about: "A job's state. New states may come; treat one you don't know as still going."
-            of: ["queued", "running", "completed", "failed", "cancelled", "interrupted", "waiting"]
-        }
-    }
-}
-
-/// One item of a job: what it took, and where it went or why not.
-@derive(std.Json, Shaped)
-priv struct JobItemShape {
-    source: str
-    @std.Json(omit_empty: true) to: Option<str> = .None
-    @std.Json(omit_empty: true) skipped: Option<str> = .None
-    @std.Json(omit_empty: true) error: Option<str> = .None
-    /// An Empty Trash erased it for good.
-    @std.Json(omit_empty: true) erased: Option<bool> = .None
-    @std.Json(omit_empty: true) method: Option<CopyMethod> = .None
-    /// A command's invocation: how it ended, and its arguments.
-    @std.Json(omit_empty: true) ended: Option<str> = .None
-}
-
-@derive(std.Json, Shaped)
-priv struct JobViewShape {
-    /// Opaque; pass it to job_status, cancel_job and continue_job.
-    id: str
-    kind: JobKindText
-    state: JobStateText
-    /// Where its items go.
-    @std.Json(omit_empty: true) into: Option<str> = .None
-    items: Vec<JobItemShape>
-    done: u64
-    total: u64
-    bytes: u64
-    total_bytes: u64
-    undoable: bool
-    /// Who asked: "window", or the agent's client name.
-    by: str
-    /// What a command printed, its start and end when it printed more.
-    @std.Json(omit_empty: true) output: Option<str> = .None
-}
-
-@derive(std.Json)
-priv struct RunJobItem {
-    source: str
-    @std.Json(omit_empty: true) ended: Option<str> = .None
-}
-
-@derive(std.Json)
-priv struct RunJobView {
-    id: str
-    kind: str
-    state: str
-    items: Vec<RunJobItem>
-    done: u64
-    total: u64
-    bytes: u64
-    total_bytes: u64
-    undoable: bool
-    by: str
-    @std.Json(omit_empty: true) output: Option<str> = .None
-}
-
 fn run_command_tool() -> ToolSpec {
     ToolSpec {
-        after: "list_commands", profile: .All, hints: CHANGES_NET
+        profile: .All, hints: CHANGES_NET
         input: Shaped.shape<RunCommandArgs>()
-        output: merged_shape(Shaped.shape<PlannedInvocations>(), Shaped.shape<JobViewShape>())
+        output: merged_shape(Shaped.shape<PlannedInvocations>(), Shaped.shape<JobViewOut>())
         description: "Run a saved command on paths, never through a shell, as a job. {paths} becomes every path, {path} runs once per path. dry_run: true shows each invocation's folder and arguments and a token; confirm: token runs exactly that. Not undoable."
     }
 }
 
-priv fn job_view_of_run(run: core.WireRun) -> RunJobView {
-    let items: Vec<RunJobItem> = []
-    let done = 0u64
-    for i in 0..run.invocations.len() {
-        let ended = if i < run.progress.len() {
-            let p = run.progress[i]
-            let how = match p.ended {
-                .None => "running"
-                .Some(.Exited { code }) => { done += 1; "exit $code" }
-                .Some(.Signaled { signal }) => { done += 1; "killed by signal $signal" }
-                .Some(.TimedOut) => { done += 1; "timed out" }
-                .Some(.Cancelled) => { done += 1; "cancelled" }
-                .Some(.Failed { message }) => { done += 1; message.clone() }
-            }
-            "$how after ${p.millis} ms"
-        } else {
-            "not run"
-        }
-        items.push(RunJobItem { source: std.json.encode(run.invocations[i]), ended: .Some(move ended) })
-    }
-    let output: Option<str> = if run.total > 0 {
-        let text = run.head.clone()
-        let left_out = run.total.saturating_sub(run.kept)
-        if left_out > 0 { text.push("\n[$left_out bytes left out]\n") }
-        text.push(run.tail)
-        .Some(move text)
-    } else { .None }
-    RunJobView {
-        id: "cmd-${run.id}", kind: "command", state: run.state.clone()
-        items: move items, done, total: run.invocations.len()
-        bytes: 0, total_bytes: 0, undoable: false, by: run.by.clone(), output: move output
-    }
-}
-
-priv fn run_job_text(view: RunJobView) -> str {
-    let out = "job ${view.id} ${view.kind}: ${view.state}, ${view.done} of ${view.total} items, by ${view.by}\n"
-    for item in view.items {
-        if item.ended is .Some(ended) { out.push("$ended: ${item.source}\n") }
-    }
-    if view.output is .Some(printed) {
-        out.push("output:\n")
-        out.push(printed)
-        if !out.ends_with("\n") { out.push("\n") }
-    }
-    out.push("Commands aren't undoable: Monodrive can't reverse what one changes.\n")
-    out
+priv fn run_command_reply(run: core.WireRun) -> ToolReply {
+    let view = job_view_of_run(run)
+    let text = "${view.text()}Commands aren't undoable: Monodrive can't reverse what one changes.\n"
+    ToolReply.new(text, view)
 }
 
 fn run_run_command(session: McpSession, args: RunCommandArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     if args.confirm is .Some(token) && !args.dry_run {
         let started = core.settled(core.session_confirm_command(token)?)?
-        let view = job_view_of_run(started)
-        return ToolReply.new(run_job_text(view), view)
+        return run_command_reply(started)
     }
     let (name, paths) = if args.confirm is .Some(token) {
         let kept = core.settled(core.session_kept_command(token)?)?
@@ -240,6 +118,5 @@ fn run_run_command(session: McpSession, args: RunCommandArgs) -> ToolReply needs
         return ToolReply.new(text, PlannedInvocations { plan: .Some(move invocations), token: .Some(move token) })
     }
     let started = core.settled(core.session_start_command(name, paths)?)?
-    let view = job_view_of_run(started)
-    ToolReply.new(run_job_text(view), view)
+    run_command_reply(started)
 }

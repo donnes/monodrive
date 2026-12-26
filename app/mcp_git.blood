@@ -33,7 +33,7 @@ priv struct TreesOut {
 
 fn list_worktrees_tool() -> ToolSpec {
     ToolSpec {
-        after: "remove_search", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<ListWorktreesArgs>(), output: Shaped.shape<TreesOut>()
         description: "The Git worktrees of the repository path is in, the main one first, with branch, HEAD and state. Without path, every repository on the disk with a linked worktree, found through the index, and every registered one. Prunable is Git's view, never a sign a folder is safe to delete. Fetches nothing."
     }
@@ -134,7 +134,7 @@ priv struct TreeStatusOut {
 
 fn worktree_status_tool() -> ToolSpec {
     ToolSpec {
-        after: "list_worktrees", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<WorktreeStatusArgs>(), output: Shaped.shape<TreeStatusOut>()
         description: "One worktree's branch, HEAD and upstream, ahead and behind when fetched, and how many paths are staged, unstaged, conflicted and untracked. Fetches nothing and takes no locks."
     }
@@ -208,7 +208,7 @@ priv struct AtRiskOut {
 
 fn remove_worktree_tool() -> ToolSpec {
     ToolSpec {
-        after: "worktree_status", profile: .All, hints: CHANGES
+        profile: .All, hints: CHANGES
         input: Shaped.shape<RemoveWorktreeArgs>()
         output: Shaped.shape<PlannedSaid<AtRiskOut>>()
         description: "Move a linked worktree's folder to the Trash, then the folder Git keeps for it, so Git forgets it; undo brings both back and the branch stays. Refuses the main worktree, a locked one, one with submodules checked out, a link and one holding another worktree. When uncommitted changes or commits nothing else has would go with it, it returns them and a token and moves nothing; dry_run: true always does. confirm: token removes it. Pass repo when the folder is gone."
@@ -248,7 +248,7 @@ priv fn risk_reply_text(removal: core.Removal) -> str {
     out
 }
 
-fn run_remove_worktree(args: RemoveWorktreeArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_remove_worktree(args: RemoveWorktreeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.RemoveWorktree
     if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
     let .Some(given) = args.path else { fail ToolError.new(.InvalidArgument, "Give the worktree's path, or confirm a dry run's token.") }
@@ -281,7 +281,7 @@ priv struct ReposOut { repos: Vec<RepoOut> }
 
 fn list_repos_tool() -> ToolSpec {
     ToolSpec {
-        after: "remove_worktree", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<ListReposArgs>(), output: Shaped.shape<ReposOut>()
         description: "The Git repositories registered in Monodrive, marked when unavailable."
     }
@@ -321,7 +321,7 @@ priv struct RegisteredOut { path: str }
 
 fn register_repo_tool() -> ToolSpec {
     ToolSpec {
-        after: "list_repos", profile: .All, hints: ADDS_IDEMPOTENT
+        profile: .All, hints: ADDS_IDEMPOTENT
         input: Shaped.shape<RegisterRepoArgs>(), output: Shaped.shape<RegisteredOut>()
         description: "Register the Git repository path is in. Changes nothing in it."
     }
@@ -338,7 +338,7 @@ priv struct ForgetRepoArgs { path: str }
 
 fn forget_repo_tool() -> ToolSpec {
     ToolSpec {
-        after: "register_repo", profile: .All, hints: CHANGES_IDEMPOTENT
+        profile: .All, hints: CHANGES_IDEMPOTENT
         input: Shaped.shape<ForgetRepoArgs>(), output: Shaped.shape<RegisteredOut>()
         description: "Forget a registered repository, by the path list_repos gives. Git and the files are untouched."
     }

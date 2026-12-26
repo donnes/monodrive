@@ -26,13 +26,12 @@ mod space;
 mod updates;
 
 use super::contract::{Code, Hints, Profile, Reply, ToolError, input_schema, output_schema};
+use super::reading::{Where, local, local_one, locate};
 use super::session::Session;
-use crate::expand_home;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
 
 /// A tool's arguments, which run it.
 trait Call: DeserializeOwned + JsonSchema {
@@ -159,87 +158,6 @@ pub(super) fn answer(answered: Result<Answer, ToolError>) -> Value {
             "isError": true,
         }),
     }
-}
-
-/// Where a path argument points.
-pub(super) enum Where {
-    Local(PathBuf),
-    /// `id:/path` on a saved SSH server, or `id:` for where it starts.
-    Remote(String),
-    /// A path inside an archive: the archive, then the folder in it.
-    Archive {
-        archive: PathBuf,
-        inside: String,
-    },
-}
-
-/// Local paths start with `/` or `~`, or a drive on Windows (`C:\`);
-/// anything else with a colon names a server. A local path that runs
-/// through an archive, such as a `.zip`, is inside it.
-pub(super) fn locate(path: &str) -> Where {
-    let local = path.starts_with('/') || path.starts_with('~') || Path::new(path).is_absolute();
-    if !local && path.contains(':') {
-        return Where::Remote(path.to_owned());
-    }
-    let full = expand_home(path);
-    if !local || full.symlink_metadata().is_ok() {
-        return Where::Local(full);
-    }
-    for archive in full.ancestors().skip(1) {
-        let Ok(meta) = archive.symlink_metadata() else {
-            continue;
-        };
-        if meta.is_file() && crate::archives::named_archive(archive) {
-            // An archive's own paths take `/`, whatever the system's take.
-            let inside = full
-                .strip_prefix(archive)
-                .map(|rest| {
-                    let names: Vec<_> = rest.iter().map(|name| name.to_string_lossy()).collect();
-                    names.join("/")
-                })
-                .unwrap_or_default();
-            return Where::Archive {
-                archive: archive.to_path_buf(),
-                inside,
-            };
-        }
-        break;
-    }
-    Where::Local(full)
-}
-
-/// Every path is local, or this tool can't do it here.
-pub fn local(paths: &[String], tool: &str) -> Result<Vec<PathBuf>, ToolError> {
-    paths
-        .iter()
-        .map(|path| match locate(path) {
-            Where::Local(path) => Ok(path),
-            Where::Remote(_) => Err(ToolError::new(
-                Code::UnsupportedOnSource,
-                format!(
-                    concat!(
-                        "{} works on ",
-                        crate::this_computer!(),
-                        "'s files, not a server's: {}"
-                    ),
-                    tool, path
-                ),
-            )
-            .at(path.clone())),
-            Where::Archive { .. } => Err(ToolError::new(
-                Code::UnsupportedOnSource,
-                format!(
-                    "{tool} can't reach inside an archive: {path}. archive_extract takes items out."
-                ),
-            )
-            .at(path.clone())),
-        })
-        .collect()
-}
-
-/// `path`, when it's on this computer, or why `tool` can't take it.
-pub fn local_one(path: &str, tool: &str) -> Result<PathBuf, ToolError> {
-    local(&[path.to_owned()], tool).map(|mut paths| paths.remove(0))
 }
 
 #[cfg(feature = "rules")]

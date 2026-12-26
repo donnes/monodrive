@@ -65,7 +65,7 @@ priv struct OverviewSaid {
 
 fn overview_tool() -> ToolSpec {
     ToolSpec {
-        after: "folder_size", profile: .Core, hints: READS
+        profile: .Core, hints: READS
         input: Shaped.shape<OverviewArgs>(), output: Shaped.shape<OverviewSaid>()
         description: "What could free space, where the user's things are, and which locations are connected, as the window's Overview shows them. Measures known folders until timeout_seconds and never walks the whole disk. Scan a drive with storage_scan; clean up with trash."
     }

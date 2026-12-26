@@ -33,7 +33,7 @@ priv struct DevicesOut { devices: Vec<DeviceOut> }
 
 fn localsend_devices_tool() -> ToolSpec {
     ToolSpec {
-        after: "run_command", profile: .All, hints: READS_NET
+        profile: .All, hints: READS_NET
         input: Shaped.shape<LocalsendDevicesArgs>(), output: Shaped.shape<DevicesOut>()
         description: "Devices nearby with LocalSend open, each with the fingerprint localsend_send takes. Listens for wait_seconds and asks this Mac's Wi-Fi and Ethernet subnets; never announces this Mac."
     }
@@ -159,7 +159,7 @@ priv struct SentOut {
 
 fn localsend_send_tool() -> ToolSpec {
     ToolSpec {
-        after: "localsend_devices", profile: .All, hints: ADDS_NET
+        profile: .All, hints: ADDS_NET
         input: Shaped.shape<LocalsendSendArgs>(), output: Shaped.shape<SentOut>()
         description: "Send files, folders or text to a LocalSend device by a fingerprint localsend_devices listed in this session, and wait until they arrive; gives up if it doesn't accept within 5 minutes. LocalSend can take files from its favorites without asking anyone, so send only what the user asked to, to the device they named."
     }

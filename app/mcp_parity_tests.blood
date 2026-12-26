@@ -534,19 +534,19 @@ test "Blood's tools keep the published contract" {
     provide { std.sys.Host, core.Calls } {
         let contract = std.json.Value.parse(std.sys.Fs.read_text("../crates/monodrive-core/contract/v1.json")?)?
         assert member(contract, "version").as_u64() == .Some(CONTRACT)
-        let desk = core.Calls.open()
-        core.Calls.begin(desk, 1)
-        let tools = provide { core.Native(desk, 1) } { mcp_tools()? }
-        core.Calls.close(desk)
+        let tools = mcp_tools()
         let published = member(contract, "tools")
         assert tools.len() == published.len()
-        for tool in tools {
+        for i in 0..tools.len() {
+            let tool = tools[i]
             let entry = std.json.Value.parse(tool.entry)?
-            let known: Option<std.json.Value> = for i in 0..published.len() { if published.at_view(i) is .Some(one) && member(one, "name").as_str() == .Some(tool.name.clone()) { break .Some(one.to_owned()) } } else { .None }
-            let .Some(one) = known else { std.r#test.fail_msg("${tool.name} isn't in the contract"); return }
+            let .Some(one) = published.at_view(i) else { std.r#test.fail_msg("${tool.name} isn't in the contract"); return }
+            assert member(one, "name").as_str() == .Some(tool.name.clone())
             assert member(one, "profile").as_str() == .Some(if tool.profile == .All { "all" } else { "core" })
             for part in ["inputSchema", "outputSchema", "annotations"] {
-                assert difference(member(one, part), member(entry, part), "${tool.name}.$part").is_none()
+                if difference(member(one, part), member(entry, part), "${tool.name}.$part") is .Some(why) {
+                    std.r#test.fail_msg(why)
+                }
             }
         }
     }

@@ -1,0 +1,361 @@
+namespace monodrive
+
+const MOST_WAIT: u64 = 60
+
+@derive(std.Json, std.Name, std.FromName, std.Variants, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+enum JobKindOut {
+    Copy, Move, Compress, Extract, Download, Upload, Command, Trash, EmptyTrash, RemoveWorktree
+}
+
+impl Shaped for JobKindOut {
+    fn shape() -> Shape { shape_choice<JobKindOut>("") }
+}
+
+@derive(std.Json, std.Name, std.FromName, std.Variants, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+enum JobStateOut {
+    Queued, Running, Completed, Failed, Cancelled, Interrupted, Waiting
+}
+
+impl Shaped for JobStateOut {
+    fn shape() -> Shape {
+        shape_choice<JobStateOut>("A job's state. New states may come; treat one you don't know as still going.")
+    }
+}
+
+/// One item of a job: what it took, and where it went or why not.
+@derive(std.Json, Shaped)
+struct JobItemOut {
+    source: str
+    @std.Json(omit_empty: true) to: Option<str> = .None
+    @std.Json(omit_empty: true) skipped: Option<str> = .None
+    @std.Json(omit_empty: true) error: Option<str> = .None
+    /// An Empty Trash erased it for good.
+    @std.Json(omit_empty: true) erased: Option<bool> = .None
+    @std.Json(omit_empty: true) method: Option<CopyMethod> = .None
+    /// A command's invocation: how it ended, and its arguments.
+    @std.Json(omit_empty: true) ended: Option<str> = .None
+}
+
+/// Every long-running change replies with this, even one already done.
+@derive(std.Json, Shaped)
+struct JobViewOut {
+    /// Opaque; pass it to job_status, cancel_job and continue_job.
+    id: str
+    kind: JobKindOut
+    state: JobStateOut
+    /// Where its items go.
+    @std.Json(omit_empty: true) into: Option<str> = .None
+    items: Vec<JobItemOut>
+    done: u64
+    total: u64
+    bytes: u64
+    total_bytes: u64
+    undoable: bool
+    /// Who asked: "window", or the agent's client name.
+    by: str
+    /// What a command printed, its start and end when it printed more.
+    @std.Json(omit_empty: true) output: Option<str> = .None
+}
+
+fn is_job_active(state: core.JobState) -> bool { state is .Queued | .Running }
+
+priv fn origin_by(origin: core.Origin) -> str {
+    match origin {
+        .Window => "window"
+        .Agent { client: .Some(name) } => name.clone()
+        .Agent { client: .None } => "agent"
+    }
+}
+
+priv fn job_kind_out(kind: core.JobKind) -> JobKindOut {
+    match kind {
+        .Copy => .Copy
+        .Move => .Move
+        .Compress => .Compress
+        .Extract => .Extract
+        .Download => .Download
+        .Upload => .Upload
+        .Erase => .EmptyTrash
+        .Trash => .Trash
+        .Worktree => .RemoveWorktree
+    }
+}
+
+priv fn job_state_out(state: core.JobState) -> JobStateOut {
+    match state {
+        .Queued => .Queued
+        .Running => .Running
+        .Waiting => .Waiting
+        .Completed => .Completed
+        .Failed => .Failed
+        .Cancelled => .Cancelled
+        .Interrupted => .Interrupted
+    }
+}
+
+fn job_view_of_job(job: owner.Job, methods: Option<Vec<Option<CopyMethod>>>) -> JobViewOut {
+    let items: Vec<JobItemOut> = []
+    let done = 0u64
+    for i in 0..job.tasks.len() {
+        let task = job.tasks[i]
+        let item = JobItemOut { source: task.source.clone() }
+        match task.done {
+            .Some(.To(to)) => {
+                done += 1
+                item.to = .Some(to.clone())
+                if methods is .Some(ms) && i < ms.len() { item.method = ms[i] }
+            }
+            .Some(.Erased) => { done += 1; item.erased = .Some(true) }
+            .Some(.Skipped(why)) => { done += 1; item.skipped = .Some(why.clone()) }
+            .Some(.Failed(why)) => { done += 1; item.error = .Some(why.clone()) }
+            .None => {}
+        }
+        items.push(move item)
+    }
+    JobViewOut {
+        id: "${job.id}", kind: job_kind_out(job.kind), state: job_state_out(job.state)
+        into: .Some(job.into.clone()), done, total: items.len(), items: move items
+        bytes: job.bytes, total_bytes: job.total_bytes, undoable: job.undoable
+        by: origin_by(job.origin), output: .None
+    }
+}
+
+fn job_view_of_run(run: core.WireRun) -> JobViewOut {
+    let items: Vec<JobItemOut> = []
+    let done = 0u64
+    for i in 0..run.invocations.len() {
+        let ended = if i < run.progress.len() {
+            let p = run.progress[i]
+            let how = match p.ended {
+                .None => "running"
+                .Some(.Exited { code }) => { done += 1; "exit $code" }
+                .Some(.Signaled { signal }) => { done += 1; "killed by signal $signal" }
+                .Some(.TimedOut) => { done += 1; "timed out" }
+                .Some(.Cancelled) => { done += 1; "cancelled" }
+                .Some(.Failed { message }) => { done += 1; message.clone() }
+            }
+            "$how after ${p.millis} ms"
+        } else {
+            "not run"
+        }
+        items.push(JobItemOut { source: std.json.encode(run.invocations[i]), ended: .Some(move ended) })
+    }
+    let output: Option<str> = if run.total > 0 {
+        let text = run.head.clone()
+        let left_out = run.total.saturating_sub(run.kept)
+        if left_out > 0 { text.push("\n[$left_out bytes left out]\n") }
+        text.push(run.tail)
+        .Some(move text)
+    } else { .None }
+    let state: Option<JobStateOut> = std.FromName.from_name(run.state)
+    JobViewOut {
+        id: "cmd-${run.id}", kind: .Command, state: state ?? .Running
+        into: .None, done, total: items.len(), items: move items
+        bytes: 0, total_bytes: 0, undoable: false, by: run.by.clone(), output: move output
+    }
+}
+
+fn JobViewOut.summary(view: JobViewOut) -> str {
+    let kind = std.Name.name(view.kind)
+    let state = std.Name.name(view.state)
+    let into = if view.into is .Some(at) { " into $at" } else { "" }
+    let line = "job ${view.id} $kind$into: $state, ${view.done} of ${view.total} items"
+    if view.total_bytes > 0 { line.push(", ${view.bytes} of ${view.total_bytes} bytes") }
+    line.push(", by ${view.by}")
+    move line
+}
+
+fn JobViewOut.text(view: JobViewOut) -> str {
+    let out = "${view.summary()}\n"
+    for item in view.items {
+        let line: Option<str> = if item.to is .Some(to) { .Some(to.clone()) }
+            else if item.skipped is .Some(why) { .Some(why.clone()) }
+            else if item.error is .Some(why) { .Some(why.clone()) }
+            else if item.ended is .Some(ended) { .Some("$ended: ${item.source}") }
+            else { .None }
+        if line is .Some(l) { out.push(l); out.push("\n") }
+    }
+    if view.output is .Some(printed) {
+        out.push("output:\n")
+        out.push(printed)
+        if !out.ends_with("\n") { out.push("\n") }
+    }
+    move out
+}
+
+priv fn find_job(id: u64) -> owner.Job needs { core.Core } fails { ToolError, core.Failure } {
+    for job in core.settled(core.session_jobs()?)? {
+        if job.id == id { return job.clone() }
+    }
+    fail ToolError.new(.NotFound, "No job $id.")
+}
+
+/// Waits on the owner's journal until `id` ends or `wait_seconds` pass.
+fn wait_job(id: u64, wait_seconds: u64) -> owner.Job needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let wait_s = std.num.min(wait_seconds, MOST_WAIT)
+    let watching = if wait_s > 0 { core.session_watch_journal()? } else { false }
+    let deadline = std.sys.Clock.now() + wait_s * 1_000_000_000u64
+    loop {
+        let job = find_job(id)?
+        let now = std.sys.Clock.now()
+        if !is_job_active(job.state) || !watching || now >= deadline { return move job }
+        let left_ns = deadline - now
+        let left_ms = (left_ns + 999_999u64) / 1_000_000u64
+        if !core.session_wait_journal(left_ms)? {
+            return find_job(id)?
+        }
+    }
+}
+
+priv fn job_methods(job: owner.Job) -> Vec<Option<CopyMethod>> needs { core.Core } fails { core.Failure } {
+    let out: Vec<Option<CopyMethod>> = []
+    match job.kind {
+        .Copy => {
+            let pairs: Vec<core.Pair<str, str>> = []
+            let slots: Vec<u64> = []
+            for i in 0..job.tasks.len() {
+                out.push(.None)
+                if job.tasks[i].done is .Some(.To(_)) {
+                    pairs.push(core.Pair { a: job.tasks[i].source.clone(), b: job.into.clone() })
+                    slots.push(i)
+                }
+            }
+            if !pairs.is_empty() {
+                let cloned = core.session_clones(pairs)?
+                for j in 0..slots.len() {
+                    out[slots[j]] = .Some(if j < cloned.len() && cloned[j] { .Clone } else { .Copy })
+                }
+            }
+        }
+        .Download | .Upload => {
+            for task in job.tasks {
+                out.push(if task.done is .Some(.To(_)) { .Some(.Copy) } else { .None })
+            }
+        }
+        _ => {}
+    }
+    move out
+}
+
+fn job_view_waited(id: u64, wait_seconds: u64) -> JobViewOut needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let job = wait_job(id, wait_seconds)?
+    let methods = job_methods(job)?
+    job_view_of_job(job, .Some(move methods))
+}
+
+fn queue_job(request: owner.Request, request_id: Option<str>, wait_seconds: u64) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let outcome = core.settled(core.session_submit(request, request_id)?)?
+    let view = job_view_waited(outcome.op, wait_seconds)?
+    ToolReply.new(view.text(), view)
+}
+
+@derive(Copy, Eq)
+priv enum JobId { Job(u64), Run(u64) }
+
+priv fn parse_job_id(raw: str) -> JobId fails { ToolError } {
+    if (try std.text.strip_prefix(raw, "cmd-")) is .Ok(rest) {
+        let id = std.num.parse_u64(rest) ?? { fail ToolError.new(.NotFound, "No job $raw.") }
+        return .Run(id)
+    }
+    let id = std.num.parse_u64(raw) ?? { fail ToolError.new(.NotFound, "No job $raw.") }
+    .Job(id)
+}
+
+@derive(std.Json, Shaped)
+priv struct JobStatusArgs {
+    job: Option<str> = .None
+    /// Hold the reply until a file job ends, up to 60 s.
+    wait_seconds: u64 = 0
+}
+
+@derive(std.Json, Shaped)
+priv struct JobsOut { jobs: Vec<JobViewOut> }
+
+fn job_status_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: READS
+        input: Shaped.shape<JobStatusArgs>(), output: Shaped.shape<JobsOut>()
+        description: "A job's state and each finished item: where it went or why not. Without job, every recent job. wait_seconds waits for the job to end."
+    }
+}
+
+fn run_job_status(args: JobStatusArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    if args.job is .Some(raw) {
+        match parse_job_id(raw)? {
+            .Job(id) => {
+                let view = job_view_waited(id, args.wait_seconds)?
+                return ToolReply.new(view.text(), JobsOut { jobs: [move view] })
+            }
+            .Run(id) => {
+                let found: Option<core.WireRun> = for run in core.settled(core.session_runs()?)? {
+                    if run.id == id { break .Some(run.clone()) }
+                } else { .None }
+                let .Some(run) = found else { fail ToolError.new(.NotFound, "No job cmd-$id.") }
+                let view = job_view_of_run(run)
+                return ToolReply.new(view.text(), JobsOut { jobs: [move view] })
+            }
+        }
+    }
+    let jobs: Vec<JobViewOut> = []
+    for job in core.settled(core.session_jobs()?)? { jobs.push(job_view_of_job(job, .None)) }
+    for run in core.settled(core.session_runs()?)? { jobs.push(job_view_of_run(run)) }
+    let text = ""
+    for job in jobs { text.push(job.summary()); text.push("\n") }
+    ToolReply.new(text, JobsOut { jobs: move jobs })
+}
+
+@derive(std.Json, Shaped)
+priv struct CancelJobArgs { job: str }
+
+@derive(std.Json, Shaped)
+priv struct CancelledOut { job: str }
+
+fn cancel_job_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS_IDEMPOTENT
+        input: Shaped.shape<CancelJobArgs>(), output: Shaped.shape<CancelledOut>()
+        description: "Stop a job after the item it's on. Finished items stay; undo reverses a file job's. A command's processes get SIGTERM, then SIGKILL."
+    }
+}
+
+fn run_cancel_job(args: CancelJobArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    let text = match parse_job_id(args.job)? {
+        .Job(id) => {
+            let _ = core.settled(core.session_submit(.Cancel { job: id }, .None)?)?
+            "Cancelling job $id; it keeps the items it finished.\n"
+        }
+        .Run(id) => {
+            let _ = core.settled(core.session_cancel_run(id)?)?
+            "Cancelling job ${args.job}. Commands aren't undoable: what it changed stays.\n"
+        }
+    }
+    ToolReply.new(text, CancelledOut { job: args.job.clone() })
+}
+
+@derive(std.Json, Shaped)
+priv struct ContinueJobArgs {
+    job: str
+    conflict: Option<owner.Conflict> = .None
+    /// Hold the reply until the job ends, up to 60 s.
+    wait_seconds: u64 = 0
+    request_id: Option<str> = .None
+}
+
+fn continue_job_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES
+        input: Shaped.shape<ContinueJobArgs>(), output: Shaped.shape<JobViewOut>()
+        description: "Continue a file job that's waiting at a conflict, failed or was interrupted, optionally with another conflict choice. Finished items stay; the rest run again."
+    }
+}
+
+fn run_continue_job(args: ContinueJobArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let .Job(id) = parse_job_id(args.job)? else {
+        fail ToolError.new(.UnsupportedOnSource, "A command's run can't be continued; run_command starts it again.")
+    }
+    let _ = core.settled(core.session_submit(.Retry { job: id, conflict: args.conflict }, args.request_id)?)?
+    let view = job_view_waited(id, args.wait_seconds)?
+    ToolReply.new(view.text(), view)
+}

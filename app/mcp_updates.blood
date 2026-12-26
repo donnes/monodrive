@@ -28,7 +28,7 @@ priv struct ReleasesSaid {
 
 fn check_updates_tool() -> ToolSpec {
     ToolSpec {
-        after: "localsend_send", profile: .All, hints: ToolHints { read_only: true, idempotent: true, open_world: true }
+        profile: .All, hints: ToolHints { read_only: true, idempotent: true, open_world: true }
         input: Shaped.shape<CheckUpdatesArgs>(), output: Shaped.shape<ReleasesSaid>()
         description: "Releases newer than this Monodrive, newest first. channel is stable or nightly, and defaults to the one in Settings. Installs nothing."
     }

@@ -1,0 +1,334 @@
+namespace monodrive
+
+priv fn current_uid() -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("id")
+    std.sys.arg(mut cmd, "-u")
+    std.sys.Process.run(cmd)?.stdout.trim()
+}
+
+test "both servers trash, put_back, undo, redo, create and duplicate the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let uid = current_uid()?
+        let h = m.home.clone()
+        let trash = "${m.dir}/.Trashes/$uid"
+        let init = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"parity\"}}}"
+        let reset = "rm -rf home/work .Trashes/$uid && mkdir -p home/work .Trashes/$uid && printf 'alpha' > home/work/a.txt && printf 'beta' > home/work/b.txt && printf 'zip' > home/work/pack.zip"
+        let steps: Vec<Step> = [
+            .Shell(reset.clone())
+            .Say(init)
+            // Undo / redo with nothing to undo or redo.
+            tool_step("undo", "{}")
+            tool_step("redo", "{}")
+            // create_folder plain and with items, plus already-exists and relative path.
+            tool_step("create_folder", "{\"path\":\"$h/work/dir1\"}")
+            tool_step("create_folder", "{\"path\":\"$h/work/dir1\"}")
+            tool_step("create_folder", "{\"path\":\"relative\"}")
+            tool_step("create_folder", "{\"path\":\"$h/work/grouped\",\"with\":[\"$h/work/a.txt\",\"$h/work/b.txt\"]}")
+            tool_step("undo", "{}")
+            tool_step("redo", "{}")
+            tool_step("undo", "{}")
+            // create_file good, already exists, request_id retry, and conflicting request_id.
+            tool_step("create_file", "{\"path\":\"$h/work/new.txt\",\"request_id\":\"req-file-1\"}")
+            tool_step("create_file", "{\"path\":\"$h/work/new.txt\",\"request_id\":\"req-file-1\"}")
+            tool_step("create_file", "{\"path\":\"$h/work/other.txt\",\"request_id\":\"req-file-1\"}")
+            tool_step("create_file", "{\"path\":\"$h/work/new.txt\"}")
+            // duplicate good, request_id retry, require_clone.
+            tool_step("duplicate", "{\"paths\":[\"$h/work/a.txt\"],\"request_id\":\"req-dup-1\"}")
+            tool_step("duplicate", "{\"paths\":[\"$h/work/a.txt\"],\"request_id\":\"req-dup-1\"}")
+            tool_step("duplicate", "{\"paths\":[\"$h/work/a.txt\"],\"require_clone\":true}")
+            // trash and put_back, then trash and undo/redo.
+            tool_step("trash", "{\"paths\":[\"$h/work/b.txt\"],\"request_id\":\"req-trash-1\"}")
+            tool_step("trash", "{\"paths\":[\"$h/work/b.txt\"],\"request_id\":\"req-trash-1\"}")
+            tool_step("put_back", "{\"paths\":[\"$trash/b.txt\"]}")
+            tool_step("trash", "{\"paths\":[\"$h/work/b.txt\"]}")
+            tool_step("undo", "{}")
+            tool_step("redo", "{}")
+            // Agents disabled refuses every change tool.
+            .Write { at: "support/settings.json", text: "{\"agents_change_files\":false}" }
+            tool_step("trash", "{\"paths\":[\"$h/work/a.txt\"]}")
+            tool_step("put_back", "{\"paths\":[\"$trash/b.txt\"]}")
+            tool_step("undo", "{}")
+            tool_step("redo", "{}")
+            tool_step("create_folder", "{\"path\":\"$h/work/off\"}")
+            tool_step("create_file", "{\"path\":\"$h/work/off.txt\"}")
+            tool_step("duplicate", "{\"paths\":[\"$h/work/a.txt\"]}")
+            tool_step("rename", "{\"paths\":[\"$h/work/a.txt\"],\"name\":\"c.txt\"}")
+            tool_step("copy", "{\"paths\":[\"$h/work/a.txt\"],\"into\":\"$h/work/dir1\"}")
+            tool_step("move", "{\"paths\":[\"$h/work/a.txt\"],\"into\":\"$h/work/dir1\"}")
+            tool_step("archive_create", "{\"paths\":[\"$h/work/a.txt\"]}")
+            tool_step("archive_extract", "{\"path\":\"$h/work/pack.zip\",\"into\":\"$h/work/dir1\"}")
+            .Write { at: "support/settings.json", text: "{\"agents_change_files\":true}" }
+            .Shell(reset)
+        ]
+        let all = m.converse(steps)?
+        if all.differ != "" { std.r#test.fail_msg(all.differ) }
+        assert all.said[3].contains("$h/work/dir1")
+        assert all.said[4].contains("name_taken")
+        assert all.said[10] == all.said[11]
+        assert all.said[12].contains("invalid_argument")
+        assert all.said[14] == all.said[15]
+        assert all.said[17] == all.said[18]
+        assert all.said[19].contains("$h/work/b.txt")
+        assert all.said[21].contains("Undo Move to Trash")
+        assert all.said[22].contains("Redo Move to Trash")
+        assert all.said[23].contains("agents_disabled") && all.said[30].contains("agents_disabled")
+    }
+}
+
+test "both servers rename with dry_run, confirm, skip_problems, tokens and request_id the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let uid = current_uid()?
+        let h = m.home.clone()
+        let reset = "rm -rf home/ren .Trashes/$uid && mkdir -p home/ren .Trashes/$uid && printf '1' > home/ren/IMG_1.jpg && printf '2' > home/ren/IMG_2.jpg && printf 'taken' > home/ren/'Trip 2.jpg' && printf 'x' > home/ren/x && printf 'zip' > home/ren/pack.zip"
+        let batch = "[\"$h/ren/IMG_1.jpg\",\"$h/ren/IMG_2.jpg\",\"$h/ren/x\"]"
+        let rule = "{\"type\":\"format\",\"name\":\"Trip\"}"
+        let steps: Vec<Step> = [
+            .Shell(reset.clone())
+            .Say("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"parity\"}}}")
+            // Direct single rename + undo.
+            tool_step("rename", "{\"paths\":[\"$h/ren/x\"],\"name\":\"y\"}")
+            tool_step("undo", "{}")
+            // Dry run with collision; wrong-tool confirm; non-dry-run refused; dry_run with skip_problems then confirm + retry + spent.
+            tool_step("rename", "{\"paths\":$batch,\"rule\":$rule,\"dry_run\":true}")
+            tool_step("organize", "{\"confirm\":\"TOKEN\"}")
+            tool_step("rename", "{\"paths\":$batch,\"rule\":$rule}")
+            tool_step("rename", "{\"paths\":$batch,\"rule\":$rule,\"skip_problems\":true,\"dry_run\":true}")
+            tool_step("rename", "{\"confirm\":\"TOKEN\",\"request_id\":\"ren-1\"}")
+            tool_step("rename", "{\"confirm\":\"TOKEN\",\"request_id\":\"ren-1\"}")
+            tool_step("rename", "{\"confirm\":\"TOKEN\",\"request_id\":\"ren-2\"}")
+            tool_step("rename", "{\"confirm\":\"TOKEN\"}")
+            tool_step("undo", "{}")
+            // Replace rule and names rule.
+            tool_step("rename", "{\"paths\":[\"$h/ren/IMG_1.jpg\",\"$h/ren/IMG_2.jpg\"],\"rule\":{\"type\":\"replace\",\"find\":\"IMG\",\"with\":\"Pic\",\"case_sensitive\":true},\"dry_run\":true}")
+            tool_step("rename", "{\"paths\":[\"$h/ren/IMG_1.jpg\",\"$h/ren/IMG_2.jpg\"],\"rule\":{\"type\":\"names\",\"names\":[\"only-one\"]},\"dry_run\":true}")
+            // Single-item dry run where the file changes before confirm.
+            tool_step("rename", "{\"paths\":[\"$h/ren/IMG_1.jpg\"],\"name\":\"Changed.jpg\",\"dry_run\":true}")
+            .Write { at: "home/ren/IMG_1.jpg", text: "modified" }
+            tool_step("rename", "{\"confirm\":\"TOKEN\"}")
+            // Validation & remote/archive errors.
+            tool_step("rename", "{\"paths\":[\"$h/ren/IMG_1.jpg\"]}")
+            tool_step("rename", "{\"paths\":[\"$h/ren/IMG_1.jpg\"],\"name\":\"a\",\"rule\":$rule}")
+            tool_step("rename", "{\"paths\":[\"$h/ren/IMG_1.jpg\",\"$h/ren/IMG_2.jpg\"],\"name\":\"one\"}")
+            tool_step("rename", "{\"paths\":[\"box:/a.txt\"],\"name\":\"b.txt\",\"dry_run\":true}")
+            tool_step("rename", "{\"paths\":[\"box:/a.txt\"],\"rule\":$rule}")
+            tool_step("rename", "{\"paths\":[\"$h/ren/pack.zip/in\"],\"name\":\"b.txt\"}")
+            tool_step("rename", "{\"paths\":[\"$h/ren/pack.zip/in\"],\"rule\":$rule}")
+            tool_step("rename", "{\"confirm\":\"nope\"}")
+            .Shell(reset)
+        ]
+        let all = m.converse(steps)?
+        if all.differ != "" { std.r#test.fail_msg(all.differ) }
+        assert all.said[1].contains("$h/ren/y") && all.said[2].contains("Undo Rename")
+        assert all.said[3].contains("collision") && all.said[4].contains("another tool's plan")
+        assert all.said[7] == all.said[8]
+        assert all.said[9].contains("changed_since_preview") && all.said[10].contains("changed_since_preview")
+        assert all.said[15].contains("\"isError\":true")
+    }
+}
+
+test "both servers run copy, move, continue_job, cancel_job, job_status and archives the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let uid = current_uid()?
+        let h = m.home.clone()
+        let reset = "rm -rf home/jobs .Trashes/$uid && mkdir -p home/jobs/src home/jobs/dst home/jobs/moved home/jobs/ext .Trashes/$uid && printf 'hello' > home/jobs/src/a.txt && printf 'world' > home/jobs/src/b.txt && printf 'taken' > home/jobs/dst/a.txt && printf 'taken2' > home/jobs/dst/b.txt"
+        let steps: Vec<Step> = [
+            .Shell(reset.clone())
+            .Say("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"parity\"}}}")
+            // 1: copy with conflict=stop waits at a.txt; continue_job with skip, keep_both, replace, and cancel_job.
+            tool_step("copy", "{\"paths\":[\"$h/jobs/src/a.txt\",\"$h/jobs/src/b.txt\"],\"into\":\"$h/jobs/dst\",\"conflict\":\"stop\",\"wait_seconds\":5}")
+            tool_step("job_status", "{\"job\":\"1\",\"wait_seconds\":5}")
+            tool_step("continue_job", "{\"job\":\"1\",\"conflict\":\"skip\",\"wait_seconds\":5,\"request_id\":\"cont-1\"}")
+            tool_step("continue_job", "{\"job\":\"1\",\"conflict\":\"skip\",\"wait_seconds\":5,\"request_id\":\"cont-1\"}")
+            // 5: copy with conflict=stop (job 3) then continue_job keep_both.
+            tool_step("copy", "{\"paths\":[\"$h/jobs/src/a.txt\"],\"into\":\"$h/jobs/dst\",\"conflict\":\"stop\",\"wait_seconds\":5}")
+            tool_step("continue_job", "{\"job\":\"3\",\"conflict\":\"keep_both\",\"wait_seconds\":5}")
+            // 7: copy with conflict=stop (job 5) then continue_job replace.
+            tool_step("copy", "{\"paths\":[\"$h/jobs/src/a.txt\"],\"into\":\"$h/jobs/dst\",\"conflict\":\"stop\",\"wait_seconds\":5}")
+            tool_step("continue_job", "{\"job\":\"5\",\"conflict\":\"replace\",\"wait_seconds\":5}")
+            // 9: copy with conflict=stop (job 7) then continue_job without conflict (still waiting), then cancel_job.
+            tool_step("copy", "{\"paths\":[\"$h/jobs/src/a.txt\"],\"into\":\"$h/jobs/dst\",\"conflict\":\"stop\",\"wait_seconds\":5}")
+            tool_step("continue_job", "{\"job\":\"7\",\"wait_seconds\":5}")
+            tool_step("cancel_job", "{\"job\":\"7\"}")
+            tool_step("job_status", "{\"job\":\"7\",\"wait_seconds\":5}")
+            // 13: move (job 10) with wait_seconds, then undo + redo + undo.
+            tool_step("move", "{\"paths\":[\"$h/jobs/src/b.txt\"],\"into\":\"$h/jobs/moved\",\"wait_seconds\":5}")
+            tool_step("undo", "{}")
+            tool_step("redo", "{}")
+            tool_step("undo", "{}")
+            // 17: archive_create (zip, 7z, tar.zst) and archive_extract with wait_seconds.
+            tool_step("archive_create", "{\"paths\":[\"$h/jobs/src/a.txt\",\"$h/jobs/src/b.txt\"],\"format\":\"zip\",\"wait_seconds\":5}")
+            tool_step("archive_extract", "{\"path\":\"$h/jobs/src/Archive.zip\",\"into\":\"$h/jobs/ext\",\"wait_seconds\":5}")
+            tool_step("archive_extract", "{\"path\":\"$h/jobs/src/Archive.zip\",\"entries\":[\"a.txt\"],\"into\":\"$h/jobs/dst\",\"conflict\":\"keep_both\",\"wait_seconds\":5}")
+            tool_step("archive_create", "{\"paths\":[\"$h/jobs/src/a.txt\"],\"format\":\"tar.zst\",\"wait_seconds\":5}")
+            tool_step("archive_create", "{\"paths\":[\"$h/jobs/src/b.txt\"],\"format\":\"7z\",\"wait_seconds\":5}")
+            // 22: job_status listing all jobs, plus unknown jobs and command job errors.
+            tool_step("job_status", "{}")
+            tool_step("job_status", "{\"job\":\"99999\"}")
+            tool_step("job_status", "{\"job\":\"cmd-99999\"}")
+            tool_step("job_status", "{\"job\":\"not-a-job\"}")
+            tool_step("cancel_job", "{\"job\":\"99999\"}")
+            tool_step("cancel_job", "{\"job\":\"cmd-99999\"}")
+            tool_step("cancel_job", "{\"job\":\"bogus\"}")
+            tool_step("continue_job", "{\"job\":\"99999\"}")
+            tool_step("continue_job", "{\"job\":\"cmd-1\"}")
+            tool_step("continue_job", "{\"job\":\"bogus\"}")
+            .Shell(reset)
+        ]
+        let all = m.converse(steps)?
+        if all.differ != "" { std.r#test.fail_msg(all.differ) }
+        assert all.said[1].contains("\"state\":\"waiting\"")
+        assert all.said[3].contains("\"state\":\"completed\"") && all.said[3].contains("skipped") && all.said[3] == all.said[4]
+        assert all.said[6].contains("a 2.txt") && all.said[6].contains("\"state\":\"completed\"")
+        assert all.said[8].contains("\"state\":\"completed\"") && all.said[8].contains("$h/jobs/dst/a.txt")
+        assert all.said[10].contains("\"state\":\"waiting\"") && all.said[11].contains("Cancelling job 7") && all.said[12].contains("\"state\":\"cancelled\"")
+        assert all.said[13].contains("\"kind\":\"move\"") && all.said[13].contains("\"state\":\"completed\"")
+        assert all.said[17].contains("Archive.zip") && all.said[18].contains("\"kind\":\"extract\"") && all.said[18].contains("\"state\":\"completed\"")
+        assert all.said[20].contains("a.txt.tar.zst") && all.said[21].contains("b.txt.7z")
+        assert all.said[22].contains("job 1 copy") && all.said[22].contains(" move into ") && all.said[22].contains(" compress into ") && all.said[22].contains(" extract into ")
+        assert all.said[23].contains("not_found") && all.said[24].contains("not_found") && all.said[30].contains("unsupported_on_source")
+    }
+}
+
+test "both servers wait for a big trash job and reject every bad argument the same way" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let m = MadeUp.under(std.sys.Fs.resolve(tmp.path())?)?
+        let uid = current_uid()?
+        let h = m.home.clone()
+        let reset = "rm -rf home/many home/err .Trashes/$uid && mkdir -p home/many home/err .Trashes/$uid && printf 'zip' > home/err/pack.zip && i=0; while [ $$i -lt 100 ]; do printf x > home/many/f$$i.txt; i=$$((i+1)); done"
+        let big_paths: Vec<str> = []
+        for i in 0..100 { big_paths.push("$h/many/f$i.txt") }
+        big_paths.push("$h/many/missing.txt")
+        let steps: Vec<Step> = [
+            .Shell(reset.clone())
+            .Say("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"parity\"}}}")
+            // 100+ items to Trash runs as a job and waits for it to finish, then undo restores all 100.
+            tool_step("trash", "{\"paths\":${std.json.encode(big_paths)}}")
+            tool_step("undo", "{}")
+            // Remote and archive path errors across every tool.
+            tool_step("trash", "{\"paths\":[\"box:/a\"]}")
+            tool_step("trash", "{\"paths\":[\"$h/err/pack.zip/in\"]}")
+            tool_step("put_back", "{\"paths\":[\"box:/a\"]}")
+            tool_step("put_back", "{\"paths\":[\"$h/err/pack.zip/in\"]}")
+            tool_step("create_folder", "{\"path\":\"box:/dir\",\"with\":[\"$h/err/pack.zip\"]}")
+            tool_step("create_folder", "{\"path\":\"$h/err/pack.zip/dir\"}")
+            tool_step("create_file", "{\"path\":\"box:/a\"}")
+            tool_step("create_file", "{\"path\":\"$h/err/pack.zip/a\"}")
+            tool_step("duplicate", "{\"paths\":[\"box:/a\"]}")
+            tool_step("duplicate", "{\"paths\":[\"$h/err/pack.zip/a\"]}")
+            tool_step("copy", "{\"paths\":[\"box:/a\"],\"into\":\"other:/b\"}")
+            tool_step("copy", "{\"paths\":[\"box:/a\"],\"into\":\"$h/err\",\"require_clone\":true}")
+            tool_step("copy", "{\"paths\":[\"$h/err/pack.zip\"],\"into\":\"box:/b\",\"require_clone\":true}")
+            tool_step("copy", "{\"paths\":[\"bad!:/a\"],\"into\":\"$h/err\"}")
+            tool_step("copy", "{\"paths\":[\"box:rel\"],\"into\":\"$h/err\"}")
+            tool_step("copy", "{\"paths\":[\"box:/a/../b\"],\"into\":\"$h/err\"}")
+            tool_step("copy", "{\"paths\":[\"$h/err/pack.zip/a\"],\"into\":\"$h/err\"}")
+            tool_step("move", "{\"paths\":[\"box:/a\"],\"into\":\"$h/err\"}")
+            tool_step("move", "{\"paths\":[\"$h/err/pack.zip/a\"],\"into\":\"$h/err\"}")
+            tool_step("archive_create", "{\"paths\":[\"box:/a\"]}")
+            tool_step("archive_create", "{\"paths\":[\"$h/err/pack.zip/a\"]}")
+            tool_step("archive_extract", "{\"path\":\"box:/a.zip\",\"into\":\"$h/err\"}")
+            tool_step("archive_extract", "{\"path\":\"$h/err/pack.zip/a\",\"into\":\"$h/err\"}")
+            // Bad arguments: missing, wrong type, unknown field, bad variants.
+            tool_step("trash", "{}")
+            tool_step("trash", "{\"paths\":\"x\"}")
+            tool_step("trash", "{\"paths\":[1]}")
+            tool_step("trash", "{\"paths\":[],\"extra\":1}")
+            tool_step("put_back", "{}")
+            tool_step("put_back", "{\"paths\":1}")
+            tool_step("put_back", "{\"paths\":[],\"extra\":1}")
+            tool_step("undo", "{\"request_id\":1}")
+            tool_step("undo", "{\"extra\":1}")
+            tool_step("redo", "{\"request_id\":true}")
+            tool_step("redo", "{\"extra\":1}")
+            tool_step("rename", "{\"extra\":1}")
+            tool_step("rename", "{\"paths\":\"x\"}")
+            tool_step("rename", "{\"paths\":[\"$h/err\"],\"rule\":{\"type\":\"regex\",\"find\":\"x\"}}")
+            tool_step("rename", "{\"paths\":[\"$h/err\"],\"rule\":{\"type\":\"replace\"}}")
+            tool_step("rename", "{\"paths\":[\"$h/err\"],\"rule\":{\"type\":\"format\",\"place\":\"middle\"}}")
+            tool_step("rename", "{\"paths\":[\"$h/err\"],\"rule\":{\"type\":\"format\",\"digits\":-1}}")
+            tool_step("rename", "{\"paths\":[\"$h/err\"],\"rule\":{}}")
+            tool_step("rename", "{\"paths\":[\"$h/err\"],\"rule\":7}")
+            tool_step("create_folder", "{}")
+            tool_step("create_folder", "{\"path\":1}")
+            tool_step("create_folder", "{\"path\":\"$h/err/x\",\"with\":\"y\"}")
+            tool_step("create_folder", "{\"path\":\"$h/err/x\",\"extra\":1}")
+            tool_step("create_file", "{}")
+            tool_step("create_file", "{\"path\":false}")
+            tool_step("create_file", "{\"path\":\"$h/err/x\",\"extra\":1}")
+            tool_step("duplicate", "{}")
+            tool_step("duplicate", "{\"paths\":[],\"require_clone\":\"yes\"}")
+            tool_step("duplicate", "{\"paths\":[],\"extra\":1}")
+            tool_step("copy", "{}")
+            tool_step("copy", "{\"paths\":[\"$h/err\"],\"into\":\"$h/err\",\"conflict\":\"merge\"}")
+            tool_step("copy", "{\"paths\":[\"$h/err\"],\"into\":\"$h/err\",\"wait_seconds\":-1}")
+            tool_step("copy", "{\"paths\":[\"$h/err\"],\"into\":\"$h/err\",\"extra\":1}")
+            tool_step("move", "{}")
+            tool_step("move", "{\"paths\":[\"$h/err\"],\"into\":1}")
+            tool_step("move", "{\"paths\":[\"$h/err\"],\"into\":\"$h/err\",\"conflict\":\"bad\"}")
+            tool_step("move", "{\"paths\":[\"$h/err\"],\"into\":\"$h/err\",\"extra\":1}")
+            tool_step("archive_create", "{}")
+            tool_step("archive_create", "{\"paths\":[\"$h/err\"],\"format\":\"rar\"}")
+            tool_step("archive_create", "{\"paths\":[\"$h/err\"],\"wait_seconds\":\"5\"}")
+            tool_step("archive_create", "{\"paths\":[\"$h/err\"],\"extra\":1}")
+            tool_step("archive_extract", "{}")
+            tool_step("archive_extract", "{\"path\":\"$h/err/pack.zip\"}")
+            tool_step("archive_extract", "{\"path\":\"$h/err/pack.zip\",\"into\":\"$h/err\",\"entries\":\"a\"}")
+            tool_step("archive_extract", "{\"path\":\"$h/err/pack.zip\",\"into\":\"$h/err\",\"extra\":1}")
+            tool_step("job_status", "{\"job\":1}")
+            tool_step("job_status", "{\"wait_seconds\":-1}")
+            tool_step("job_status", "{\"extra\":1}")
+            tool_step("cancel_job", "{}")
+            tool_step("cancel_job", "{\"job\":1}")
+            tool_step("cancel_job", "{\"job\":\"1\",\"extra\":1}")
+            tool_step("continue_job", "{}")
+            tool_step("continue_job", "{\"job\":\"1\",\"conflict\":\"merge\"}")
+            tool_step("continue_job", "{\"job\":\"1\",\"wait_seconds\":-1}")
+            tool_step("continue_job", "{\"job\":\"1\",\"extra\":1}")
+            // macOS-only tools are hidden on Linux on both servers.
+            tool_step("download", "{\"paths\":[\"$h/err/pack.zip\"]}")
+            tool_step("remove_download", "{\"paths\":[\"$h/err/pack.zip\"]}")
+            tool_step("edit_image", "{\"path\":\"$h/err/pack.zip\",\"steps\":[]}")
+            tool_step("edit_video", "{\"path\":\"$h/err/pack.zip\",\"steps\":[]}")
+            .Shell(reset)
+        ]
+        let all = m.converse(steps)?
+        if all.differ != "" { std.r#test.fail_msg(all.differ) }
+        assert all.said[1].contains("\"failed\":1") && all.said[1].contains("Move to Trash")
+        assert all.said[2].contains("Undo Move to Trash")
+    }
+}
+
+test "edit_image and edit_video decode valid recipes and refuse bad ones" {
+    let ok_img = std.json.Value.parse("{\"path\":\"/tmp/a.png\",\"steps\":[{\"type\":\"rotate\",\"quarter_turns\":1},{\"type\":\"arrow\",\"from\":[0,0],\"to\":[1,1]},{\"type\":\"redact\",\"rect\":{\"x\":0,\"y\":0,\"width\":10,\"height\":10}}]}")?
+    let img: EditImageArgs = arguments_as(.EditImage, ok_img)?
+    assert img.path == "/tmp/a.png" && img.steps.len() == 3 && !img.replace
+
+    let ok_vid = std.json.Value.parse("{\"path\":\"/tmp/a.mp4\",\"steps\":[{\"type\":\"trim\",\"start\":0.5,\"end\":2.0},{\"type\":\"mute\"}],\"replace\":true}")?
+    let vid: EditVideoArgs = arguments_as(.EditVideo, ok_vid)?
+    assert vid.path == "/tmp/a.mp4" && vid.steps.len() == 2 && vid.replace
+
+    let bad_img = std.json.Value.parse("{\"path\":\"/tmp/a.png\",\"steps\":[{\"type\":\"blur\"}]}")?
+    assert (try arguments_as<EditImageArgs>(.EditImage, bad_img)).is_err()
+
+    let bad_pt = std.json.Value.parse("{\"path\":\"/tmp/a.png\",\"steps\":[{\"type\":\"arrow\",\"from\":[0],\"to\":[1,1]}]}")?
+    assert (try arguments_as<EditImageArgs>(.EditImage, bad_pt)).is_err()
+
+    let bad_vid = std.json.Value.parse("{\"path\":\"/tmp/a.mp4\",\"steps\":[{\"type\":\"trim\",\"start\":0}]}")?
+    assert (try arguments_as<EditVideoArgs>(.EditVideo, bad_vid)).is_err()
+
+    assert picture_extension("/a/photo.JPG") == "JPG"
+    assert picture_extension("/a/photo.webp") == "png"
+    assert video_extension("/a/clip.mov") == "mov"
+    assert video_extension("/a/clip.mkv") == "mp4"
+}

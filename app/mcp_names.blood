@@ -23,13 +23,13 @@ priv struct OrganizeSaid {
 
 fn organize_tool() -> ToolSpec {
     ToolSpec {
-        after: "edit_video", profile: .All, hints: CHANGES
+        profile: .All, hints: CHANGES
         input: Shaped.shape<OrganizeArgs>(), output: Shaped.shape<PlannedSaid<OrganizeSaid>>()
         description: "Sort one folder's files into folders inside it, by rules: screenshots, installers, a shared name start, then kind. Folders, links and hidden files stay. dry_run: true with path shows the plan and a token; confirm: token runs exactly it as one change undo reverses."
     }
 }
 
-fn run_organize(args: OrganizeArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_organize(args: OrganizeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.Organize
     if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
     if args.path is .Some(path) && args.dry_run {
@@ -81,7 +81,7 @@ priv struct SuggestionsSaid { items: Vec<SuggestedSaid> }
 
 fn suggest_names_tool() -> ToolSpec {
     ToolSpec {
-        after: "organize", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<SuggestNamesArgs>(), output: Shaped.shape<SuggestionsSaid>()
         description: "Suggest names for text-based files from their contents: a format's own title, a line that reads as one, or the first phrase. Uses no model. Pass the names you accept to rename with a names rule."
     }

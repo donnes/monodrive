@@ -1,0 +1,579 @@
+namespace monodrive
+
+impl Shaped for owner.Conflict {
+    fn shape() -> Shape {
+        .Choice {
+            about: "When a name is taken where an item goes: keep_both numbers the new one, replace trashes the one there first, skip, or stop and wait for continue_job. Monodrive never asks; the request says."
+            of: ["skip", "keep_both", "replace", "stop"]
+            nullable: false
+            serde_of: ["keep_both", "replace", "skip", "stop"]
+        }
+    }
+}
+
+impl Shaped for owner.Make {
+    fn shape() -> Shape {
+        .Choice { about: "", of: ["zip", "7z", "tar.zst"] }
+    }
+}
+
+impl Shaped for owner.Side {
+    fn shape() -> Shape {
+        .Choice { about: "Which side of the name Format puts the number.", of: ["before", "after"] }
+    }
+}
+
+impl Shaped for owner.Rule {
+    fn shape() -> Shape {
+        .OneOf {
+            about: "How each new name is made from the old one."
+            called: "Rule", tag: "type"
+            variants: [
+                .Record {
+                    about: "Replaces every `find` with `with`, before the extension unless `extension` says in the whole name."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "replace" } }
+                        ShapeField { name: "find", about: "", shape: .Text }
+                        ShapeField { name: "with", about: "", shape: .Text, default: "\"\"" }
+                        ShapeField { name: "case_sensitive", about: "", shape: .Flag, default: "false" }
+                        ShapeField { name: "extension", about: "", shape: .Flag, default: "false" }
+                    ]
+                }
+                .Record {
+                    about: "`name` and a number counting up from `start` in the items' order, padded to `digits`: \"Trip 001\". Keeps extensions."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "format" } }
+                        ShapeField { name: "name", about: "", shape: .Text, default: "\"\"" }
+                        ShapeField { name: "start", about: "", shape: .Count { of: "u64", least: 0, most: 0 }, default: "1" }
+                        ShapeField { name: "digits", about: "", shape: .Count { of: "usize", least: 0, most: 0 }, default: "0" }
+                        ShapeField { name: "place", about: "", shape: Shaped.shape<owner.Side>(), default: "\"after\"" }
+                    ]
+                }
+                .Record {
+                    about: "Each item's whole new name, in the items' order. An empty one keeps the item's name."
+                    fields: [
+                        ShapeField { name: "type", about: "", shape: .Const { value: "names" } }
+                        ShapeField { name: "names", about: "", shape: .List([.Text]) }
+                    ]
+                }
+            ]
+        }
+    }
+}
+
+/// Whether `path` names an item on a saved SSH server (`id:/path` or `id:`).
+priv fn is_remote(path: str) -> bool {
+    !path.starts_with("/") && !path.starts_with("~") && path.contains(":")
+}
+
+priv fn check_source_id(id: str) fails { ToolError } {
+    let ok = id.len() > 0 && id.len() <= 64
+    if ok {
+        for i in 0..id.len() {
+            let b = id.byte(i)
+            let good = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+            if !good { ok = false; break }
+        }
+    }
+    if !ok { fail ToolError.new(.InvalidArgument, "$id: a source's id takes letters, digits, -, _ and . only.") }
+}
+
+priv fn parse_remote_path(qualified: str) -> owner.RemotePath fails { ToolError } {
+    let colon = std.bytes.find_byte(std.bytes.of_str(qualified).view_of(), 0, qualified.len(), ':')
+    if colon >= qualified.len() {
+        fail ToolError.new(.InvalidArgument, "$qualified: give a remote path as source:/path.")
+    }
+    let source = qualified[..colon].clone()
+    let raw = qualified[colon + 1..].clone()
+    check_source_id(source)?
+    if !raw.starts_with("/") {
+        fail ToolError.new(.InvalidArgument, "$source:$raw: remote paths must be absolute.")
+    }
+    if raw.contains("\u{0}") {
+        fail ToolError.new(.InvalidArgument, "$source:$raw: a path can't hold a NUL.")
+    }
+    let clean = ""
+    for part in raw.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            fail ToolError.new(.InvalidArgument, "$source:$raw: a remote path can't go up with ..")
+        }
+        clean.push("/")
+        clean.push(part)
+    }
+    if clean == "" { clean = "/" }
+    owner.RemotePath { source, path: clean }
+}
+
+priv fn check_require_clone(pairs: Vec<core.Pair<str, str>>) needs { core.Core } fails { ToolError, core.Failure } {
+    if pairs.is_empty() { return }
+    let cloned = core.session_clones(pairs)?
+    for i in 0..pairs.len() {
+        if i >= cloned.len() || !cloned[i] {
+            let pair = pairs[i]
+            fail ToolError.new(.CloneUnavailable, "${pair.a} can't be cloned into ${pair.b}: its data would be written again there.").at(pair.a)
+        }
+    }
+}
+
+priv fn to_core_rule(rule: owner.Rule) -> core.Rule {
+    match rule {
+        .Replace { find, with, case_sensitive, extension } => .Replace {
+            find: find.clone(), with: with.clone(), case_sensitive, extension
+        }
+        .Format { name, start, digits, place } => .Format {
+            name: name.clone(), start, digits
+            place: match place { .Before => .Before, .After => .After }
+        }
+        .Names { names } => .Names { names: names.clone() }
+    }
+}
+
+@derive(std.Json, Shaped)
+priv struct TrashArgs {
+    paths: Vec<str>
+    /// Your id for this change: sending it again returns the first result instead of changing anything twice.
+    request_id: Option<str> = .None
+}
+
+fn trash_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES
+        input: Shaped.shape<TrashArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Move files or folders to the Trash; never deletes. One rename per item, so a big folder such as node_modules goes faster than rm -rf. Prints where each went. put_back or undo restores them. Only a person empties the Trash, so the space stays used until then."
+    }
+}
+
+fn run_trash(args: TrashArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let paths = OwnTool.Trash.local(args.paths)?
+    submit_change(.Trash { paths }, args.request_id)?
+}
+
+@derive(std.Json, Shaped)
+priv struct PutBackArgs {
+    /// Where the items are in the Trash.
+    paths: Vec<str>
+    request_id: Option<str> = .None
+}
+
+fn put_back_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS
+        input: Shaped.shape<PutBackArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Restore items Monodrive moved to the Trash, given their paths in the Trash. Prints where each went back to."
+    }
+}
+
+fn run_put_back(args: PutBackArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let paths = OwnTool.PutBack.local(args.paths)?
+    submit_change(.PutBack { paths }, args.request_id)?
+}
+
+@derive(std.Json, Shaped)
+priv struct UndoArgs { request_id: Option<str> = .None }
+
+fn undo_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES
+        input: Shaped.shape<UndoArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Undo the last file change, whether an agent or the Monodrive window made it. Refuses if the files changed since."
+    }
+}
+
+fn run_undo(args: UndoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    submit_change(.Undo, args.request_id)?
+}
+
+@derive(std.Json, Shaped)
+priv struct RedoArgs { request_id: Option<str> = .None }
+
+fn redo_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES
+        input: Shaped.shape<RedoArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Redo the last undone file change. Refuses if the files changed since."
+    }
+}
+
+fn run_redo(args: RedoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    submit_change(.Redo, args.request_id)?
+}
+
+@derive(std.Json, Shaped)
+priv struct RenameArgs {
+    @Shaped(default: "[]") paths: Vec<str> = []
+    /// The new name, not a path, for one item.
+    name: Option<str> = .None
+    rule: Option<owner.Rule> = .None
+    /// Rename the rest when some names are invalid or collide.
+    skip_problems: bool = false
+    dry_run: bool = false
+    /// A dry run's token: runs exactly its plan.
+    confirm: Option<str> = .None
+    request_id: Option<str> = .None
+}
+
+/// One row of a rename's plan.
+@derive(std.Json, Shaped)
+priv struct RenameRowOut {
+    path: str
+    name: str
+    /// ok, unchanged, invalid or collision.
+    status: str
+    @std.Json(omit_empty: true) why: Option<str> = .None
+}
+
+fn rename_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES_NET
+        input: Shaped.shape<RenameArgs>(), output: Shaped.shape<PlannedSaid<Vec<RenameRowOut>>>()
+        description: "Rename items where they are, as one change undo reverses: name for one path, or a rule for many. dry_run: true shows old → new and a token; confirm: token runs exactly that. Never replaces an item. On a server (id:/path) only name works."
+    }
+}
+
+fn run_rename(args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let tool = OwnTool.Rename
+    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    let rule = match (args.name, args.rule) {
+        (.Some(name), .None) => {
+            if args.paths.len() != 1 {
+                fail ToolError.new(.InvalidArgument, "name renames one path; use a rule for many.")
+            }
+            let given = args.paths[0].clone()
+            if is_remote(given) {
+                if args.dry_run {
+                    fail ToolError.new(.UnsupportedOnSource, "A server's rename has no dry run: it renames at once, with no undo.")
+                }
+                check_may("change files")?
+                let moved = core.settled(core.session_remote_rename(given, name)?)?
+                return one_change("Rename", moved.a, moved.b)
+            }
+            if !args.dry_run {
+                let path = tool.local([given])?[0].clone()
+                return submit_change(.Rename { path, name: name.clone() }, args.request_id)?
+            }
+            owner.Rule.Names { names: [name.clone()] }
+        }
+        (.None, .Some(r)) => r.clone()
+        _ => fail ToolError.new(.InvalidArgument, "Give name or rule, not both.")
+    }
+    let paths = core.settled(core.local_paths(args.paths, "rename with a rule")?)?
+    if !args.dry_run {
+        return submit_change(.RenameMany { paths, rule, preview: .None, skip_problems: args.skip_problems }, args.request_id)?
+    }
+    let plan = core.rename_plan(paths, to_core_rule(rule))?
+    let text = ""
+    let rows: Vec<RenameRowOut> = []
+    for row in plan.rows {
+        let (status, why): (str, Option<str>) = match row.status {
+            .Ok => ("ok", .None)
+            .Unchanged => ("unchanged", .None)
+            .Invalid(w) => ("invalid", .Some(w.clone()))
+            .Collision(w) => ("collision", .Some(w.clone()))
+        }
+        let note = match why {
+            .Some(w) => " ($status: $w)"
+            .None => if status == "unchanged" { " (unchanged)" } else { "" }
+        }
+        text.push("${row.path} → ${row.name}$note\n")
+        rows.push(RenameRowOut { path: row.path.clone(), name: row.name.clone(), status, why: move why })
+    }
+    let token = core.keep_plan_with("rename", args.skip_problems)?
+    ToolReply.new("${text}token: $token\n", PlannedSaid { plan: Option.Some(move rows), token: .Some(move token) })
+}
+
+@derive(std.Json, Shaped)
+priv struct CreateFolderArgs {
+    path: str
+    /// Items to move into the new folder, all on its volume.
+    @Shaped(default: "[]") with: Vec<str> = []
+    request_id: Option<str> = .None
+}
+
+fn create_folder_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS_NET
+        input: Shaped.shape<CreateFolderArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Create a folder at path; its parent must exist. with moves those items into it, on one volume, as one change. Works on id:/path, without with."
+    }
+}
+
+fn run_create_folder(args: CreateFolderArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    if is_remote(args.path) {
+        if !args.with.is_empty() {
+            fail ToolError.new(.UnsupportedOnSource, "with only works on ${this_computer()}'s files.")
+        }
+        check_may("change files")?
+        let at = core.settled(core.session_remote_mkdir(args.path)?)?
+        return one_change("New Folder", at, at)
+    }
+    let path = OwnTool.CreateFolder.local([args.path.clone()])?[0].clone()
+    let request: owner.Request = if args.with.is_empty() {
+        .NewFolder { path }
+    } else {
+        .NewFolderWith { path, items: OwnTool.CreateFolder.local(args.with)? }
+    }
+    submit_change(request, args.request_id)?
+}
+
+@derive(std.Json, Shaped)
+priv struct CreateFileArgs {
+    path: str
+    request_id: Option<str> = .None
+}
+
+fn create_file_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS
+        input: Shaped.shape<CreateFileArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Create an empty file at path. Its parent must exist; never replaces a file."
+    }
+}
+
+fn run_create_file(args: CreateFileArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let path = OwnTool.CreateFile.local([args.path.clone()])?[0].clone()
+    submit_change(.NewFile { path }, args.request_id)?
+}
+
+@derive(std.Json, Shaped)
+priv struct DuplicateArgs {
+    paths: Vec<str>
+    /// Fail rather than write a full copy.
+    require_clone: bool = false
+    request_id: Option<str> = .None
+}
+
+fn duplicate_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS
+        input: Shaped.shape<DuplicateArgs>(), output: Shaped.shape<ChangeSaid>()
+        description: "Copy files or folders beside themselves, named as Finder does (\"name copy\"), keeping metadata. method says whether each cloned; require_clone refuses to write a full copy."
+    }
+}
+
+fn run_duplicate(args: DuplicateArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let paths = OwnTool.Duplicate.local(args.paths)?
+    let pairs: Vec<core.Pair<str, str>> = []
+    for path in paths {
+        let folder = std.path.parent(path) ?? path.clone()
+        pairs.push(core.Pair { a: path.clone(), b: move folder })
+    }
+    if args.require_clone { check_require_clone(pairs)? }
+    let outcome = core.settled(core.session_submit(.Duplicate { paths: paths.clone() }, args.request_id)?)?
+    let change = finish_change(outcome)?
+    if !pairs.is_empty() {
+        let cloned = core.session_clones(pairs)?
+        let count = std.num.min(change.items.len(), cloned.len())
+        for i in 0..count {
+            if change.items[i].to.is_some() {
+                change.items[i].method = .Some(if cloned[i] { .Clone } else { .Copy })
+            }
+        }
+    }
+    ToolReply.new(change.text(), change)
+}
+
+@derive(std.Json, Shaped)
+priv struct CopyArgs {
+    paths: Vec<str>
+    /// A folder; id:/path to copy to a server.
+    into: str
+    @Shaped(default: "\"stop\"") conflict: owner.Conflict = .Stop
+    /// Fail rather than write a full copy.
+    require_clone: bool = false
+    /// Hold the reply until the job ends, up to 60 s.
+    wait_seconds: u64 = 0
+    request_id: Option<str> = .None
+}
+
+fn copy_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS_NET
+        input: Shaped.shape<CopyArgs>(), output: Shaped.shape<JobViewOut>()
+        description: "Copy files or folders into a folder, keeping metadata, as a job. Either side may be a saved server (id:/path); copying to one can't be undone. conflict says what to do when a name is taken. method says whether each cloned; require_clone refuses to write a full copy."
+    }
+}
+
+fn run_copy(args: CopyArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let to_server = is_remote(args.into)
+    let from_server = for p in args.paths { if is_remote(p) { break true } } else { false }
+    if (to_server || from_server) && args.require_clone {
+        fail ToolError.new(.CloneUnavailable, "A copy to or from a server is always a full copy.")
+    }
+    let request: owner.Request = match (from_server, to_server) {
+        (false, false) => {
+            let paths = OwnTool.Copy.local(args.paths)?
+            let into = OwnTool.Copy.local([args.into.clone()])?[0].clone()
+            if args.require_clone {
+                let pairs: Vec<core.Pair<str, str>> = []
+                for path in paths { pairs.push(core.Pair { a: path.clone(), b: into.clone() }) }
+                check_require_clone(pairs)?
+            }
+            .Copy { paths, into, conflict: args.conflict }
+        }
+        (true, false) => {
+            let remote_paths: Vec<owner.RemotePath> = []
+            for p in args.paths { remote_paths.push(parse_remote_path(p)?) }
+            let into = OwnTool.Copy.local([args.into.clone()])?[0].clone()
+            .Download { paths: move remote_paths, into, conflict: args.conflict }
+        }
+        (false, true) => {
+            let paths = OwnTool.Copy.local(args.paths)?
+            let into = parse_remote_path(args.into)?
+            .Upload { paths, into, conflict: args.conflict }
+        }
+        (true, true) => {
+            fail ToolError.new(.UnsupportedOnSource, "One side of a copy is ${this_computer()}: copy between a server and ${this_computer()}.")
+        }
+    }
+    let reply = queue_job(request, args.request_id, args.wait_seconds)?
+    if to_server { reply.text.push("A copy to a remote source has no undo: SFTP has no Trash.\n") }
+    move reply
+}
+
+@derive(std.Json, Shaped)
+priv struct MoveArgs {
+    paths: Vec<str>
+    into: str
+    @Shaped(default: "\"stop\"") conflict: owner.Conflict = .Stop
+    /// Hold the reply until the job ends, up to 60 s.
+    wait_seconds: u64 = 0
+    request_id: Option<str> = .None
+}
+
+fn move_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES
+        input: Shaped.shape<MoveArgs>(), output: Shaped.shape<JobViewOut>()
+        description: "Move files or folders into a folder, as a job. Across volumes it copies, checks the copy, then trashes the source."
+    }
+}
+
+fn run_move(args: MoveArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let paths = OwnTool.Move.local(args.paths)?
+    let into = OwnTool.Move.local([args.into.clone()])?[0].clone()
+    queue_job(.Move { paths, into, conflict: args.conflict }, args.request_id, args.wait_seconds)?
+}
+
+@derive(std.Json, Shaped)
+priv struct ArchiveCreateArgs {
+    paths: Vec<str>
+    /// zip, which every system opens; 7z, the smallest and slowest; or tar.zst, the fastest, which macOS's own tools don't open.
+    @Shaped(default: "\"zip\"") format: owner.Make = .Zip
+    /// Hold the reply until the job ends, up to 60 s.
+    wait_seconds: u64 = 0
+    request_id: Option<str> = .None
+}
+
+fn archive_create_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS
+        input: Shaped.shape<ArchiveCreateArgs>(), output: Shaped.shape<JobViewOut>()
+        description: "Compress items from one folder into a new ZIP beside them, as a job: name.zip for one item, Archive.zip for more, numbered if taken."
+    }
+}
+
+fn run_archive_create(args: ArchiveCreateArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let paths = OwnTool.ArchiveCreate.local(args.paths)?
+    queue_job(.Compress { paths, make: args.format }, args.request_id, args.wait_seconds)?
+}
+
+@derive(std.Json, Shaped)
+priv struct ArchiveExtractArgs {
+    /// The archive: ZIP, 7z or tar.
+    path: str
+    into: str
+    /// Entries or folders by their names in the archive; all when empty.
+    @Shaped(default: "[]") entries: Vec<str> = []
+    @Shaped(default: "\"stop\"") conflict: owner.Conflict = .Stop
+    /// Hold the reply until the job ends, up to 60 s.
+    wait_seconds: u64 = 0
+    request_id: Option<str> = .None
+}
+
+fn archive_extract_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS
+        input: Shaped.shape<ArchiveExtractArgs>(), output: Shaped.shape<JobViewOut>()
+        description: "Extract a ZIP, 7z or tar archive (.tar.gz, .tar.xz, .tar.zst, .tar.bz2) into a folder, as a job: the entries named, or everything, in a folder named for the archive when it holds more than one item at its top. Refuses paths leading out, encrypted entries and zip bombs. list_dir shows what it holds."
+    }
+}
+
+fn run_archive_extract(args: ArchiveExtractArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let archive = OwnTool.ArchiveExtract.local([args.path.clone()])?[0].clone()
+    let into = OwnTool.ArchiveExtract.local([args.into.clone()])?[0].clone()
+    queue_job(.Extract { archive, entries: args.entries.clone(), into, conflict: args.conflict }, args.request_id, args.wait_seconds)?
+}
+
+@derive(std.Json, Shaped)
+priv struct CloudPathsArgs { paths: Vec<str> }
+
+/// What the cloud was asked for one item.
+@derive(std.Json, Shaped)
+priv struct AskingOut {
+    path: str
+    /// requested, or unneeded when it's already so.
+    @std.Json(omit_empty: true) state: Option<str> = .None
+    @std.Json(omit_empty: true) error: Option<str> = .None
+}
+
+@derive(std.Json, Shaped)
+priv struct AskingsOut { items: Vec<AskingOut> }
+
+fn download_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: ADDS_NET_IDEMPOTENT
+        input: Shaped.shape<CloudPathsArgs>(), output: Shaped.shape<AskingsOut>()
+        description: "Ask iCloud Drive or the cloud app holding each path to download it, in the background. copy and other tools that read contents refuse items that aren't downloaded. stat says when each is done."
+    }
+}
+
+fn remove_download_tool() -> ToolSpec {
+    ToolSpec {
+        profile: .Core, hints: CHANGES_IDEMPOTENT
+        input: Shaped.shape<CloudPathsArgs>(), output: Shaped.shape<AskingsOut>()
+        description: "Remove the downloaded copy of each path and keep it in the cloud, as Finder's Remove Download does. Refuses an item that isn't uploaded yet. download brings it back."
+    }
+}
+
+priv fn ask_cloud(paths: Vec<str>, remove: bool, requested: str, unneeded: str) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    check_may("download or remove downloads")?
+    let local_paths = OwnTool.Download.local(paths)?
+    let lines: Vec<str> = []
+    let items: Vec<AskingOut> = []
+    for path in local_paths {
+        let asked: Result<core.CloudAsked, str> = try {
+            let got = if remove { core.cloud_remove(path)? } else { core.cloud_download(path)? }
+            Result.Ok(got)
+        } catch {
+            core.Failure.Said(why) => Result.Err(why)
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        }
+        match asked {
+            .Ok(how) => {
+                let (state, said) = match how {
+                    .Requested => ("requested", requested.clone())
+                    .Unneeded => ("unneeded", unneeded.clone())
+                }
+                lines.push("$path: $said")
+                items.push(AskingOut { path: path.clone(), state: .Some(state) })
+            }
+            .Err(why) => {
+                lines.push(why.clone())
+                items.push(AskingOut { path: path.clone(), error: .Some(why) })
+            }
+        }
+    }
+    let text = "${std.text.join(lines, "\n")}\n"
+    let all_failed = for item in items { if item.error.is_none() { break false } } else { true }
+    if all_failed { fail ToolError.from_service(text)? }
+    ToolReply.new(text, AskingsOut { items: move items })
+}
+
+fn run_download(args: CloudPathsArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    ask_cloud(args.paths, false, "downloading; stat shows when it's done", "already downloaded")?
+}
+
+fn run_remove_download(args: CloudPathsArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    ask_cloud(args.paths, true, "removing the download; download brings it back", "already not downloaded")?
+}

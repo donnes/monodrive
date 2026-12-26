@@ -52,8 +52,8 @@ priv fn McpSession.offers(session: McpSession, tool: core.ToolListed, localsend:
     (session.profile == .All || tool.profile == .Core) && tool.here && (localsend || !tool.name.starts_with("localsend_"))
 }
 
-priv fn McpSession.tools(mut session: McpSession) -> Vec<core.ToolListed> needs { core.Core } fails { core.Failure } {
-    if session.tools.is_empty() { session.tools = mcp_tools()? }
+priv fn McpSession.tools(mut session: McpSession) -> Vec<core.ToolListed> {
+    if session.tools.is_empty() { session.tools = mcp_tools() }
     session.tools.clone()
 }
 
@@ -75,7 +75,7 @@ fn McpSession.handle(mut session: McpSession, line: str) -> Option<str> needs { 
         "tools/list" => {
             let localsend = agent_settings(session.settings)?.localsend
             let entries: Vec<str> = []
-            for tool in session.tools()? { if session.offers(tool, localsend) { entries.push(tool.entry.clone()) } }
+            for tool in session.tools() { if session.offers(tool, localsend) { entries.push(tool.entry.clone()) } }
             "{\"tools\":[${std.text.join(entries, ",")}]}"
         }
         "tools/call" => {
@@ -93,18 +93,14 @@ fn McpSession.handle(mut session: McpSession, line: str) -> Option<str> needs { 
 priv fn McpSession.call(mut session: McpSession, name: str, arguments: str) -> Option<str> needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let localsend = agent_settings(session.settings)?.localsend
     let own: Option<OwnTool> = std.FromName.from_name(name)
-    if own is .Some(tool) {
-        if !session.offers(tool.listed(), localsend) { return .None }
-        let given = std.json.Value.parse(arguments) ?? std.json.Value.Null
-        return .Some(try { tool.run(mut session, given)?.result() } catch {
-            ToolError { code, message, retryable, path } => (ToolError { code, message, retryable, path }).result()
-            core.Failure.Said(why) => ToolError.from_service(why)?.result()
-            core.Failure.Cancelled => fail core.Failure.Cancelled
-        })
-    }
-    let known = for tool in session.tools()? { if tool.name == name { break session.offers(tool, localsend) } } else { false }
-    if !known { return .None }
-    core.call_tool(name, arguments)?
+    let .Some(tool) = own else { return .None }
+    if !session.offers(tool.listed(), localsend) { return .None }
+    let given = std.json.Value.parse(arguments) ?? std.json.Value.Null
+    .Some(try { tool.run(mut session, given)?.result() } catch {
+        ToolError { code, message, retryable, path } => (ToolError { code, message, retryable, path }).result()
+        core.Failure.Said(why) => ToolError.from_service(why)?.result()
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    })
 }
 
 priv fn text_at(value: std.json.Value, key: str) -> Option<str> { if value.get_view(key) is .Some(found) { found.as_str() } else { .None } }

@@ -6,21 +6,25 @@
 
 //!
 //! The Blood desktop speaks the protocol itself (`app/mcp.blood`), and asks a
-//! `Session` only for the tools that haven't moved there.
+//! `Session` only for the operations that stay in Rust.
 
 mod contract;
 mod reading;
 #[cfg(feature = "rules")]
 mod server;
 mod session;
+#[cfg(feature = "rules")]
 mod tools;
 
-pub use contract::{Change, Code, Page, Profile, ToolError, code_of};
-pub use reading::{Item, Listed, Part, Seen, Short};
+#[cfg(feature = "rules")]
+pub use contract::{Change, Profile};
+pub use contract::{Code, Page, ToolError, code_of};
+pub use reading::{Item, Listed, Part, Seen, Short, local, local_one};
 #[cfg(feature = "rules")]
 pub use server::{Server, serve_stdio};
 pub use session::Session;
-pub use tools::{TOOLS, Tool, local, local_one};
+#[cfg(feature = "rules")]
+pub use tools::{TOOLS, Tool};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 mod tests;

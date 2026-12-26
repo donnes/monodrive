@@ -20,7 +20,7 @@ priv struct FolderSizeSaid {
 
 fn folder_size_tool() -> ToolSpec {
     ToolSpec {
-        after: "index_status", profile: .Core, hints: READS
+        profile: .Core, hints: READS
         input: Shaped.shape<FolderSizeArgs>(), output: Shaped.shape<FolderSizeSaid>()
         description: "Add up every file under a folder without following links. Counts hard links once and cloud placeholders at their size without downloading them. Stops at timeout_seconds with partial: true."
     }
@@ -84,7 +84,7 @@ priv struct ScannedSaid {
 
 fn storage_scan_tool() -> ToolSpec {
     ToolSpec {
-        after: "overview", profile: .Core, hints: READS
+        profile: .Core, hints: READS
         input: Shaped.shape<StorageScanArgs>(), output: Shaped.shape<ScannedSaid>()
         description: "What takes up space in a folder: totals, the largest files, and the folders holding the most. on_disk is the blocks files take; unshared is what trashing them frees once the Trash is emptied. Stops at timeout_seconds with partial: true."
     }
@@ -201,7 +201,7 @@ priv const COPIES_NAMED: u64 = 20
 
 fn duplicates_tool() -> ToolSpec {
     ToolSpec {
-        after: "storage_scan", profile: .Core, hints: READS
+        profile: .Core, hints: READS
         input: Shaped.shape<DuplicatesArgs>(), output: Shaped.shape<DuplicatesSaid>()
         description: "Find files with identical contents in a folder. Same-size files are candidates; reading them whole verifies them. Hard links are one file and cloud placeholders are never read. Only verified copies can go to cleanup_duplicates."
     }
@@ -275,13 +275,13 @@ priv struct CleanupSaid {
 
 fn cleanup_duplicates_tool() -> ToolSpec {
     ToolSpec {
-        after: "archive_extract", profile: .Core, hints: CHANGES
+        profile: .Core, hints: CHANGES
         input: Shaped.shape<CleanupDuplicatesArgs>(), output: Shaped.shape<PlannedSaid<CleanupSaid>>()
         description: "Move chosen duplicate copies to the Trash. dry_run: true with path and trash scans again, verifies those copies, and returns what's kept and trashed with a token; it refuses a copy that isn't verified and trashing every copy of a group. confirm: token trashes exactly that, once, within 10 minutes; copies that changed since stay."
     }
 }
 
-fn run_cleanup_duplicates(args: CleanupDuplicatesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_cleanup_duplicates(args: CleanupDuplicatesArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.CleanupDuplicates
     if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
     if args.path is .Some(path) && args.dry_run {

@@ -47,7 +47,7 @@ priv struct RemoveSearchArgs { name: str }
 
 fn list_searches_tool() -> ToolSpec {
     ToolSpec {
-        after: "forget_server", profile: .All, hints: READS
+        profile: .All, hints: READS
         input: Shaped.shape<ListSearchesArgs>(), output: Shaped.shape<SearchesSaid>()
         description: "The sidebar's saved searches, in order. Runs none of them."
     }
@@ -55,7 +55,7 @@ fn list_searches_tool() -> ToolSpec {
 
 fn save_search_tool() -> ToolSpec {
     ToolSpec {
-        after: "list_searches", profile: .All, hints: ToolHints { idempotent: true }
+        profile: .All, hints: ToolHints { idempotent: true }
         input: Shaped.shape<SaveSearchArgs>(), output: Shaped.shape<SearchSaid>()
         description: "Save a search in find_files syntax to the sidebar without running it. A taken name is replaced; at moves it (0 is first)."
     }
@@ -63,7 +63,7 @@ fn save_search_tool() -> ToolSpec {
 
 fn rename_search_tool() -> ToolSpec {
     ToolSpec {
-        after: "save_search", profile: .All, hints: ToolHints { destructive: true }
+        profile: .All, hints: ToolHints { destructive: true }
         input: Shaped.shape<RenameSearchArgs>(), output: Shaped.shape<NamedSaid>()
         description: "Rename a saved search."
     }
@@ -71,7 +71,7 @@ fn rename_search_tool() -> ToolSpec {
 
 fn remove_search_tool() -> ToolSpec {
     ToolSpec {
-        after: "rename_search", profile: .All, hints: ToolHints { destructive: true, idempotent: true }
+        profile: .All, hints: ToolHints { destructive: true, idempotent: true }
         input: Shaped.shape<RemoveSearchArgs>(), output: Shaped.shape<NamedSaid>()
         description: "Remove a saved search from the sidebar. Changes no files."
     }

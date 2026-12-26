@@ -1,15 +1,22 @@
 namespace monodrive
 
-/// The tools Blood answers itself, by their names in snake_case. One that's
-/// listed here has an entry and runs.
+/// Every tool Monodrive offers, in the order agents see them (`contract/v1.json`).
 @derive(Copy, Eq, std.Variants, std.Name, std.FromName)
 enum OwnTool {
     FindFiles, Grep, ListDir, Stat, ReadFile, Thumbnail, IndexStatus
-    FolderSize, Overview, StorageScan, Duplicates, CleanupDuplicates, Organize, SuggestNames
+    FolderSize, Overview, StorageScan, Duplicates
+    Trash, PutBack, Undo, Redo, Rename, CreateFolder, CreateFile, Duplicate, Copy, Move
+    ArchiveCreate, ArchiveExtract, CleanupDuplicates, Download, RemoveDownload
+    JobStatus, CancelJob, ContinueJob
+    EditImage, EditVideo, Organize, SuggestNames
     ListPlaces, Pin, Unpin, Eject, Connect, Disconnect, AddServer, ForgetServer
-    ListSearches, SaveSearch, RenameSearch, RemoveSearch, CheckUpdates
+    ListSearches, SaveSearch, RenameSearch, RemoveSearch
     ListWorktrees, WorktreeStatus, RemoveWorktree, ListRepos, RegisterRepo, ForgetRepo
-    ListCommands, RunCommand, LocalsendDevices, LocalsendSend
+    ListCommands, RunCommand, LocalsendDevices, LocalsendSend, CheckUpdates
+}
+
+fn OwnTool.is_here(tool: OwnTool) -> bool {
+    std.os.target() is .MacOs || !(tool is .EditImage | .EditVideo | .Download | .RemoveDownload)
 }
 
 fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
@@ -21,12 +28,30 @@ fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
         .ReadFile => read_file_tool()
         .Thumbnail => thumbnail_tool()
         .IndexStatus => index_status_tool()
-        .Overview => overview_tool()
-        .SaveSearch => save_search_tool()
         .FolderSize => folder_size_tool()
+        .Overview => overview_tool()
         .StorageScan => storage_scan_tool()
         .Duplicates => duplicates_tool()
+        .Trash => trash_tool()
+        .PutBack => put_back_tool()
+        .Undo => undo_tool()
+        .Redo => redo_tool()
+        .Rename => rename_tool()
+        .CreateFolder => create_folder_tool()
+        .CreateFile => create_file_tool()
+        .Duplicate => duplicate_tool()
+        .Copy => copy_tool()
+        .Move => move_tool()
+        .ArchiveCreate => archive_create_tool()
+        .ArchiveExtract => archive_extract_tool()
         .CleanupDuplicates => cleanup_duplicates_tool()
+        .Download => download_tool()
+        .RemoveDownload => remove_download_tool()
+        .JobStatus => job_status_tool()
+        .CancelJob => cancel_job_tool()
+        .ContinueJob => continue_job_tool()
+        .EditImage => edit_image_tool()
+        .EditVideo => edit_video_tool()
         .Organize => organize_tool()
         .SuggestNames => suggest_names_tool()
         .ListPlaces => list_places_tool()
@@ -38,9 +63,9 @@ fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
         .AddServer => add_server_tool()
         .ForgetServer => forget_server_tool()
         .ListSearches => list_searches_tool()
+        .SaveSearch => save_search_tool()
         .RenameSearch => rename_search_tool()
         .RemoveSearch => remove_search_tool()
-        .CheckUpdates => check_updates_tool()
         .ListWorktrees => list_worktrees_tool()
         .WorktreeStatus => worktree_status_tool()
         .RemoveWorktree => remove_worktree_tool()
@@ -51,6 +76,7 @@ fn OwnTool.spec(tool: OwnTool) -> ToolSpec {
         .RunCommand => run_command_tool()
         .LocalsendDevices => localsend_devices_tool()
         .LocalsendSend => localsend_send_tool()
+        .CheckUpdates => check_updates_tool()
     }
 }
 
@@ -66,12 +92,30 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
             let _: IndexStatusArgs = arguments_as(tool, arguments)?
             run_index_status()?
         }
-        .Overview => run_overview(arguments_as(tool, arguments)?)?
-        .SaveSearch => run_save_search(arguments_as(tool, arguments)?)?
         .FolderSize => run_folder_size(arguments_as(tool, arguments)?)?
+        .Overview => run_overview(arguments_as(tool, arguments)?)?
         .StorageScan => run_storage_scan(arguments_as(tool, arguments)?)?
         .Duplicates => run_duplicates(arguments_as(tool, arguments)?)?
+        .Trash => run_trash(arguments_as(tool, arguments)?)?
+        .PutBack => run_put_back(arguments_as(tool, arguments)?)?
+        .Undo => run_undo(arguments_as(tool, arguments)?)?
+        .Redo => run_redo(arguments_as(tool, arguments)?)?
+        .Rename => run_rename(arguments_as(tool, arguments)?)?
+        .CreateFolder => run_create_folder(arguments_as(tool, arguments)?)?
+        .CreateFile => run_create_file(arguments_as(tool, arguments)?)?
+        .Duplicate => run_duplicate(arguments_as(tool, arguments)?)?
+        .Copy => run_copy(arguments_as(tool, arguments)?)?
+        .Move => run_move(arguments_as(tool, arguments)?)?
+        .ArchiveCreate => run_archive_create(arguments_as(tool, arguments)?)?
+        .ArchiveExtract => run_archive_extract(arguments_as(tool, arguments)?)?
         .CleanupDuplicates => run_cleanup_duplicates(arguments_as(tool, arguments)?)?
+        .Download => run_download(arguments_as(tool, arguments)?)?
+        .RemoveDownload => run_remove_download(arguments_as(tool, arguments)?)?
+        .JobStatus => run_job_status(arguments_as(tool, arguments)?)?
+        .CancelJob => run_cancel_job(arguments_as(tool, arguments)?)?
+        .ContinueJob => run_continue_job(arguments_as(tool, arguments)?)?
+        .EditImage => run_edit_image(arguments_as(tool, arguments)?)?
+        .EditVideo => run_edit_video(arguments_as(tool, arguments)?)?
         .Organize => run_organize(arguments_as(tool, arguments)?)?
         .SuggestNames => run_suggest_names(arguments_as(tool, arguments)?)?
         .ListPlaces => run_list_places(arguments_as(tool, arguments)?)?
@@ -83,9 +127,9 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .AddServer => run_add_server(arguments_as(tool, arguments)?)?
         .ForgetServer => run_forget_server(arguments_as(tool, arguments)?)?
         .ListSearches => run_list_searches(arguments_as(tool, arguments)?)?
+        .SaveSearch => run_save_search(arguments_as(tool, arguments)?)?
         .RenameSearch => run_rename_search(arguments_as(tool, arguments)?)?
         .RemoveSearch => run_remove_search(arguments_as(tool, arguments)?)?
-        .CheckUpdates => run_check_updates(arguments_as(tool, arguments)?)?
         .ListWorktrees => run_list_worktrees(session, arguments_as(tool, arguments)?)?
         .WorktreeStatus => run_worktree_status(session, arguments_as(tool, arguments)?)?
         .RemoveWorktree => run_remove_worktree(arguments_as(tool, arguments)?)?
@@ -96,13 +140,12 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .RunCommand => run_run_command(session, arguments_as(tool, arguments)?)?
         .LocalsendDevices => run_localsend_devices(mut session, arguments_as(tool, arguments)?)?
         .LocalsendSend => run_localsend_send(session, arguments_as(tool, arguments)?)?
+        .CheckUpdates => run_check_updates(arguments_as(tool, arguments)?)?
     }
 }
 
-/// How agents see a tool. `after` is the tool that `tools/list` has before it,
-/// or "" for the first.
+/// How agents see a tool.
 struct ToolSpec {
-    after: str
     profile: core.McpProfile
     hints: ToolHints
     description: str
@@ -124,8 +167,10 @@ struct ToolHints {
 const READS: ToolHints = ToolHints { read_only: true, idempotent: true }
 /// It can reach another machine: an SSH server, a share, GitHub.
 const READS_NET: ToolHints = ToolHints { read_only: true, idempotent: true, open_world: true }
+const ADDS: ToolHints = ToolHints {}
 const ADDS_IDEMPOTENT: ToolHints = ToolHints { idempotent: true }
 const ADDS_NET: ToolHints = ToolHints { open_world: true }
+const ADDS_NET_IDEMPOTENT: ToolHints = ToolHints { idempotent: true, open_world: true }
 /// It moves, renames, replaces or removes something.
 const CHANGES: ToolHints = ToolHints { destructive: true }
 const CHANGES_IDEMPOTENT: ToolHints = ToolHints { destructive: true, idempotent: true }
@@ -143,7 +188,7 @@ priv struct ToolEntry {
 fn OwnTool.listed(tool: OwnTool) -> core.ToolListed {
     let (name, spec) = (std.Name.name(tool), tool.spec())
     core.ToolListed {
-        name: name.clone(), description: spec.description.clone(), profile: spec.profile
+        name: name.clone(), description: spec.description.clone(), profile: spec.profile, here: tool.is_here()
         entry: std.json.encode(ToolEntry {
             name, description: spec.description.clone()
             input: input_schema(spec.input), output: output_schema(spec.output), annotations: spec.hints
@@ -151,16 +196,11 @@ fn OwnTool.listed(tool: OwnTool) -> core.ToolListed {
     }
 }
 
-/// Every tool, Blood's own among those that haven't moved, in the order agents
-/// see them.
-fn mcp_tools() -> Vec<core.ToolListed> needs { core.Core } fails { core.Failure } {
-    let tools = core.tools_in_core()?
-    for own in std.Variants.values<OwnTool>() {
-        let after = own.spec().after
-        let at = if after == "" { 0u64 } else { for i in 0..tools.len() { if tools[i].name == after { break i + 1 } } else { tools.len() } }
-        tools.insert(at, own.listed()) ?? {}
-    }
-    tools
+/// Every tool, in the order agents see them.
+fn mcp_tools() -> Vec<core.ToolListed> {
+    let tools: Vec<core.ToolListed> = []
+    for own in std.Variants.values<OwnTool>() { tools.push(own.listed()) }
+    move tools
 }
 
 /// A tool's answer: the terse text a model reads, and the same as typed data
@@ -246,12 +286,12 @@ fn OwnTool.local(tool: OwnTool, paths: Vec<str>) -> Vec<str> needs { core.Core }
 
 /// One item a change was asked about: where it is now, or why it didn't change.
 @derive(std.Json, Shaped)
-priv struct ChangedSaid {
+struct ChangedSaid {
     path: str
-    to: Option<str>
-    error: Option<str>
+    @std.Json(omit_empty: true) to: Option<str> = .None
+    @std.Json(omit_empty: true) error: Option<str> = .None
     /// How a copy's data was written: clone when it shares blocks with its source on one APFS volume.
-    method: Option<CopyMethod>
+    @std.Json(omit_empty: true) method: Option<CopyMethod> = .None
 }
 
 @derive(std.Json, Copy)
@@ -262,6 +302,106 @@ impl Shaped for CopyMethod {
     fn shape() -> Shape {
         .Choice { about: "", of: ["clone", "copy"] }
     }
+}
+
+/// A change the owner made as one step of the undo history.
+@derive(std.Json, Shaped)
+struct ChangeSaid {
+    /// "Rename", or "Undo Rename".
+    title: str
+    items: Vec<ChangedSaid>
+    /// Items that didn't change; each says why.
+    failed: u64
+    /// The owner stopped partway and read these results back from the disk.
+    interrupted: bool
+    /// The job still moving the items left: job_status follows it.
+    @std.Json(omit_empty: true) job: Option<str> = .None
+}
+
+fn ChangeSaid.of_outcome(outcome: owner.Outcome) -> ChangeSaid {
+    let items: Vec<ChangedSaid> = []
+    let failed = 0u64
+    for item in outcome.items {
+        match item.result {
+            .Ok(to) => items.push(ChangedSaid { path: item.path.clone(), to: .Some(to.clone()) })
+            .Err(why) => {
+                failed += 1
+                items.push(ChangedSaid { path: item.path.clone(), error: .Some(why.clone()) })
+            }
+        }
+    }
+    ChangeSaid { title: outcome.title.clone(), items: move items, failed, interrupted: outcome.interrupted }
+}
+
+fn ChangeSaid.of_job(job: owner.Job) -> ChangeSaid {
+    let going = is_job_active(job.state)
+    let items: Vec<ChangedSaid> = []
+    let failed = 0u64
+    for task in job.tasks {
+        let (to, error): (Option<str>, Option<str>) = match task.done {
+            .Some(.To(to)) => (.Some(to.clone()), .None)
+            .Some(.Skipped(why)) | .Some(.Failed(why)) => (.None, .Some(why.clone()))
+            .Some(.Erased) => (.None, .None)
+            .None => if going { (.None, .None) } else {
+                (.None, .Some("${task.source}: left as it was, since the job stopped first."))
+            }
+        }
+        if error.is_some() { failed += 1 }
+        items.push(ChangedSaid { path: task.source.clone(), to: move to, error: move error })
+    }
+    ChangeSaid {
+        title: job.title.clone(), items: move items, failed
+        interrupted: job.state == .Interrupted
+        job: if going { .Some("${job.id}") } else { .None }
+    }
+}
+
+fn ChangeSaid.text(change: ChangeSaid) -> str {
+    let out = ""
+    if change.title.starts_with("Undo ") || change.title.starts_with("Redo ") {
+        out.push(change.title)
+        out.push("\n")
+    }
+    for item in change.items {
+        if item.to is .Some(to) { out.push(to) }
+        else if item.error is .Some(why) { out.push(why) }
+        else { out.push(item.path) }
+        out.push("\n")
+    }
+    if change.interrupted {
+        out.push("(Monodrive stopped partway; these results were read back from the disk.)\n")
+    }
+    if change.job is .Some(job) {
+        out.push("(Still going as job $job; job_status follows it.)\n")
+    }
+    move out
+}
+
+fn finish_change(outcome: owner.Outcome) -> ChangeSaid needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let change = if outcome.job { ChangeSaid.of_job(wait_job(outcome.op, MOST_WAIT)?) } else { ChangeSaid.of_outcome(outcome) }
+    if change.failed > 0 && change.failed == change.items.len() {
+        let first = change.items[0].path.clone()
+        fail ToolError.from_service(change.text())?.at(first)
+    }
+    move change
+}
+
+fn submit_change(request: owner.Request, request_id: Option<str>) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let outcome = core.settled(core.session_submit(request, request_id)?)?
+    let change = finish_change(outcome)?
+    ToolReply.new(change.text(), change)
+}
+
+fn one_change(title: str, path: str, to: str) -> ToolReply {
+    let change = ChangeSaid {
+        title: title.clone(), items: [ChangedSaid { path: path.clone(), to: .Some(to.clone()) }]
+        failed: 0, interrupted: false
+    }
+    ToolReply.new(change.text(), change)
+}
+
+fn check_may(what: str) needs { core.Core } fails { ToolError, core.Failure } {
+    let _ = core.settled(core.session_may(what)?)?
 }
 
 /// What a tool with a dry run replies: the plan and its token, or what running
@@ -291,11 +431,11 @@ fn OwnTool.planned<P: std.Json + Shaped>(tool: OwnTool, text: str, move plan: P)
 }
 
 /// Carries out the plan a dry run of `tool` kept under `token`.
-fn OwnTool.confirm(tool: OwnTool, token: str, request_id: Option<str>) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    match core.confirm_plan(std.Name.name(tool), token, request_id)? {
-        .Done { value } => ToolReply { text: value.text.clone(), data: value.change.clone() }
-        .Refused { error } => { fail error.clone() }
-    }
+fn OwnTool.confirm(tool: OwnTool, token: str, request_id: Option<str>) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let outcome = core.settled(core.confirm_held(std.Name.name(tool), token, request_id)?)?
+    let change = finish_change(outcome)?
+    core.spend_plan(token, request_id)?
+    ToolReply.new(change.text(), change)
 }
 
 @derive(std.Json)

@@ -1,16 +1,19 @@
-//! What Blood's MCP server asks for: the tools that haven't moved to Blood,
-//! over one session that lasts as long as the desk.
+//! What Blood's MCP server asks for: session state, owner submissions,
+//! remote operations and edits, over one session that lasts as long as the desk.
 
 use super::{Answer, Run, json, lock};
 use crate::service::Pending;
 use monodrive_core::{
-    Origin, localsend,
-    mcp::{Change, Code, Profile, Session, TOOLS, ToolError, code_of, local},
+    Origin, edits, localsend,
+    mcp::{Code, Session, ToolError, code_of, local},
     ops, places, user_commands,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -20,21 +23,63 @@ pub(super) enum Ask {
     Open { paths: Paths },
     /// The name the agent's client gave, which its changes go under.
     Named { client: Option<String> },
-    /// Every tool that hasn't moved, in the order agents see them.
-    Tools,
-    /// `None` when there's no such tool here.
-    Call { name: String, arguments: Value },
     /// The local files `paths` name, for `tool`, which works on no others.
     Local { paths: Vec<String>, tool: String },
     /// Keeps the change this request holds, which a dry run of `tool` showed,
     /// and answers with its token.
-    Keep { tool: String },
-    /// Carries out what a dry run of `tool` showed.
+    Keep {
+        tool: String,
+        #[serde(default)]
+        skip_problems: bool,
+    },
+    /// Submits what a dry run of `tool` showed, without spending the token yet.
     Confirm {
         tool: String,
         token: String,
         request_id: Option<String>,
     },
+    /// Marks a dry run's token as spent.
+    Spend {
+        token: String,
+        request_id: Option<String>,
+    },
+    /// Submits an operation owner request for this session's agent.
+    Submit {
+        request: ops::Request,
+        request_id: Option<String>,
+    },
+    /// Lists the owner's jobs.
+    Jobs,
+    /// Lists the owner's saved-command runs.
+    Runs,
+    /// Cancels a saved-command run.
+    CancelRun { run: u64 },
+    /// Arms a journal watcher before reading jobs.
+    WatchJournal,
+    /// Waits up to `wait_ms` ms for the owner's journal to change.
+    WaitJournal { wait_ms: u64 },
+    /// Whether copying each `(from, into)` pair shares blocks.
+    Clones { pairs: Vec<(PathBuf, PathBuf)> },
+    /// Renames `qualified` on its SSH server to `name`.
+    RemoteRename { qualified: String, name: String },
+    /// Creates `qualified` on its SSH server.
+    RemoteMkdir { qualified: String },
+    /// Reads the file stamp an edit starts from.
+    OpenEdit { path: PathBuf },
+    /// Draws an edited picture into a hidden prepared file beside `source`.
+    RenderImage {
+        source: PathBuf,
+        steps: Vec<edits::Step>,
+        extension: String,
+    },
+    /// Exports an edited video into a hidden prepared file beside `source`.
+    RenderVideo {
+        source: PathBuf,
+        steps: edits::VideoRecipe,
+        extension: String,
+    },
+    /// Removes a hidden prepared edit file that wasn't moved into place.
+    DiscardEdit { path: PathBuf },
     /// Which of these SSH servers the session has open.
     Connected { ids: Vec<String> },
     /// The paths the session's index finds by name, in fsearch's own
@@ -109,17 +154,6 @@ impl Paths {
     }
 }
 
-#[derive(Serialize)]
-struct Listed {
-    name: &'static str,
-    description: &'static str,
-    profile: Profile,
-    /// This platform has what the tool does.
-    here: bool,
-    /// Its entry in `tools/list`.
-    entry: Value,
-}
-
 /// What a tool in Blood goes on with, or the error it replies with.
 #[derive(Serialize)]
 pub(super) enum Tried<T> {
@@ -140,10 +174,24 @@ pub(super) fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
     json(&Tried::from(done))
 }
 
-#[derive(Serialize)]
-struct Ran {
-    text: String,
-    change: Change,
+#[cfg(target_os = "macos")]
+fn render_image(source: &Path, steps: &[edits::Step], into: &Path) -> Result<(), String> {
+    edits::flatten(source, steps, into).map(|_| ())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn render_image(_: &Path, _: &[edits::Step], _: &Path) -> Result<(), String> {
+    Err("edit_image isn't available on this platform.".into())
+}
+
+#[cfg(target_os = "macos")]
+fn render_video(source: &Path, steps: &edits::VideoRecipe, into: &Path) -> Result<(), String> {
+    edits::export(source, steps, into, &|| false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn render_video(_: &Path, _: &edits::VideoRecipe, _: &Path) -> Result<(), String> {
+    Err("edit_video isn't available on this platform.".into())
 }
 
 #[derive(Serialize)]
@@ -264,26 +312,17 @@ impl Ask {
                 json(&())
             }
             Self::Named { client } => with(run, |session| json(&session.named(client))),
-            Self::Tools => json(
-                &TOOLS
-                    .iter()
-                    .map(|tool| Listed {
-                        name: tool.name,
-                        description: tool.description,
-                        profile: tool.profile,
-                        here: tool.is_here(),
-                        entry: tool.listed(),
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            Self::Call { name, arguments } => {
-                with(run, |session| json(&session.call(&name, arguments)))
-            }
             Self::Local { paths, tool } => tried(local(&paths, &tool)),
-            Self::Keep { tool } => {
-                let Some(Pending::Operation(request)) = run.desk.replies.take(run.id) else {
+            Self::Keep {
+                tool,
+                skip_problems,
+            } => {
+                let Some(Pending::Operation(mut request)) = run.desk.replies.take(run.id) else {
                     return Err("There's no plan to keep.".into());
                 };
+                if skip_problems {
+                    super::plans::settle(&mut request, &[], true)?;
+                }
                 with(run, |session| json(&session.hold(tool, request)))
             }
             Self::Confirm {
@@ -291,9 +330,78 @@ impl Ask {
                 token,
                 request_id,
             } => with(run, |session| {
-                let ran = session.confirm(&tool, &token, request_id.as_deref());
-                json(&Tried::from(ran.map(|(text, change)| Ran { text, change })))
+                tried(session.confirm_held(&tool, &token, request_id.as_deref()))
             }),
+            Self::Spend { token, request_id } => with(run, |session| {
+                session.spend(&token, request_id.as_deref());
+                json(&())
+            }),
+            Self::Submit {
+                request,
+                request_id,
+            } => with(run, |session| {
+                tried(session.submit(request, request_id.as_deref()))
+            }),
+            Self::Jobs => with(run, |session| tried(session.jobs())),
+            Self::Runs => with(run, |session| {
+                tried(
+                    session
+                        .runs()
+                        .map(|runs| runs.into_iter().map(WireRun::from).collect::<Vec<_>>()),
+                )
+            }),
+            Self::CancelRun { run: id } => with(run, |session| tried(session.cancel_run(id))),
+            Self::WatchJournal => with(run, |session| json(&session.watch_journal())),
+            Self::WaitJournal { wait_ms } => {
+                with(run, |session| json(&session.wait_journal(wait_ms)))
+            }
+            Self::Clones { pairs } => json(
+                &pairs
+                    .iter()
+                    .map(|(from, into)| ops::clones(from, into))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::RemoteRename { qualified, name } => with(run, |session| {
+                tried(session.remote_rename(&qualified, &name))
+            }),
+            Self::RemoteMkdir { qualified } => {
+                with(run, |session| tried(session.remote_mkdir(&qualified)))
+            }
+            Self::OpenEdit { path } => tried(ops::Opened::read(&path).map_err(ToolError::from)),
+            Self::RenderImage {
+                source,
+                steps,
+                extension,
+            } => tried((|| -> Result<PathBuf, ToolError> {
+                let folder = source
+                    .parent()
+                    .ok_or_else(|| ToolError::invalid("That file has no folder."))?;
+                let prepared = edits::prepared_path(folder, &extension);
+                if let Err(e) = render_image(&source, &steps, &prepared) {
+                    edits::discard(&prepared);
+                    return Err(ToolError::from(e));
+                }
+                Ok(prepared)
+            })()),
+            Self::RenderVideo {
+                source,
+                steps,
+                extension,
+            } => tried((|| -> Result<PathBuf, ToolError> {
+                let folder = source
+                    .parent()
+                    .ok_or_else(|| ToolError::invalid("That file has no folder."))?;
+                let prepared = edits::prepared_path(folder, &extension);
+                if let Err(e) = render_video(&source, &steps, &prepared) {
+                    edits::discard(&prepared);
+                    return Err(ToolError::from(e));
+                }
+                Ok(prepared)
+            })()),
+            Self::DiscardEdit { path } => {
+                edits::discard(&path);
+                json(&())
+            }
             Self::Connected { ids } => with(run, |session| {
                 let open = |id: &String| session.is_connected(id);
                 json(&ids.into_iter().filter(open).collect::<Vec<_>>())
