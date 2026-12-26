@@ -23,7 +23,7 @@ priv fn OverviewReader.read(r: OverviewReader, now: u64) -> core.Overview needs 
 }
 
 priv fn OverviewReader.page(r: OverviewReader, about: core.Overview, measured: Option<(u64, u64)>, now: u64) -> OverviewData needs { core.Core } fails { core.Failure } {
-    let changes = core.agent_changes(now.saturating_sub(CHANGES_SINCE), CHANGES_SHOWN)?
+    let changes = owner.agent_changes(core.mcp_paths()?.state, now.saturating_sub(CHANGES_SINCE), CHANGES_SHOWN)
     overview_data(about, changes, measured, now, r.env.home)
 }
 
@@ -319,7 +319,7 @@ fn remove_download(path: str) -> Event needs { core.Core } fails { core.Failure 
 }
 
 /// Whether nothing in it failed.
-priv fn succeeded(done: core.Outcome) -> bool {
-    for item in done.items { if item.result is .Err { .. } { return false } }
+priv fn succeeded(done: owner.Outcome) -> bool {
+    for item in done.items { if item.result is .Err(_) { return false } }
     true
 }

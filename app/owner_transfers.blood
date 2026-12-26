@@ -13,6 +13,10 @@ struct Lost { kind: LostKind, why: str }
 @derive(std.Json, Copy)
 priv struct Walked { bytes: u64, left_out: u64 }
 
+/// What's at a path on a server.
+@derive(std.Json, Copy)
+priv struct There { kind: monodrive.core.EntryKind, size: u64, modified: u64 }
+
 /// What a server said to `ask`.
 priv enum Heard<T> { Ok(T), Err(Lost) }
 
@@ -60,7 +64,7 @@ priv fn Turn.connect(t: Turn, engine: std.sync.Mutex<Engine>, source: str) needs
     done(.Connect { job: t.op, store, source: source.clone() })?
 }
 
-priv fn seen_remote(entry: monodrive.core.ServerEntry) -> SeenRemote {
+priv fn seen_remote(entry: There) -> SeenRemote {
     // Every file in a folder is copied and checked again anyway.
     if entry.kind == .Dir { SeenRemote { size: 0, modified: 0 } } else { SeenRemote { size: entry.size, modified: entry.modified } }
 }
@@ -96,7 +100,7 @@ priv fn Turn.fetch(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { m
     if name == "" { fail Refused { why: "${from.label()}: has no name to copy." } }
     try { check_name(name)? } catch { Refused { why } => fail Refused { why: "${from.label()}: $why" } }
     t.connect(engine, from.source)?
-    let entry: monodrive.core.ServerEntry = remote(.RemoteLook { job: t.op, at: from.clone(), follow: false })?
+    let entry: There = remote(.RemoteLook { job: t.op, at: from.clone(), follow: false })?
     let seen = seen_remote(entry)
     if t.work.seen is .Some(was) && was != seen { fail Refused { why: changed(label) } }
     t.work.seen = .Some(seen)
@@ -159,7 +163,7 @@ priv fn Turn.send(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { mo
     t.work.seen = .Some(seen)
     let name = name_of(source)
     if name == "" || !monodrive.core.whole(name) { fail Refused { why: "$source: has no UTF-8 name to copy it under." } }
-    let folder: monodrive.core.ServerEntry = remote(.RemoteLook { job: t.op, at: into.clone(), follow: true })?
+    let folder: There = remote(.RemoteLook { job: t.op, at: into.clone(), follow: true })?
     if folder.kind != .Dir { fail Refused { why: "${into.label()}: not a folder." } }
     let (to, replacing) = t.claim_remote(into, name, is_file)?
     let tree: Walked = remote(.WalkLocal { job: t.op, path: source.clone() })?
@@ -251,8 +255,8 @@ priv fn Turn.claim_remote(t: Turn, into: RemotePath, name: str, is_file: bool) -
     }
 }
 
-priv fn Turn.remote_entry(t: Turn, at: RemotePath) -> Option<monodrive.core.ServerEntry> needs { monodrive.core.Core } fails { Refused, Lost } {
-    try { .Some(remote<monodrive.core.ServerEntry>(.RemoteLook { job: t.op, at: at.clone(), follow: false })?) } catch {
+priv fn Turn.remote_entry(t: Turn, at: RemotePath) -> Option<There> needs { monodrive.core.Core } fails { Refused, Lost } {
+    try { .Some(remote<There>(.RemoteLook { job: t.op, at: at.clone(), follow: false })?) } catch {
         Lost { kind, why } => if kind == .Missing { .None } else { fail Lost { kind, why } }
         Refused { why } => fail Refused { why }
     }

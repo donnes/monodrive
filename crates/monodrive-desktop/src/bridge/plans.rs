@@ -3,7 +3,7 @@ use monodrive_core::{
     disk,
     ops::{
         self, Request,
-        rename::{Plan, Rule},
+        rename::{Fingerprint, Rule},
     },
     volumes::{self, Volume},
 };
@@ -15,8 +15,13 @@ use std::{
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    /// Holds the renames as worked out, so only the same ones can run.
-    Rename { paths: Vec<PathBuf>, rule: Rule },
+    /// Holds a batch rename with what its preview saw, so only the same one can
+    /// run.
+    Rename {
+        paths: Vec<PathBuf>,
+        rule: Rule,
+        preview: Fingerprint,
+    },
     /// Holds exactly the items it counts.
     EmptyTrash,
 }
@@ -30,15 +35,18 @@ struct Trashed {
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
-            Self::Rename { paths, rule } => {
-                let plan = Plan::new(&paths, &rule);
+            Self::Rename {
+                paths,
+                rule,
+                preview,
+            } => {
                 run.hold(Request::RenameMany {
                     paths,
                     rule,
-                    preview: Some(plan.fingerprint()),
+                    preview: Some(preview),
                     skip_problems: false,
                 });
-                json(&plan)
+                json(&())
             }
             Self::EmptyTrash => {
                 let trash = disk::home_trash().ok_or("Couldn't locate the Trash.")?;
@@ -128,37 +136,24 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_is_held_with_what_its_preview_saw_and_skips_only_when_told() {
+    fn a_batch_is_held_with_its_preview_and_skips_problems_only_when_told() {
         let (_dir, root) = folder();
-        let [a, b] = ["draft 1.txt", "draft 2.txt"].map(|name| root.join(name));
-        fs::write(&a, "one").unwrap();
-        fs::write(&b, "two").unwrap();
-        fs::write(root.join("final 2.txt"), "taken").unwrap();
-        let rule = json!({ "type": "replace", "find": "draft", "with": "final" });
-        let seen = Plan::new(
-            &[a.clone(), b.clone()],
-            &serde_json::from_value(rule.clone()).unwrap(),
-        );
+        let path = root.join("draft.txt");
+        let preview = json!([{ "path": path, "found": null, "name": "final.txt", "ok": true }]);
         let desk = desk();
         begin(&desk, 7);
-        let plan = json!({ "Rename": { "paths": [a, b], "rule": rule } });
-        let rows = ask(&desk, 7, plan).unwrap()["rows"].take();
-        assert_eq!(
-            (&rows[0]["name"], &rows[0]["status"]),
-            (&json!("final 1.txt"), &json!("Ok"))
-        );
-        fs::write(&a, "changed since the preview").unwrap();
+        let rule = json!({ "type": "replace", "find": "draft", "with": "final" });
+        let plan = json!({ "Rename": { "paths": [path], "rule": rule, "preview": preview } });
+        ask(&desk, 7, plan).unwrap();
 
         let mut request = held(&desk, 7);
         let skips = |request: &Request| match request {
             Request::RenameMany {
-                paths,
-                rule,
-                preview,
+                preview: seen,
                 skip_problems,
+                ..
             } => {
-                assert_eq!(*preview, Some(seen.fingerprint()));
-                assert_ne!(*preview, Some(Plan::new(paths, rule).fingerprint()));
+                assert_eq!(serde_json::to_value(seen).unwrap(), preview);
                 *skip_problems
             }
             _ => panic!("not a batch"),

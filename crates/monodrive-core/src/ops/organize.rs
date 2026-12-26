@@ -12,7 +12,6 @@ mod propose;
 #[cfg(feature = "rules")]
 pub use propose::{Proposal, propose};
 
-use super::{Make, Plan, check_name, plan_into_new, plan_new};
 use crate::disk::{self, FileId, Stamp};
 use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
@@ -31,8 +30,8 @@ pub struct Group {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub path: PathBuf,
-    id: FileId,
-    stamp: Stamp,
+    pub(super) id: FileId,
+    pub(super) stamp: Stamp,
 }
 
 /// What could be sorted in a folder, and where to.
@@ -92,44 +91,4 @@ fn is_screenshot(path: &Path) -> bool {
     };
     crate::disk::xattr(&path, c"com.apple.metadata:kMDItemIsScreenCapture", 64)
         .is_some_and(|value| !value.is_empty())
-}
-
-/// The owner's check of one group: its folder is one name inside the folder its
-/// items are in, and each item is still what was reviewed.
-pub(super) fn plan_group(group: &Group) -> Vec<(PathBuf, Result<Plan, String>)> {
-    let inside = group.folder.parent();
-    let name_ok = group
-        .folder
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| check_name(name).is_ok());
-    let meta = std::fs::symlink_metadata(&group.folder);
-    let mut plans = Vec::new();
-    if !name_ok {
-        let why = format!("{} can't be a folder here.", group.folder.display());
-        return vec![(group.folder.clone(), Err(why))];
-    }
-    match meta {
-        Ok(meta) if !meta.is_dir() => {
-            let why = format!("{} isn't a folder.", group.folder.display());
-            return vec![(group.folder.clone(), Err(why))];
-        }
-        Ok(_) => {}
-        Err(_) => plans.push((group.folder.clone(), plan_new(&group.folder, Make::Folder))),
-    }
-    for item in &group.items {
-        let plan = if item.path.parent() != inside {
-            Err(format!(
-                "{} isn't beside {}.",
-                item.path.display(),
-                group.folder.display()
-            ))
-        } else if disk::stamp(&item.path).ok() != Some((item.id, item.stamp)) {
-            Err(format!("{} changed since the review.", item.path.display()))
-        } else {
-            plan_into_new(&item.path, &group.folder)
-        };
-        plans.push((item.path.clone(), plan));
-    }
-    plans
 }

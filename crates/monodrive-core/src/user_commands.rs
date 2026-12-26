@@ -5,13 +5,19 @@
 //! docs/commands.md records why.
 
 use crate::Origin;
-use crate::disk::{executable, exited};
+#[cfg(feature = "rules")]
+use crate::disk::executable;
+use crate::disk::exited;
 use crate::os_ext::CommandExt as _;
+#[cfg(feature = "rules")]
 use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::{OsStr, OsString};
+#[cfg(feature = "rules")]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
+#[cfg(feature = "rules")]
 use std::ops::RangeInclusive;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -24,6 +30,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(windows)]
 use uds_windows::UnixStream;
 
+#[cfg(feature = "rules")]
 /// An argument that stands for every selected path, each its own argument.
 pub const PATHS: &str = "{paths}";
 /// An argument that stands for one selected path; the command runs once per
@@ -64,16 +71,20 @@ const INHERITED: &[&str] = if cfg!(windows) {
     &["HOME", "USER", "LOGNAME", "TMPDIR"]
 };
 
+#[cfg(feature = "rules")]
 const TIMEOUTS: RangeInclusive<u64> = 1..=86_400;
+#[cfg(feature = "rules")]
 const OUTPUT_LIMITS: RangeInclusive<u64> = 1 << 10..=1 << 20;
 /// How long a program has to exit after SIGTERM before its group gets
 /// SIGKILL.
 const GRACE: Duration = Duration::from_secs(2);
+#[cfg(feature = "rules")]
 const MOST_PATHS: usize = 1000;
 /// At most this many runs at once; another is refused.
 const RUNNING: usize = 8;
 /// How many ended runs clients are shown.
 const SHOWN: usize = 20;
+#[cfg(feature = "rules")]
 /// Names that suggest a secret, which a definition saved in plain text
 /// mustn't hold.
 const SECRETS: [&str; 7] = [
@@ -233,6 +244,7 @@ impl RunState {
     }
 }
 
+#[cfg(feature = "rules")]
 impl Definition {
     /// The definition as it's saved, its name trimmed, or why it can't be.
     pub fn validated(mut self) -> Result<Self, String> {
@@ -321,6 +333,7 @@ impl Definition {
     }
 }
 
+#[cfg(feature = "rules")]
 /// Whether `program` runs the argument after `flag` as code, as `sh -c`
 /// does, so a selected name there would be run rather than read.
 fn runs_code(program: &Path, flag: &str) -> bool {
@@ -341,6 +354,7 @@ fn runs_code(program: &Path, flag: &str) -> bool {
     flags.contains(&flag)
 }
 
+#[cfg(feature = "rules")]
 /// What running `definition` on `paths` would start, read from the disk
 /// now: the program found, each path checked, and each invocation's
 /// arguments and folder. Paths must be absolute, so none can be taken for
@@ -394,6 +408,7 @@ pub fn preview(definition: &Definition, paths: &[PathBuf]) -> Result<Plan, Strin
     })
 }
 
+#[cfg(feature = "rules")]
 /// Checks that `path` is a local item of the kind the command takes.
 fn source(path: &Path, sources: Sources) -> Result<(), String> {
     let shown = path.display();
@@ -421,6 +436,7 @@ fn source(path: &Path, sources: Sources) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "rules")]
 /// The program at its absolute path, or the first of its name on `search`.
 fn resolve(program: &Path, search: &OsStr) -> Result<PathBuf, String> {
     if program.is_absolute() {
@@ -455,6 +471,7 @@ fn resolve(program: &Path, search: &OsStr) -> Result<PathBuf, String> {
         })
 }
 
+#[cfg(feature = "rules")]
 /// The folder an invocation on `paths` runs in.
 fn folder(cwd: &Cwd, paths: &[PathBuf]) -> Result<PathBuf, String> {
     let dir = match cwd {

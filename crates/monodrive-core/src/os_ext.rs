@@ -4,13 +4,22 @@
 
 #[cfg(unix)]
 pub use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(all(unix, feature = "rules"))]
+pub use std::os::unix::fs::FileTypeExt;
 #[cfg(unix)]
-pub use std::os::unix::fs::{
-    DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
-};
+pub use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 #[cfg(windows)]
 pub use windows::*;
+
+/// Has a write to a pipe or socket whose other end is gone fail instead of
+/// ending this process, as std does for a program whose `main` is Rust's. Children
+/// get the system's default back.
+#[cfg(unix)]
+pub fn survive_broken_pipes() {
+    // SAFETY: SIG_IGN is a valid disposition, and no handler is installed.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+}
 
 /// Starting a child apart from this process's terminal.
 pub trait CommandExt {

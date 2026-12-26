@@ -6,13 +6,13 @@ fn change_reversible(change: Change) -> bool {
     !(change is .Undo | .UndoOf { .. } | .Redo | .Cancel { .. } | .Continue { .. })
 }
 
-fn outcome_changed(result: core.Outcome, reversible: bool) -> Changed {
+fn outcome_changed(result: owner.Outcome, reversible: bool) -> Changed {
     let failures: Vec<str> = []
     let paths: Vec<str> = []
     for item in result.items {
         match item.result {
-            .Ok { path } => if core.whole(path) { paths.push(path.clone()) }
-            .Err { error } => if failures.len() < 3 { failures.push(error.clone()) }
+            .Ok(path) => if core.whole(path) { paths.push(path.clone()) }
+            .Err(error) => if failures.len() < 3 { failures.push(error.clone()) }
         }
     }
     let undo: Option<u64> = if reversible && !result.job && !paths.is_empty() { .Some(result.op) } else { .None }
@@ -27,9 +27,46 @@ fn outcome_changed(result: core.Outcome, reversible: bool) -> Changed {
     }
 }
 
+/// The request that makes the change the window asked for. A name that's taken
+/// stops it there, to be answered in Activity.
+fn change_request(change: Change) -> owner.Request needs { core.Core } fails { core.Failure } {
+    match change {
+        .New { folder, name, file, items } => {
+            let path = std.path.join(folder, if name != "" { name.clone() } else if file { "untitled" } else { "untitled folder" })
+            if name == "" { path = core.free_name(path)? }
+            else if core.name_problems([name.clone()])?[0] is .Some(why) { fail core.Failure.Said(why.clone()) }
+            if file { .NewFile { path } } else if items.is_empty() { .NewFolder { path } } else { .NewFolderWith { path, items: items.clone() } }
+        }
+        .Rename { path, name } => .Rename { path: path.clone(), name: name.clone() }
+        .Trash { paths } => .Trash { paths: paths.clone() }
+        .PutBack { paths } => .PutBack { paths: paths.clone() }
+        .Duplicate { paths } => .Duplicate { paths: paths.clone() }
+        .Transfer { paths, into, cut } => if cut { .Move { paths: paths.clone(), into: into.clone() } } else { .Copy { paths: paths.clone(), into: into.clone() } }
+        .Download { source, paths, into } => .Download {
+            paths: paths.map { path => owner.RemotePath { source: source.clone(), path: path.clone() } }, into: into.clone()
+        }
+        .Upload { source, paths, into } => .Upload { paths: paths.clone(), into: owner.RemotePath { source: source.clone(), path: into.clone() } }
+        .Compress { paths, make } => .Compress { paths: paths.clone(), make }
+        .Extract { archive, into, entries, stamp } => {
+            core.check_extract(archive, into, entries, stamp)?
+            .Extract { archive: archive.clone(), entries: entries.clone(), into: into.clone() }
+        }
+        .Cancel { job } => .Cancel { job }
+        .Continue { job, resolution } => .Retry { job, conflict: match resolution {
+            .KeepBoth => .Some(.KeepBoth)
+            .Replace => .Some(.Replace)
+            .Skip => .Some(.Skip)
+            .Retry => .None
+        } }
+        .UndoOf { op } => .UndoOf { op }
+        .Undo => .Undo
+        .Redo => .Redo
+    }
+}
+
 fn run_change(change: Change) -> Changed needs { core.Core } fails { core.Failure } {
     let reversible = change_reversible(change)
-    outcome_changed(core.submit_change(change)?, reversible)
+    outcome_changed(core.submit_change(change_request(change)?)?, reversible)
 }
 
 fn read_jobs() -> Vec<Job> needs { core.Core } fails { core.Failure } {
@@ -150,7 +187,7 @@ priv fn job_kind_label(kind: core.JobKind) -> str {
     }
 }
 
-priv fn job_current(job: core.Job) -> Option<u64> {
+priv fn job_current(job: owner.Job) -> Option<u64> {
     if job.state != .Running { return .None }
     for i in 0..job.tasks.len() {
         if job.tasks[i].done.is_none() { return .Some(i) }
@@ -158,7 +195,7 @@ priv fn job_current(job: core.Job) -> Option<u64> {
     .None
 }
 
-priv fn job_erased(job: core.Job) -> u64 {
+priv fn job_erased(job: owner.Job) -> u64 {
     let n = 0u64
     for task in job.tasks {
         if task.done is .Some(.Erased) { n += 1 }
@@ -166,7 +203,7 @@ priv fn job_erased(job: core.Job) -> u64 {
     n
 }
 
-priv fn job_ended(job: core.Job) -> u64 {
+priv fn job_ended(job: owner.Job) -> u64 {
     let n = 0u64
     for task in job.tasks {
         if task.done.is_some() { n += 1 }
@@ -185,12 +222,12 @@ priv fn job_verbs(kind: core.JobKind) -> (str, str, str) {
     }
 }
 
-priv fn job_plain_name(task: core.JobTask) -> str {
+priv fn job_plain_name(task: owner.Task) -> str {
     if task.name is .Some(name) { return name.clone() }
     std.path.file_name(task.source) ?? task.source.clone()
 }
 
-priv fn job_item_name(task: core.JobTask) -> str {
+priv fn job_item_name(task: owner.Task) -> str {
     "\"${job_plain_name(task)}\""
 }
 
@@ -221,7 +258,7 @@ priv fn on_server(label: str) -> (str, Option<str>) {
     (move source, .Some(path[start..end].clone()))
 }
 
-fn job_title(job: core.Job, home: str) -> str {
+fn job_title(job: owner.Job, home: str) -> str {
     if job.kind == .Erase {
         return match job.state {
             .Completed => "Emptied the Trash"
@@ -238,7 +275,7 @@ fn job_title(job: core.Job, home: str) -> str {
     if job.kind == .Compress {
         if !job.tasks.is_empty() {
             let first = job.tasks[0]
-            if first.done is .Some(.To { path: archive }) {
+            if first.done is .Some(.To(archive)) {
                 return "$verb into ${quoted_path(archive)}"
             }
             if first.source != job.into {
@@ -266,7 +303,7 @@ fn job_title(job: core.Job, home: str) -> str {
     }
 }
 
-fn job_report(job: core.Job, home: str) -> str {
+fn job_report(job: owner.Job, home: str) -> str {
     if job.kind == .Erase {
         let gone = job_erased(job)
         let all = job.tasks.len()
@@ -281,20 +318,20 @@ fn job_report(job: core.Job, home: str) -> str {
     if job.kind == .Trash && job.state == .Cancelled {
         let went = 0u64
         for task in job.tasks {
-            if task.done is .Some(.To { .. }) { went += 1 }
+            if task.done is .Some(.To(_)) { went += 1 }
         }
         return "Stopped moving to the Trash. ${grouped(went)} of ${job_items(job.tasks.len())} moved."
     }
     let said = job_title(job, home)
     let trashed = for task in job.tasks {
-        if task.done is .Some(.Failed { reason }) && reason.contains("went to the Trash") { break true }
+        if task.done is .Some(.Failed(reason)) && reason.contains("went to the Trash") { break true }
     } else { false }
     if job.state == .Cancelled && trashed {
         "$said. What was partway went to the Trash."
     } else { said }
 }
 
-priv fn job_progress(job: core.Job) -> f32 {
+priv fn job_progress(job: owner.Job) -> f32 {
     if job.total_bytes > 0 {
         (job.bytes.to_f64() / job.total_bytes.to_f64()).to_f32().clamp(0.0, 1.0)
     } else if job.tasks.is_empty() {
@@ -326,13 +363,13 @@ fn short_reason(why: str, folders: Vec<str>, home: str) -> str {
     if home == "" { text } else { std.text.replace(text, "$home/", "~/") }
 }
 
-fn job_summary(job: core.Job, home: str) -> Job {
+fn job_summary(job: owner.Job, home: str) -> Job {
     let fail_idx: Option<u64> = .None
     let fail_err = ""
     let ri = job.tasks.len()
     while ri > 0 {
         ri -= 1
-        if job.tasks[ri].done is .Some(.Failed { reason }) {
+        if job.tasks[ri].done is .Some(.Failed(reason)) {
             fail_idx = .Some(ri)
             fail_err = reason.clone()
             break
@@ -348,13 +385,13 @@ fn job_summary(job: core.Job, home: str) -> Job {
         fail_err.clone()
     } else {
         for t in job.tasks {
-            if t.done is .Some(.Skipped { reason }) { break reason.clone() }
+            if t.done is .Some(.Skipped(reason)) { break reason.clone() }
         } else { "" }
     }
 
     let refused_cloud: Option<str> = if job.state == .Failed || job.state == .Interrupted {
         for task in job.tasks {
-            if task.done is .Some(.Failed { reason }) && opt_strip_suffix(reason, CLOUD_NOT_DOWNLOADED) is .Some(path) {
+            if task.done is .Some(.Failed(reason)) && opt_strip_suffix(reason, CLOUD_NOT_DOWNLOADED) is .Some(path) {
                 break .Some(move path)
             }
         } else { .None }
@@ -375,7 +412,7 @@ fn job_summary(job: core.Job, home: str) -> Job {
         }
         .Failed | .Interrupted => {
             let first_fail: Option<str> = for task in job.tasks {
-                if task.done is .Some(.Failed { reason }) { break .Some(reason.clone()) }
+                if task.done is .Some(.Failed(reason)) { break .Some(reason.clone()) }
             } else { .None }
             if first_fail is .Some(why) {
                 let folders: Vec<str> = []
@@ -419,12 +456,12 @@ fn job_summary(job: core.Job, home: str) -> Job {
         if opt_parent(task.source) is .Some(p) { folders.push(move p) }
         folders.push(job.into.clone())
         let (status, note) = match task.done {
-            .Some(.To { .. }) | .Some(.Erased) => ("done", done_verb.clone())
-            .Some(.Skipped { reason }) => {
+            .Some(.To(_)) | .Some(.Erased) => ("done", done_verb.clone())
+            .Some(.Skipped(reason)) => {
                 let s = short_reason(reason, folders, home)
                 ("skipped", std.text.strip_prefix(s, "$name: ") ?? s)
             }
-            .Some(.Failed { reason }) => {
+            .Some(.Failed(reason)) => {
                 let s = short_reason(reason, folders, home)
                 ("failed", std.text.strip_prefix(s, "$name: ") ?? s)
             }

@@ -28,6 +28,7 @@ pub struct Git {
     pub timeout: Duration,
 }
 
+#[cfg(feature = "rules")]
 /// A repository's worktrees as `git worktree list` gives them, the main
 /// one first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -38,6 +39,7 @@ pub struct Inventory {
     pub worktrees: Vec<Worktree>,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Worktree {
     #[serde(serialize_with = "crate::wire::path")]
@@ -58,6 +60,7 @@ pub struct Worktree {
     pub state: State,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum State {
     Ok,
@@ -71,6 +74,7 @@ pub enum State {
     Unreadable(#[serde(serialize_with = "crate::wire::unnamed")] String),
 }
 
+#[cfg(feature = "rules")]
 /// One worktree's changes, from `git status`, against what's known
 /// locally. Nothing is fetched.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -97,6 +101,7 @@ pub struct Status {
     pub changed: u64,
 }
 
+#[cfg(feature = "rules")]
 /// How many changed files or commits a confirmation lists.
 pub const SHOWN: usize = 10;
 
@@ -126,6 +131,7 @@ pub struct Commit {
     pub subject: String,
 }
 
+#[cfg(feature = "rules")]
 impl std::fmt::Display for Commit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let short: String = self.hash.chars().take(7).collect();
@@ -133,6 +139,7 @@ impl std::fmt::Display for Commit {
     }
 }
 
+#[cfg(feature = "rules")]
 /// A worktree Monodrive may remove, and what removing it means.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Removal {
@@ -166,6 +173,7 @@ impl Status {
     }
 }
 
+#[cfg(feature = "rules")]
 impl Risk {
     /// Nothing that only this worktree holds.
     pub fn is_empty(&self) -> bool {
@@ -347,6 +355,7 @@ pub fn folder(dir: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "rules")]
 /// The common Git folder of the repository `dir` is in, past any links: the
 /// same for the repository, any folder in it, and each of its worktrees.
 pub fn common_dir(git: &Git, dir: &Path) -> Result<PathBuf, String> {
@@ -360,6 +369,7 @@ pub fn common_dir(git: &Git, dir: &Path) -> Result<PathBuf, String> {
     crate::paths::canonical(common).map_err(|e| format!("{}: {e}", common.display()))
 }
 
+#[cfg(feature = "rules")]
 /// The worktrees of the repository `dir` is in. Runs git twice and reads
 /// only the worktrees' own folders; it fetches nothing and changes nothing.
 pub fn list(git: &Git, dir: &Path) -> Result<Inventory, String> {
@@ -378,6 +388,7 @@ pub fn list(git: &Git, dir: &Path) -> Result<Inventory, String> {
     })
 }
 
+#[cfg(feature = "rules")]
 /// The changes in the worktree at `dir`, read without taking Git's locks.
 /// Refuses a repository whose own config gives a filter a command, since
 /// status runs it on any file whose times changed. Submodules are compared
@@ -406,6 +417,7 @@ pub fn status(git: &Git, dir: &Path) -> Result<Status, String> {
     Ok(parse_status(&out))
 }
 
+#[cfg(feature = "rules")]
 /// The filters the repository's config, not the user's own, gives a clean
 /// or process command, from `git config --list --show-scope -z`: a scope,
 /// then `key` and value split by a newline.
@@ -429,6 +441,7 @@ fn own_filters(config: &[u8]) -> Vec<String> {
     names
 }
 
+#[cfg(feature = "rules")]
 /// What removing the worktree at `dir` would put at risk. Runs status, so it
 /// refuses what status refuses, then reads the commits only HEAD reaches.
 pub fn risk(git: &Git, dir: &Path) -> Result<Risk, String> {
@@ -447,6 +460,7 @@ pub fn risk(git: &Git, dir: &Path) -> Result<Risk, String> {
     })
 }
 
+#[cfg(feature = "rules")]
 /// How many commits `head` reaches that no branch but `branch`, no tag and
 /// no remote does, and the newest `SHOWN` of them. `dir` is any folder of
 /// the repository, so a missing worktree's commits count too.
@@ -485,6 +499,7 @@ fn lone_commits(
     Ok((count, commits))
 }
 
+#[cfg(feature = "rules")]
 /// What removing the worktree at `path`, of the repository `repo` is in,
 /// would do, or why Monodrive won't: the repository's own checkout, a bare
 /// repository and a worktree Git has locked stay. `repo` may be the worktree
@@ -525,6 +540,7 @@ pub fn removal(git: &Git, repo: &Path, path: &Path) -> Result<Removal, String> {
     })
 }
 
+#[cfg(feature = "rules")]
 /// Checks the structural guards for removal without reading changes or
 /// commits. The full review calls this again with a fresh inventory.
 pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Result<PathBuf, String> {
@@ -584,6 +600,7 @@ pub fn removal_registration(inventory: &Inventory, worktree: &Worktree) -> Resul
     }
 }
 
+#[cfg(feature = "rules")]
 /// The folder in `common_dir/worktrees` that registers the worktree at
 /// `path`: the one its `.git` names, or, when that's gone, the one whose
 /// `gitdir` names `path`'s `.git`, which Git may have written relative to it.
@@ -605,6 +622,7 @@ fn registration(common_dir: &Path, path: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Git keeps no registration for {}.", path.display()))
 }
 
+#[cfg(feature = "rules")]
 /// `path` with `.` and `..` worked out by name, for a path that may not
 /// exist to be followed.
 fn normalized(path: &Path) -> PathBuf {
@@ -710,6 +728,7 @@ pub fn register(git: &Git, store: &places::Store, dir: &Path) -> Result<Registra
     Ok(registration)
 }
 
+#[cfg(feature = "rules")]
 /// `git worktree list --porcelain -z`: attributes end in NUL, and an empty
 /// one ends each worktree, so reasons and paths may hold newlines.
 fn parse_list(out: &[u8]) -> Vec<Worktree> {
@@ -762,6 +781,7 @@ fn parse_list(out: &[u8]) -> Vec<Worktree> {
     worktrees
 }
 
+#[cfg(feature = "rules")]
 /// Whether the worktree's folder is there and still its checkout.
 fn state(worktree: &Worktree, common_dir: &Path) -> State {
     if worktree.bare {
@@ -777,6 +797,7 @@ fn state(worktree: &Worktree, common_dir: &Path) -> State {
     }
 }
 
+#[cfg(feature = "rules")]
 /// Whether the folder's `.git` leads to this worktree's Git folder: the
 /// common one for the main worktree, or the one Git keeps for a linked
 /// worktree under `worktrees/`, whose `gitdir` file leads back.
@@ -801,6 +822,7 @@ fn is_checkout(worktree: &Worktree, common_dir: &Path) -> io::Result<bool> {
     Ok(back == Some(crate::paths::canonical(&dot_git)?))
 }
 
+#[cfg(feature = "rules")]
 /// The real path a one-line link file such as `.git` names after `prefix`,
 /// relative to the file's folder unless it's absolute. Anything in a
 /// worktree's folder can stand in its place, so it's opened without waiting
@@ -876,6 +898,7 @@ pub fn read_link_file(path: &Path) -> LinkFile {
     }
 }
 
+#[cfg(feature = "rules")]
 /// What `link` reads, before following it, so it names a path that may be
 /// gone.
 fn linked(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
@@ -903,6 +926,7 @@ fn linked(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
     Ok(Some(base.join(std::ffi::OsStr::from_bytes(to))))
 }
 
+#[cfg(feature = "rules")]
 /// `git status --porcelain=v2 -z --branch`: headers, then a record per
 /// changed path. A rename's record is followed by its old path.
 fn parse_status(out: &[u8]) -> Status {
@@ -961,6 +985,7 @@ fn parse_status(out: &[u8]) -> Status {
     status
 }
 
+#[cfg(feature = "rules")]
 /// Counts a changed path, and keeps it while fewer than `SHOWN` are.
 fn listed(status: &mut Status, letter: char, path: Option<&str>) {
     let line = format!("{letter} {}", path.unwrap_or_default());

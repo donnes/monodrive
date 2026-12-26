@@ -7,7 +7,6 @@ pub enum OverviewAsk {
     CloudFolders
     Total { folder: str, within: Option<u64> }
     ScanDrive { mount: str }
-    AgentChanges { since: u64, limit: u64 }
 }
 
 @derive(std.Json)
@@ -42,7 +41,8 @@ priv struct Taken { path: str, on_disk: u64, unshared: u64, complete: bool }
 @derive(std.Json)
 pub struct ScanSummary { total: Taken, folders: Vec<Taken> }
 
-@derive(std.Json)
+/// A change an agent made, as the operation owner's journal has it. `client` is
+/// the name its MCP client gave, and `at` is in seconds since 1970.
 pub struct AgentChange { client: Option<str> = .None, title: str, items: u64, at: u64 }
 
 /// Suggestions appear only for a location with less than this share free.
@@ -188,10 +188,6 @@ pub fn volumes() -> Vec<Volume> needs { Core } fails { Failure } { overview_ask(
 
 pub fn cloud_folders() -> Vec<CloudFolder> needs { Core } fails { Failure } { overview_ask(.CloudFolders)? }
 
-pub fn agent_changes(since: u64, limit: u64) -> Vec<AgentChange> needs { Core } fails { Failure } {
-    overview_ask(.AgentChanges { since, limit })?
-}
-
 /// What an ask answered, or `None` when core said why it couldn't. Only a
 /// dismissal ends the work.
 pub fn said<T>(move answer: Result<T, Failure>) -> Option<T> fails { Failure } {
@@ -316,7 +312,7 @@ pub fn check_clean(env: Env, dir: str) needs { Core } fails { Failure } {
 
 /// Checks a suggestion again and moves its folder to the Trash through the
 /// owner, so it can be undone.
-pub fn clean(env: Env, dir: str) -> Outcome needs { Core } fails { Failure } {
+pub fn clean(env: Env, dir: str) -> monodrive.owner.Outcome needs { Core } fails { Failure } {
     if !dir.starts_with("/") { fail .Said("$dir: paths must be absolute.") }
     check_clean(env, dir)?
     submit_change(.Trash { paths: [dir.clone()] })?

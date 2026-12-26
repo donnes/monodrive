@@ -25,12 +25,6 @@ mod sharing;
 mod storage;
 mod syntax;
 mod transport;
-use monodrive_core::ops;
-
-#[unsafe(no_mangle)]
-pub extern "C" fn monodrive_owner() -> i32 {
-    ops::run_owner()
-}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn monodrive_version() {

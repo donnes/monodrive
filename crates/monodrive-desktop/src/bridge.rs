@@ -290,6 +290,7 @@ static DESKS: Mutex<BTreeMap<u64, Arc<Desk>>> = Mutex::new(BTreeMap::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn open(desk: Arc<Desk>) -> u64 {
+    monodrive_core::survive_broken_pipes();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     lock(&DESKS).insert(id, desk);
     id

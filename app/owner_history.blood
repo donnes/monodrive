@@ -1,0 +1,47 @@
+namespace monodrive.owner
+
+/// What agents changed since `since`, newest first, at most `limit`. Reads the
+/// journal in `state` and needs no owner, so looking starts nothing; a line
+/// being written or one that doesn't read is skipped, since this is only a
+/// report.
+fn agent_changes(state: str, since: u64, limit: u64) -> Vec<monodrive.core.AgentChange> needs { monodrive.core.Core } {
+    let bytes = call(.ReadJournal { path: join(state, JOURNAL) }) ?? []
+    let view = bytes.view_of()
+    let begun: Map<u64, (Option<str>, u64)> = Map.new()
+    let changes: Vec<monodrive.core.AgentChange> = []
+    let from = 0u64
+    while from < view.len {
+        let to = std.bytes.find_byte(view, from, view.len, '\n')
+        let line = view[from..to]
+        from = to + 1
+        // A job's items take a line each, and say nothing here.
+        if !starts(line, "{\"record\":\"begin\"") && !starts(line, "{\"record\":\"end\"") && !starts(line, "{\"record\":\"job\"") { continue }
+        let record = try { std.json.decode_bytes<Record>(line)? } catch { std.json.Bad { .. } => continue }
+        match move record {
+            .Begin { op, submission, at, .. } => if at >= since && submission.origin is .Agent { client } { begun.insert(op, (client.clone(), at)) }
+            .End { op, outcome, .. } => if begun.lookup(op) is .Some(agent) {
+                let items = 0u64
+                for item in outcome.items { if item.result is .Ok(_) { items += 1 } }
+                changes.push(monodrive.core.AgentChange { client: agent.0, title: outcome.title.clone(), items, at: agent.1 })
+            }
+            .Job { submission, at, .. } => if at >= since && submission.origin is .Agent { client } && size_of(submission.request) is .Some(items) {
+                changes.push(monodrive.core.AgentChange { client: client.clone(), title: submission.request.title(), items, at })
+            }
+            _ => {}
+        }
+    }
+    changes.sort_by { (a: monodrive.core.AgentChange, b: monodrive.core.AgentChange) -> std.Ordering => b.at.cmp(a.at) }
+    changes.truncate(std.num.min(limit, changes.len()))
+    changes
+}
+
+priv fn starts(line: [u8], text: str) -> bool { line.len >= text.len() && line[0..text.len()] == std.bytes.of_str(text).view_of() }
+
+/// How many items a job that's worth reporting has.
+priv fn size_of(request: Request) -> Option<u64> {
+    match request {
+        .Copy { paths, .. } | .Move { paths, .. } | .Compress { paths, .. } | .Trash { paths } => .Some(paths.len())
+        .Extract { .. } | .RemoveWorktree { .. } => .Some(1)
+        _ => .None
+    }
+}

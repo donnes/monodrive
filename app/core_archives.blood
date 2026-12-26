@@ -1,7 +1,10 @@
 namespace monodrive.core
 
 @derive(std.Json)
-pub enum ArchivesAsk { Level { path: str, folder: str, sort: monodrive.Order } }
+pub enum ArchivesAsk {
+    Level { path: str, folder: str, sort: monodrive.Order }
+    CheckExtract { archive: str, into: str, entries: Vec<str>, stamp: Option<str> }
+}
 
 @derive(std.Json, Copy)
 pub enum Refusal { TooMany, Unextractable(u64), TooLarge }
@@ -37,4 +40,10 @@ pub fn archive_level(path: str, folder: str, sort: monodrive.Order) -> Level nee
         })
     }
     move level
+}
+
+/// Refuses to extract `entries`, or all of an archive when it names none, where
+/// or as the window can't. What was picked from a page needs that page's stamp.
+pub fn check_extract(archive: str, into: str, entries: Vec<str>, stamp: Option<str>) needs { Core } fails { Failure } {
+    let _: Option<bool> = read(.Archives { ask: .CheckExtract { archive: archive.clone(), into: into.clone(), entries: entries.clone(), stamp: stamp.clone() } })?
 }

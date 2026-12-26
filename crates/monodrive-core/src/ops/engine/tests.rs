@@ -1,4 +1,5 @@
 use super::*;
+use crate::ops::{Client, Job, trash_items, trashes};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// An engine on a temp state folder, and a temp folder to change.

@@ -15,11 +15,11 @@ use monodrive_core::{
     remote::{
         Connection, Connections, RemoteEntry, RemoteError, RemotePath, Tree, ssh, walk_local,
     },
-    user_commands::{Plan, Runs},
+    user_commands::{Invocation, Plan, Runs},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::Write as _,
     os::unix::{
@@ -272,13 +272,45 @@ pub(super) enum Ask {
     StartRun {
         id: String,
         origin: Origin,
-        plan: Plan,
+        plan: Planned,
     },
     Runs,
     CancelRun {
         run: u64,
     },
     RunsBusy,
+}
+
+/// A command's `Plan`, its arguments as text.
+#[derive(Deserialize)]
+pub(super) struct Planned {
+    name: String,
+    invocations: Vec<Invoked>,
+    env: BTreeMap<String, String>,
+    timeout_seconds: u64,
+    output_limit: u64,
+}
+
+#[derive(Deserialize)]
+struct Invoked {
+    argv: Vec<String>,
+    cwd: PathBuf,
+}
+
+impl From<Planned> for Plan {
+    fn from(plan: Planned) -> Self {
+        let invocations = plan.invocations.into_iter().map(|one| Invocation {
+            argv: one.argv.into_iter().map(Into::into).collect(),
+            cwd: one.cwd,
+        });
+        Self {
+            name: plan.name,
+            invocations: invocations.collect(),
+            env: plan.env,
+            timeout_seconds: plan.timeout_seconds,
+            output_limit: plan.output_limit,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -755,7 +787,6 @@ impl State {
                 let claim = lock(&self.claim).take().ok_or("Nothing was claimed.")?;
                 let post = claim.listen()?;
                 *lock(&self.wake) = post.waker();
-                let _ = self.runs.set(Runs::new(post.waker()));
                 *lock(&self.post) = Some(post);
                 json(&())
             }
@@ -785,16 +816,20 @@ impl State {
                 json(&())
             }
 
-            Ask::StartRun { id, origin, plan } => json(&self.runs()?.start(id, origin, plan)?),
-            Ask::Runs => json(&self.runs()?.list()),
-            Ask::CancelRun { run } => json(&self.runs()?.cancel(run)?),
+            Ask::StartRun { id, origin, plan } => {
+                json(&self.runs().start(id, origin, plan.into())?)
+            }
+            Ask::Runs => json(&self.runs().list()),
+            Ask::CancelRun { run } => json(&self.runs().cancel(run)?),
             Ask::RunsBusy => json(&self.runs.get().is_some_and(|runs| runs.busy())),
         }
     }
 
-    fn runs(&self) -> Result<&Arc<Runs>, String> {
-        self.runs
-            .get()
-            .ok_or_else(|| "The owner isn't listening.".into())
+    /// The commands' runs, whose ends wake the owner.
+    fn runs(&self) -> &Arc<Runs> {
+        self.runs.get_or_init(|| {
+            let wake = lock(&self.wake).as_ref().and_then(|w| w.try_clone().ok());
+            Runs::new(wake)
+        })
     }
 }

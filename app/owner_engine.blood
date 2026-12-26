@@ -16,7 +16,9 @@ fn Paths.store(p: Paths) -> monodrive.core.Store {
     monodrive.core.Store { places: beside(p.settings, "places.json"), recents: beside(p.settings, "recents.json") }
 }
 
-fn Paths.journal(p: Paths) -> str { join(p.state, "journal.jsonl") }
+const JOURNAL: str = "journal.jsonl"
+
+fn Paths.journal(p: Paths) -> str { join(p.state, JOURNAL) }
 
 /// One line of the journal.
 @derive(std.Json)

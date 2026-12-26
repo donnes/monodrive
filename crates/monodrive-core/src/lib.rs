@@ -19,6 +19,8 @@ pub mod naming;
 pub mod omarchy;
 pub mod ops;
 pub(crate) mod os_ext;
+#[cfg(unix)]
+pub use os_ext::survive_broken_pipes;
 #[cfg(feature = "rules")]
 pub mod overview;
 pub mod paths;

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Sets up a throwaway SSH server for tests in the folder given, reached as
+# `box` through its `config`. sshd runs over a pipe as this user, so it takes no
+# port and nobody's ~/.ssh. Makes nothing where there's no sshd.
+set -euo pipefail
+folder=$1
+sshd=$(PATH=$PATH:/usr/sbin:/usr/local/sbin command -v sshd || true)
+if [[ -z $sshd || -e $folder/config ]]; then exit 0; fi
+mkdir -p "$folder"
+chmod 700 "$folder"
+for key in host user; do ssh-keygen -q -t ed25519 -N "" -C "" -f "$folder/$key"; done
+cp "$folder/user.pub" "$folder/authorized"
+chmod 600 "$folder/authorized"
+echo "box $(cat "$folder/host.pub")" > "$folder/known"
+cat > "$folder/sshd_config" <<EOF
+HostKey "$folder/host"
+AuthorizedKeysFile "$folder/authorized"
+StrictModes no
+PidFile none
+Subsystem sftp internal-sftp
+EOF
+cat > "$folder/config" <<EOF
+Host box
+  User $(id -un)
+  IdentityFile "$folder/user"
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile "$folder/known"
+  ProxyCommand "$sshd" -i -f "$folder/sshd_config"
+EOF

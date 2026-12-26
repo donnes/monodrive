@@ -18,6 +18,7 @@ pub enum DiskAsk {
     LocalFolders { paths: Vec<str> }
     Present { paths: Vec<str> }
     Items { paths: Vec<str> }
+    FreeName { path: str }
     NameProblems { names: Vec<str> }
     Shared { path: str }
     SharedStrict { path: str }
@@ -119,6 +120,9 @@ pub struct Item { path: str, size: u64 }
 
 /// Each of `paths` as a scan names it, or why one isn't there.
 pub fn items_at(paths: Vec<str>) -> Vec<Item> needs { Core } fails { Failure } { disk(.Items { paths: paths.clone() })? }
+
+/// `path` if nothing's there, else the next free name for it, as "untitled 2".
+pub fn free_name(path: str) -> str needs { Core } fails { Failure } { disk(.FreeName { path: path.clone() })? }
 
 /// Why each name can't name an item, if it can't.
 pub fn name_problems(names: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } { disk(.NameProblems { names: names.clone() })? }

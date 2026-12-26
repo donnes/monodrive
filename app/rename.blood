@@ -90,7 +90,7 @@ fn Pane.rename_paths(p: Pane) -> Vec<str> {
     p.paths_at(rows.view_of())
 }
 
-fn BatchState.rule(b: BatchState) -> Option<core.Rule> {
+fn BatchState.rule(b: BatchState) -> Option<owner.Rule> {
     match b.mode {
         .Suggest => {
             let names: Vec<str> = []

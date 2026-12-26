@@ -116,19 +116,6 @@ priv fn check_require_clone(pairs: Vec<core.Pair<str, str>>) needs { core.Core }
     }
 }
 
-priv fn to_core_rule(rule: owner.Rule) -> core.Rule {
-    match rule {
-        .Replace { find, with, case_sensitive, extension } => .Replace {
-            find: find.clone(), with: with.clone(), case_sensitive, extension
-        }
-        .Format { name, start, digits, place } => .Format {
-            name: name.clone(), start, digits
-            place: match place { .Before => .Before, .After => .After }
-        }
-        .Names { names } => .Names { names: names.clone() }
-    }
-}
-
 @derive(std.Json, Shaped)
 priv struct TrashArgs {
     paths: Vec<str>
@@ -261,12 +248,12 @@ fn run_rename(args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } 
     if !args.dry_run {
         return submit_change(.RenameMany { paths, rule, preview: .None, skip_problems: args.skip_problems }, args.request_id)?
     }
-    let plan = core.rename_plan(paths, to_core_rule(rule))?
+    let plan = owner.preview_batch(paths, rule)?
     let text = ""
     let rows: Vec<RenameRowOut> = []
-    for row in plan.rows {
-        let (status, why): (str, Option<str>) = match row.status {
-            .Ok => ("ok", .None)
+    for row in plan {
+        let (status, why): (str, Option<str>) = match row.state {
+            .Fine => ("ok", .None)
             .Unchanged => ("unchanged", .None)
             .Invalid(w) => ("invalid", .Some(w.clone()))
             .Collision(w) => ("collision", .Some(w.clone()))

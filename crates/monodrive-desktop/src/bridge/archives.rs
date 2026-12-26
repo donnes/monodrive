@@ -1,9 +1,8 @@
-use super::{Answer, Run, allowed};
+use super::{Answer, Run, allowed, json};
 use monodrive_core::{
     archives::{self, Archive, Refusal},
     cloud, disk,
     entries::{self, Entry, Kind, Sort},
-    ops::{Conflict, Request},
     paths,
 };
 use serde::{Deserialize, Serialize};
@@ -21,12 +20,28 @@ pub(super) enum Ask {
         folder: String,
         sort: Sort,
     },
+    /// Refuses to extract `entries`, or all of an archive when it names none,
+    /// where or as the window can't. What the user picked from a page needs the
+    /// stamp that page was read with.
+    CheckExtract {
+        archive: PathBuf,
+        into: PathBuf,
+        entries: Vec<String>,
+        stamp: Option<String>,
+    },
 }
 
 impl Ask {
     pub(super) fn answer(self, _: &Run) -> Answer {
-        let Self::Level { path, folder, sort } = self;
-        Level::read(&path, &folder, sort)?.frame(&path)
+        match self {
+            Self::Level { path, folder, sort } => Level::read(&path, &folder, sort)?.frame(&path),
+            Self::CheckExtract {
+                archive,
+                into,
+                entries,
+                stamp,
+            } => json(&check_extract(&archive, &into, &entries, stamp)?),
+        }
     }
 }
 
@@ -135,21 +150,19 @@ fn stamp(path: &Path) -> Result<String, String> {
     })
 }
 
-/// Extracts `entries`, or all of an archive when it names none. What the
-/// user picked from a page needs the stamp that page was read with.
-pub(crate) fn extract(
-    archive: PathBuf,
-    into: PathBuf,
-    entries: Vec<String>,
+fn check_extract(
+    archive: &Path,
+    into: &Path,
+    entries: &[String],
     expected: Option<String>,
-) -> Result<Request, String> {
-    allowed(&archive)?;
-    allowed(&into)?;
-    if disk::home_trash().is_some_and(|trash| is_in_trash(&into, &trash)) {
+) -> Result<(), String> {
+    allowed(archive)?;
+    allowed(into)?;
+    if disk::home_trash().is_some_and(|trash| is_in_trash(into, &trash)) {
         return Err("Nothing is extracted into the Trash.".into());
     }
     if let Some(expected) = expected {
-        if stamp(&archive)? != expected {
+        if stamp(archive)? != expected {
             return Err(format!(
                 "{} changed. Reopen the archive before extracting.",
                 archive.display()
@@ -158,15 +171,10 @@ pub(crate) fn extract(
     } else if !entries.is_empty() {
         return Err("Reopen the archive before extracting selected items.".into());
     }
-    for entry in &entries {
+    for entry in entries {
         archives::parts(entry)?;
     }
-    Ok(Request::Extract {
-        archive,
-        entries,
-        into,
-        conflict: Conflict::Stop,
-    })
+    Ok(())
 }
 
 fn is_in_trash(into: &Path, trash: &Path) -> bool {
@@ -225,22 +233,11 @@ mod tests {
         assert_eq!(level.refusal, Some(Refusal::Unextractable(1)));
         assert_eq!(level.problems.len(), 1);
         let pick = |names: &[&str], stamp: Option<&str>| {
-            extract(
-                path.clone(),
-                dir.path().to_path_buf(),
-                names.iter().map(ToString::to_string).collect(),
-                stamp.map(str::to_owned),
-            )
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            check_extract(&path, dir.path(), &names, stamp.map(str::to_owned))
         };
         let stamp = Some(level.stamp.as_str());
-        let Ok(Request::Extract {
-            entries, conflict, ..
-        }) = pick(&["docs/a.txt"], stamp)
-        else {
-            panic!("refused");
-        };
-        assert_eq!(entries, ["docs/a.txt"]);
-        assert_eq!(conflict, Conflict::Stop);
+        assert!(pick(&["docs/a.txt"], stamp).is_ok());
         assert!(pick(&["../escape"], stamp).is_err());
         assert!(pick(&["docs/a.txt"], None).is_err());
         assert!(pick(&[], None).is_ok());

@@ -1,8 +1,9 @@
-use super::Confirmed;
-use crate::ops::tests::{engine, moved, paths_of, run, status, submission, trash_fixture};
+use super::super::tests::{engine, moved, paths_of, run, status, submission, trash_fixture};
+use super::{Confirmed, Shared};
 use crate::ops::*;
 use crate::worktrees::tests::{fixture, real_tempdir, repo};
 use crate::worktrees::{self, Git, Risk};
+use std::path::PathBuf;
 
 fn registration() -> (tempfile::TempDir, PathBuf, PathBuf, Confirmed) {
     let (dir, root) = real_tempdir();
@@ -50,7 +51,7 @@ fn only_the_fsmonitor_socket_may_disappear_before_the_registration_moves() {
 #[test]
 fn removing_a_worktree_is_a_job_that_trashes_it_and_its_registration_and_undo_brings_it_back() {
     let (_state, _files, engine) = engine();
-    let shared = jobs::Shared::new(engine, None);
+    let shared = Shared::new(engine, None);
     let (_dir, feature, registration, confirmed) = registration();
     let main = confirmed.repo;
     let remove = |confirmed: Risk, with_folder: bool| Request::RemoveWorktree {
@@ -70,7 +71,7 @@ fn removing_a_worktree_is_a_job_that_trashes_it_and_its_registration_and_undo_br
             .unwrap();
         assert!(queued.job && queued.items.is_empty());
         assert!(feature.exists() && registration.exists());
-        jobs::run(&shared, queued.op);
+        super::run(&shared, queued.op);
         status(&shared, queued.op)
     };
     let why = |job: &Job| match &job.tasks[0].done {
@@ -146,7 +147,7 @@ fn removing_a_worktree_is_a_job_that_trashes_it_and_its_registration_and_undo_br
         },
     )
     .unwrap();
-    jobs::run(&shared, queued.op);
+    super::run(&shared, queued.op);
     let main_refused = status(&shared, queued.op);
     assert!(
         why(&main_refused).contains("own checkout"),

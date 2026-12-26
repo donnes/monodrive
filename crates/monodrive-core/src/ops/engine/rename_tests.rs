@@ -1,5 +1,6 @@
 use super::tests::*;
 use super::*;
+use crate::ops::{organize, rename};
 
 fn rename_many(paths: &[&Path], rule: rename::Rule) -> Request {
     Request::RenameMany {

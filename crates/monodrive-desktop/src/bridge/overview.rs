@@ -1,7 +1,7 @@
 use super::{Answer, Run, absolute, json};
 use crate::storage;
 use monodrive_core::{
-    cloud, ops,
+    cloud,
     storage::{self as scans, Stop, Taken},
     volumes,
 };
@@ -26,10 +26,6 @@ pub(super) enum Ask {
     /// lists every folder, so only what's kept of it crosses.
     ScanDrive {
         mount: PathBuf,
-    },
-    AgentChanges {
-        since: u64,
-        limit: usize,
     },
 }
 
@@ -63,10 +59,6 @@ impl Ask {
                 let kept = (report.stopped != Some(Stop::Cancelled)).then(|| report.summary());
                 json(&kept)
             }
-            Self::AgentChanges { since, limit } => json(
-                &ops::Paths::user()
-                    .map_or_else(Vec::new, |paths| ops::agent_changes(&paths, since, limit)),
-            ),
         }
     }
 }

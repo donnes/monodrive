@@ -1,19 +1,19 @@
 namespace monodrive
 
-priv fn core_task(source: str, done: Option<core.JobDone> = .None, name: Option<str> = .None) -> core.JobTask {
-    core.JobTask { source: source.clone(), done: done.clone(), name: name.clone() }
+priv fn core_task(source: str, done: Option<owner.Done> = .None, name: Option<str> = .None) -> owner.Task {
+    owner.Task { source: source.clone(), done: done.clone(), name: name.clone() }
 }
 
 test "outcome wording keeps at most three errors, drops non-UTF-8 paths and guards undo" {
-    let ok_outcome = core.Outcome {
+    let ok_outcome = owner.Outcome {
         op: 11, title: "Rename"
         items: [
-            core.OutcomeItem { path: "/d/a", result: .Ok { path: "/d/b" } }
-            core.OutcomeItem { path: "/d/bad", result: .Ok { path: "/d/\u{FFFD}" } }
-            core.OutcomeItem { path: "/d/e1", result: .Err { error: "err 1" } }
-            core.OutcomeItem { path: "/d/e2", result: .Err { error: "err 2" } }
-            core.OutcomeItem { path: "/d/e3", result: .Err { error: "err 3" } }
-            core.OutcomeItem { path: "/d/e4", result: .Err { error: "err 4" } }
+            owner.Item { path: "/d/a", result: .Ok("/d/b") }
+            owner.Item { path: "/d/bad", result: .Ok("/d/\u{FFFD}") }
+            owner.Item { path: "/d/e1", result: .Err("err 1") }
+            owner.Item { path: "/d/e2", result: .Err("err 2") }
+            owner.Item { path: "/d/e3", result: .Err("err 3") }
+            owner.Item { path: "/d/e4", result: .Err("err 4") }
         ]
     }
     let ch = outcome_changed(ok_outcome, true)
@@ -26,7 +26,7 @@ test "outcome wording keeps at most three errors, drops non-UTF-8 paths and guar
     let undone = outcome_changed(ok_outcome, false)
     assert undone.undo.is_none()
 
-    let queued = outcome_changed(core.Outcome { op: 22, title: "Copy", job: true }, true)
+    let queued = outcome_changed(owner.Outcome { op: 22, title: "Copy", job: true }, true)
     assert queued.undo.is_none() && queued.job && queued.job_id == .Some(22)
 
     assert change_reversible(.Trash { paths: ["/a"] })
@@ -38,12 +38,12 @@ test "outcome wording keeps at most three errors, drops non-UTF-8 paths and guar
 }
 
 test "activity names the conflicting destination not the next source" {
-    let job = job_summary(core.Job {
+    let job = job_summary(owner.Job {
         id: 1, run: 1, origin: .Window, started: 0, undoable: false, kind: .Copy
         title: "Copy", into: "/to", state: .Waiting, bytes: 0, total_bytes: 42
         tasks: [
-            core_task("/from/one", .Some(.Skipped { reason: "skipped" }))
-            core_task("/from/two", .Some(.Failed { reason: "already exists" }))
+            core_task("/from/one", .Some(.Skipped("skipped")))
+            core_task("/from/two", .Some(.Failed("already exists")))
             core_task("/from/three")
         ]
     }, "/home/u")
@@ -59,7 +59,7 @@ test "activity names the conflicting destination not the next source" {
 }
 
 test "running job reports current item, agent origin and erase counts" {
-    let job = job_summary(core.Job {
+    let job = job_summary(owner.Job {
         id: 7, run: 7, origin: .Agent { client: .Some("claude-code") }, started: 150, undoable: false
         kind: .Erase, title: "Empty Trash", into: "/Users/me/.Trash", state: .Running
         bytes: 0, total_bytes: 0
@@ -79,54 +79,54 @@ test "running job reports current item, agent origin and erase counts" {
 }
 
 test "job titles, reports, cloud refusals and short reasons match every kind" {
-    let erase_all = core.Job {
+    let erase_all = owner.Job {
         id: 2, run: 2, kind: .Erase, title: "Empty Trash", into: "/home/u/.Trash", state: .Completed
         tasks: [core_task("/home/u/.Trash/a", .Some(.Erased)), core_task("/home/u/.Trash/b", .Some(.Erased))]
     }
     assert job_title(erase_all, "/home/u") == "Emptied the Trash"
     assert job_report(erase_all, "/home/u") == "Erased 2 items for good"
 
-    let erase_partial = core.Job {
-        tasks: [core_task("/home/u/.Trash/a", .Some(.Erased)), core_task("/home/u/.Trash/b", .Some(.Failed { reason: "locked" }))]
+    let erase_partial = owner.Job {
+        tasks: [core_task("/home/u/.Trash/a", .Some(.Erased)), core_task("/home/u/.Trash/b", .Some(.Failed("locked")))]
         ..erase_all.clone()
     }
     assert job_report(erase_partial, "/home/u") == "Erased 1 item for good. 1 wasn't erased."
 
-    let erase_cancelled = core.Job { state: .Cancelled, ..erase_partial.clone() }
+    let erase_cancelled = owner.Job { state: .Cancelled, ..erase_partial.clone() }
     assert job_report(erase_cancelled, "/home/u") == "Stopped emptying the Trash. 1 of 2 items erased for good."
 
-    let trash_cancelled = core.Job {
+    let trash_cancelled = owner.Job {
         id: 3, run: 3, kind: .Trash, title: "Trash", into: "/home/u/.Trash", state: .Cancelled
         tasks: [
-            core_task("/home/u/a", .Some(.To { path: "/home/u/.Trash/a" }))
+            core_task("/home/u/a", .Some(.To("/home/u/.Trash/a")))
             core_task("/home/u/b")
         ]
     }
     assert job_title(trash_cancelled, "/home/u") == "Stopped moving 2 items to the Trash"
     assert job_report(trash_cancelled, "/home/u") == "Stopped moving to the Trash. 1 of 2 items moved."
 
-    let upload = core.Job {
+    let upload = owner.Job {
         id: 4, run: 4, kind: .Upload, title: "Upload", into: "nas:/srv/media/", state: .Completed
-        tasks: [core_task("/home/u/clip.mov", .Some(.To { path: "nas:/srv/media/clip.mov" }))]
+        tasks: [core_task("/home/u/clip.mov", .Some(.To("nas:/srv/media/clip.mov")))]
     }
     assert job_title(upload, "/home/u") == "Copied \"clip.mov\" to media on nas"
     assert job_summary(upload, "/home/u").upload == .Some("nas:/srv/media/")
 
-    let download = core.Job {
+    let download = owner.Job {
         id: 5, run: 5, kind: .Download, title: "Download", into: "/home/u/Downloads", state: .Running
         tasks: [core_task("nas:/srv/clip.mov")]
     }
     assert job_title(download, "/home/u") == "Copying \"clip.mov\" from nas to Downloads"
 
-    let compress = core.Job {
+    let compress = owner.Job {
         id: 6, run: 6, kind: .Compress, title: "Compress", into: "/home/u/Docs", state: .Completed
-        tasks: [core_task("/home/u/Docs/report.pdf", .Some(.To { path: "/home/u/Docs/report.pdf.zip" }))]
+        tasks: [core_task("/home/u/Docs/report.pdf", .Some(.To("/home/u/Docs/report.pdf.zip")))]
     }
     assert job_title(compress, "/home/u") == "Compressed into \"report.pdf.zip\""
 
-    let cloud_fail = job_summary(core.Job {
+    let cloud_fail = job_summary(owner.Job {
         id: 8, run: 8, kind: .Copy, title: "Copy", into: "/home/u/Dest", state: .Failed
-        tasks: [core_task("/home/u/Cloud/pic.png", .Some(.Failed { reason: "/home/u/Cloud/pic.png isn't downloaded. Download it first." }))]
+        tasks: [core_task("/home/u/Cloud/pic.png", .Some(.Failed("/home/u/Cloud/pic.png isn't downloaded. Download it first.")))]
     }, "/home/u")
     assert cloud_fail.refused_cloud == .Some("/home/u/Cloud/pic.png")
     assert cloud_fail.detail == "pic.png isn't downloaded. Download it first."
@@ -233,5 +233,27 @@ test "cloud downloads, recents, restorable and AirDrop sequencing follow core re
             assert sent2.try_recv() is .Err(_)
         }
         std.sync.Channel.release(move sent2)
+    }
+}
+
+priv fn new_folder(folder: str, name: str, items: Vec<str>) -> Change { .New { folder: folder.clone(), name: name.clone(), file: false, items: items.clone() } }
+
+test "what the window asks for stops at a taken name, and a new item's name is free and allowed" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path().clone()
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            assert change_request(new_folder(dir, "", []))? == owner.Request.NewFolder { path: "$dir/untitled folder" }
+            std.sys.Fs.make_dir_all("$dir/untitled folder")?
+            assert change_request(new_folder(dir, "", ["$dir/a"]))? == owner.Request.NewFolderWith { path: "$dir/untitled folder 2", items: ["$dir/a"] }
+            assert (try change_request(new_folder(dir, "a/b", []))) is .Err(.Said(_))
+            assert change_request(.Transfer { paths: ["/a"], into: "/to", cut: true })? == owner.Request.Move { paths: ["/a"], into: "/to", conflict: .Stop }
+            assert change_request(.Continue { job: 4, resolution: .KeepBoth })? == owner.Request.Retry { job: 4, conflict: .Some(.KeepBoth) }
+            assert (try change_request(.Extract { archive: "$dir/a.zip", into: dir, entries: ["a"] })) is .Err(.Said(_))
+        }
     }
 }

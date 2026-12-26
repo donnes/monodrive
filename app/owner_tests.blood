@@ -17,3 +17,21 @@ test "a failure under the lock keeps what changed and lets go of it" {
     let left = std.sync.Mutex.into_inner(move m)
     assert why == "no" && second && left.n == 12
 }
+
+/// Which signals this process ignores, as Linux says it.
+priv fn ignored() -> u64 needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() {
+        if line.starts_with("SigIgn:") { return std.num.parse_u64_radix(line[7..].trim(), 16) ?? 0 }
+    }
+    0
+}
+
+test "a server that hangs up can't end the process, whatever is being written to it" {
+    if std.os.target() is .Linux {
+        provide { std.sys.Host, monodrive.core.Calls } {
+            let desk = monodrive.core.Calls.open()
+            defer monodrive.core.Calls.close(desk)
+            assert ignored()? & 0x1000 != 0
+        }
+    }
+}

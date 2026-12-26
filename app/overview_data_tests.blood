@@ -14,7 +14,11 @@ layer ScratchCore(desk: u64, run: u64, dir: str): core.Core needs { core.Calls }
                 }]
                 std.bytes.of_str(std.json.encode(startup))
             }
-            .Overview { ask: .CloudFolders | .AgentChanges { .. } } => std.bytes.of_str("[]")
+            .Overview { ask: .CloudFolders } => std.bytes.of_str("[]")
+            .Mcp { ask: .Paths } => std.bytes.of_str(std.json.encode(core.McpPaths {
+                state: "$dir/state/ops", settings: "$dir/state/settings.json", trash: "$dir/trash"
+                store: core.Store { places: "$dir/state/places.json", recents: "$dir/state/recents.json" }
+            }))
             .Settings { ask: .SupportDir } => std.bytes.of_str(std.json.encode("$dir/state"))
             _ => core.native(desk, run, ask)?
         }

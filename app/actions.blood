@@ -443,8 +443,8 @@ fn Browser.action(mut b: Browser, action: Action) {
         }
         .Duplicate => b.change(.Duplicate { paths: b.tabs[t].panes[k].paths() })
         .Compress | .Compress7z | .CompressTarZst => {
-            let make = match action { .Compress7z => "7z", .CompressTarZst => "tar.zst", _ => "zip" }
-            b.change(.Compress { paths: b.tabs[t].panes[k].paths(), make: move make })
+            let make: owner.Make = match action { .Compress7z => .SevenZip, .CompressTarZst => .TarZst, _ => .Zip }
+            b.change(.Compress { paths: b.tabs[t].panes[k].paths(), make })
         }
         .PutBack => b.change(.PutBack { paths: b.tabs[t].panes[k].selection.restorable.clone() })
         .Extract => {

@@ -186,9 +186,9 @@ pub struct Outcome {
     op: u64
     /// "Rename", or "Undo Rename".
     title: str
-    items: Vec<Item>
+    items: Vec<Item> = []
     /// The owner stopped partway; the results come from checking the disk.
-    interrupted: bool
+    interrupted: bool = false
     /// The request was queued as job `op`, whose items report as it goes.
     job: bool = false
 }
@@ -207,7 +207,7 @@ pub enum Done {
 @derive(std.Json)
 pub struct Task {
     source: str
-    done: Option<Done>
+    done: Option<Done> = .None
     /// The name it takes, when that isn't the source's.
     @std.Json(omit_empty: true) name: Option<str> = .None
 }
@@ -217,12 +217,12 @@ pub struct Job {
     id: u64
     kind: monodrive.core.JobKind = .Copy
     title: str
-    origin: monodrive.core.Origin
+    origin: monodrive.core.Origin = .Window
     into: str
     state: monodrive.core.JobState
-    tasks: Vec<Task>
-    bytes: u64
-    total_bytes: u64
+    tasks: Vec<Task> = []
+    bytes: u64 = 0
+    total_bytes: u64 = 0
     started: u64 = 0
     run: u64 = 0
     undoable: bool = false

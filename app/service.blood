@@ -450,7 +450,7 @@ enum Change {
     Transfer { paths: Vec<str>, into: str, cut: bool }
     Download { source: str, paths: Vec<str>, into: str }
     Upload { source: str, paths: Vec<str>, into: str }
-    Compress { paths: Vec<str>, make: str }
+    Compress { paths: Vec<str>, make: owner.Make }
     Extract { archive: str, into: str, entries: Vec<str> = [], stamp: Option<str> = .None }
     Cancel { job: u64 }
     Continue { job: u64, resolution: Resolution }

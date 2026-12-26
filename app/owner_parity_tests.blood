@@ -9,6 +9,8 @@ enum Act {
     Agent(str)
     /// The same request id as the act before.
     Again(str)
+    /// Runs a saved command, and says how it went once it ends.
+    Run { name: str, paths: Vec<str>, agent: bool }
     /// Something else changing the files.
     Shell(str)
     /// Trashes copies as a scan verified them.
@@ -21,6 +23,8 @@ enum Act {
     Empty
     /// Renames as a preview showed.
     Previewed { paths: Vec<str>, rule: str }
+    /// Removes a worktree at the risk Git says it has.
+    RemoveWorktree { repo: str, path: str }
     /// Acts between the look that made the request and the request.
     Meanwhile { script: str, act: Vec<Act> }
 }
@@ -30,19 +34,20 @@ enum Act {
 layer Scratch(desk: u64, dir: str, trash: str, move left: std.sync.Shared<std.sync.Atomic<i64>>): monodrive.core.Core needs { monodrive.core.Calls } {
     fn ask(ask: monodrive.core.Ask) -> Vec<u8> fails { monodrive.core.Failure } {
         let ask = if ask is .Owner { ask: own } { own.clone() } else { return monodrive.core.native(desk, 1, ask)? }
-        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .CreateArchive { .. } | .ExtractEntry { .. } {
+        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .CreateArchive { .. } | .ExtractEntry { .. }
+            | .Fetch { .. } | .CreateRemote { .. } | .Send { .. } | .PlaceRemote { .. } | .Discard { .. } {
             if left.with({ left => left.fetch_add(-1, .SeqCst) }) <= 0 { fail .Said("stopped") }
         }
         match ask {
             .Shift { from, to: .None, stamp, from_trash } => {
-                let named = join(trash, name_of(from))
+                let named = join(trash_of(from, dir, trash), name_of(from))
                 let free: Option<str> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Numbered { path: named.clone() } })?)?
                 let there: Vec<Try<FileId>> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Ids { paths: [named.clone()] } })?)?
                 let to = if there[0] is .Ok(_) { free } else { Option.Some(named) }
                 monodrive.core.native(desk, 1, .Owner { ask: .Shift { from: from.clone(), to, stamp, from_trash } })?
             }
-            .FindTrashed { id, original: _, taken } => {
-                let paths = monodrive.core.native(desk, 1, .Worktrees { ask: .DirEntries { dir: trash.clone() } })?
+            .FindTrashed { id, original, taken } => {
+                let paths = monodrive.core.native(desk, 1, .Worktrees { ask: .DirEntries { dir: trash_of(original, dir, trash) } })?
                 let paths: Vec<str> = scratch_answer(paths)?
                 let ids: Vec<Try<FileId>> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Ids { paths: paths.clone() } })?)?
                 let found: Option<str> = .None
@@ -53,6 +58,11 @@ layer Scratch(desk: u64, dir: str, trash: str, move left: std.sync.Shared<std.sy
             _ => monodrive.core.native(desk, 1, .Owner { ask })?
         }
     }
+}
+
+/// The Trash of the volume `path` is on; `far` leads to one of its own.
+priv fn trash_of(path: str, dir: str, trash: str) -> str {
+    if inside(path, "$dir/far") { "$dir/far/.Trashes/${name_of(trash)}" } else { trash.clone() }
 }
 
 priv fn scratch_answer<T: std.Json>(bytes: Vec<u8>) -> T fails { monodrive.core.Failure } {
@@ -82,6 +92,12 @@ priv fn Act.request_line(act: Act, dir: str, trash: str, id: u64) -> Option<str>
         }
         .Ask(request) => ("{\"type\":\"window\"}", request.replace("@", dir))
         .Again(request) => return .Some("{\"submit\":{\"id\":\"r${id - 1}\",\"origin\":{\"type\":\"window\"},\"request\":${request.replace("@", dir)}}}")
+        .Run { name, paths, agent } => {
+            let full: Vec<str> = []
+            for path in paths { full.push(join(dir, path)) }
+            let origin = if agent { "{\"type\":\"agent\",\"client\":\"parity\"}" } else { "{\"type\":\"window\"}" }
+            return .Some("{\"run_command\":{\"id\":\"r$id\",\"origin\":$origin,\"name\":${std.json.encode(name)},\"paths\":${std.json.encode(full)}}}")
+        }
         .Agent(request) => ("{\"type\":\"agent\",\"client\":\"parity\"}", request.replace("@", dir))
         .Spare { keep, trash: copies } => {
             let (kept, going): (Vec<Seen>, Vec<Seen>) = ([], [])
@@ -109,6 +125,10 @@ priv fn Act.request_line(act: Act, dir: str, trash: str, id: u64) -> Option<str>
             }
             ("{\"type\":\"window\"}", std.json.encode(Request.EmptyTrash { items }))
         }
+        .RemoveWorktree { repo, path } => {
+            let removal = try { monodrive.core.worktree_removal(join(dir, repo), join(dir, path))? } catch { _ => fail Refused { why: "not removable" } }
+            ("{\"type\":\"window\"}", std.json.encode(Request.RemoveWorktree { repo: join(dir, repo), path: join(dir, path), confirmed: removal.risk, with_folder: removal.folder is .Some(_) }))
+        }
         .Previewed { paths, rule } => {
             let full: Vec<str> = []
             for path in paths { full.push(join(dir, path)) }
@@ -132,19 +152,42 @@ priv fn Scene.stage(s: Scene, root: str, name: str) -> Stage needs { std.sys.Fs,
     Stage { dir: "$dir/files", trash: trash.clone(), paths: Paths { state: "$dir/state", settings: "$dir/settings.json", trash, home: std.sys.Env.var("HOME") ?? "" } }
 }
 
+/// Where "7-0-1f3a" ends, if that's what's at `at`.
+priv fn dashed(text: str, at: u64) -> Option<u64> {
+    let (end, dashes) = (at, 0u64)
+    while end < text.len() {
+        let b = text.byte(end)
+        if b == '-' { dashes += 1 } else if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { break }
+        end += 1
+    }
+    if dashes == 2 { .Some(end) } else { .None }
+}
+
 /// Numbers that differ between two runs of the same thing, made the same: items
 /// by the order they're met in, and no times or digests.
 priv fn settled_text(text: str, stage: Stage) -> str {
     let text = text.replace(std.path.parent(stage.dir) ?? stage.dir, "@")
     let out = std.text.Builder.new()
     let seen: Map<str, u64> = Map.new()
+    let hidden = "/.monodrive-"
     let at = 0u64
     while at < text.len() {
+        // A command's arguments, whose bytes spell out the folder.
+        if text[at..].starts_with("\"Unix\":[") {
+            while text.byte(at) != ']' { at += 1 }
+            continue
+        }
+        // A hidden name on a server ends in what no other run gives it.
+        if text[at..].starts_with(hidden) && dashed(text, at + hidden.len()) is .Some(end) {
+            out.push_str(hidden)
+            at = end
+            continue
+        }
         let key = ""
-        for name in ["\"dev\":", "\"ino\":", "\"digest\":", "\"at\":", "\"started\":"] { if text[at..].starts_with(name) { key = name.clone() } }
+        for name in ["\"dev\":", "\"ino\":", "\"digest\":", "\"at\":", "\"started\":", "\"millis\":"] { if text[at..].starts_with(name) { key = name.clone() } }
         if key == "" {
             let next = at + 1
-            while next < text.len() && text.byte(next) != '"' { next += 1 }
+            while next < text.len() && text.byte(next) != '"' && text.byte(next) != '/' { next += 1 }
             out.push_str(text[at..next])
             at = next
             continue
@@ -166,13 +209,13 @@ priv fn settled_text(text: str, stage: Stage) -> str {
 /// Every item under the made-up folder, with what it says.
 priv fn Stage.tree(s: Stage) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let top = std.path.parent(s.dir) ?? s.dir
-    shell(top, "find files .Trashes | LC_ALL=C sort | while IFS= read -r f; do if [ -L \"$$f\" ]; then echo \"$$f -> $$(readlink \"$$f\")\"; elif [ -d \"$$f\" ]; then echo \"$$f/\"; else echo \"$$f: $$(cksum < \"$$f\")\"; fi; done")?
+    shell(top, "find files .Trashes files/far/ 2>/dev/null | grep -v '/index$$' | LC_ALL=C sort | while IFS= read -r f; do if [ -L \"$$f\" ]; then echo \"$$f -> $$(readlink \"$$f\" | sed \"s#/$$(basename \"$$PWD\")\\$$#/me#\")\"; elif [ -d \"$$f\" ]; then echo \"$$f/\"; else echo \"$$f: $$(LC_ALL=C sed \"s#$$PWD#me#g\" < \"$$f\" | cksum)\"; fi; done")?
 }
 
 priv fn Stage.told(s: Stage, said: Vec<str>) -> Told needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let same: Vec<str> = []
     for line in said { same.push(settled_text(line, s)) }
-    Told { said: same, journal: settled_text(std.sys.Fs.read_text(s.paths.journal())?, s), tree: s.tree()? }
+    Told { said: same, journal: settled_text(std.sys.Fs.read_text(s.paths.journal())?, s), tree: settled_text(s.tree()?, s) }
 }
 
 /// Runs the scene through the Rust owner.
@@ -189,6 +232,11 @@ priv fn Scene.rust(s: Scene, root: str, name: str) -> Told needs { monodrive.cor
             let line = s.acts[i].request_line(stage.dir, stage.trash, i)? ?? { continue }
             said.push(hear(mut owner, line)?)
             said.push(hear(mut owner, "wait")?)
+            if s.acts[i] is .Run { .. } { 
+                let runs = hear(mut owner, "\"runs\"")?
+                while going(runs) { runs = hear(mut owner, "\"runs\"")? }
+                said.push(runs)
+            }
         }
     }
     stage.told(said)?
@@ -206,6 +254,8 @@ priv fn hear(mut owner: std.sys.IoChild, line: str) -> str fails { std.sys.IoErr
     while said.is_empty() || said.byte(said.len() - 1) != '\n' { if std.sys.IoChild.read_stdout_some(mut owner, mut said)? == 0 { break } }
     said.to_str()?.trim()
 }
+
+priv fn going(runs: str) -> bool { runs.contains("\"state\":\"running\"") }
 
 /// Runs jobs to their end on this thread, in the order they start.
 priv fn work_all(engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core, std.sys.Clock } {
@@ -234,6 +284,11 @@ priv fn Scene.blood(s: Scene, stage: Stage, most: i64, mut said: Vec<str>) -> i6
             said.push(reply(engine, line, stage.paths))
             work_all(engine)
             said.push(reply(engine, "\"jobs\"", stage.paths))
+            if s.acts[i] is .Run { .. } { 
+                let runs = reply(engine, "\"runs\"", stage.paths)
+                while going(runs) { runs = reply(engine, "\"runs\"", stage.paths) }
+                said.push(runs)
+            }
         }
     }
     most - left.with { left => left.load(.SeqCst) }
@@ -260,7 +315,7 @@ priv fn Told.apart(rust: Told, blood: Told) -> str {
 
 /// Where the two owners part over the scene, or "".
 fn Scene.compare(s: Scene, root: str) -> (str, Told) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
-    let rust = s.rust(root, "rust")?
+    let rust = s.rust(root, "rusty")?
     let stage = s.stage(root, "blood")?
     let said: Vec<str> = []
     let _ = s.blood(stage, 1_000_000, mut said)?
@@ -473,5 +528,154 @@ test "both owners send many items to the Trash as a job, and settle any of it th
         paths.push("\"@/none\"")
         paths.push("\"@/f1\"")
         let _ = both(Scene { files: "for i in $$(seq 0 101); do echo $$i > f$$i; done; rm f7; ln f8 f7", acts: [.Ask("{\"type\":\"trash\",\"paths\":[${std.text.join(paths, ",")}]}"), .Ask("{\"type\":\"undo\"}")] }, 23, true)?
+    }
+}
+
+test "both owners run a saved command on what it's given, and only one that's saved" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let saved = "{\"commands\":[{\"name\":\"Count\",\"program\":\"wc\",\"args\":[\"-c\",\"{path}\"]},{\"name\":\"Say\",\"program\":\"/bin/sh\",\"args\":[\"-c\",\"echo $$V é; exit 3\"],\"cwd\":\"home\",\"env\":{\"V\":\"v\"}}]}"
+        let told = both(Scene { files: "echo a > 'a b'; echo '$saved' > ../places.json; echo cc > c", acts: [
+            .Run { name: "Count", paths: ["a b", "c"], agent: false }, .Run { name: "Say", paths: [], agent: true }, .Run { name: "Count", paths: [], agent: false }, .Run { name: "Gone", paths: ["c"], agent: false }
+            .Shell("echo '{\"agents_change_files\":false}' > ../settings.json"), .Run { name: "Say", paths: ["c"], agent: true }, .Run { name: "Say", paths: ["c"], agent: false }
+        ] }, 0, true)?
+        assert told.said[2].contains("a b") && told.said[5].contains("v é")
+    }
+}
+
+priv const GIT: str = "export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' GIT_CONFIG_GLOBAL=/dev/null"
+
+test "both owners remove a worktree only at the risk confirmed, and settle any of it the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let files = "$GIT; git init -q -b main repo; cd repo; echo a > a; git add .; git commit -qm one; git worktree add -q ../side -b side; echo mine > ../side/mine; git worktree add -q ../gone -b gone; mv ../gone ../../elsewhere"
+        let _ = both(Scene { files: files.clone(), acts: [.RemoveWorktree { repo: "repo", path: "side" }, .Ask("{\"type\":\"undo\"}"), .RemoveWorktree { repo: "repo", path: "gone" }] }, 1, true)?
+        let told = both(Scene { files, acts: [
+            .Meanwhile { script: "echo more > side/more", act: [.RemoveWorktree { repo: "repo", path: "side" }] }
+            .Meanwhile { script: "$GIT; cd side; git add .; git commit -qm two", act: [.RemoveWorktree { repo: "repo", path: "side" }] }
+            .Ask("{\"type\":\"remove_worktree\",\"repo\":\"@/repo\",\"path\":\"@/repo\",\"confirmed\":{\"files\":[],\"paths\":0,\"changed\":0,\"commits\":[],\"unpushed\":0,\"detached\":false},\"with_folder\":true}")
+            .Ask("{\"type\":\"remove_worktree\",\"repo\":\"repo\",\"path\":\"@/side\",\"confirmed\":{\"files\":[],\"paths\":0,\"changed\":0,\"commits\":[],\"unpushed\":0,\"detached\":false},\"with_folder\":true}")
+        ] }, 0, true)?
+        assert told.said[1].contains("changed since its removal was confirmed") && told.tree.contains("files/side/more")
+    }
+}
+
+// Linux always has a second volume a test may write to.
+test "both owners move between volumes by copying first, and settle any of it with every file" {
+    if std.os.target() is .Linux {
+        provide { std.sys.Host, monodrive.core.Calls } {
+            let far = std.r#test.TempDir.new_in("/dev/shm", "md-")?
+            defer std.r#test.TempDir.close(move far)?
+            let files = "mkdir -p dir/in \"${far.path()}/$$(basename \"$$(dirname @)\")\"; ln -s \"${far.path()}/$$(basename \"$$(dirname @)\")\" far; mkdir -p \"far/.Trashes/$$(id -u)\"; echo a > a; echo x > dir/in/x; echo old > far/a"
+            for choice in ["replace", "keep_both"] {
+                let told = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"move\",\"paths\":[\"@/a\",\"@/dir\"],\"into\":\"@/far\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, 1, true)?
+                assert told.said[1].contains("completed") && told.journal.contains(".monodrive-") && told.tree.contains("files/far/.Trashes")
+            }
+        }
+    }
+}
+
+/// Damages the journals two twins left, then has each owner open one.
+priv fn reopened(damage: str) -> (Try<Told>, Try<Told>) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+    defer std.r#test.TempDir.close(move tmp)?
+    let root = std.sys.Fs.resolve(tmp.path())?
+    let scene = Scene { files: "echo a > a; echo b > b", acts: [.Ask("{\"type\":\"rename\",\"path\":\"@/a\",\"name\":\"a2\"}"), .Ask("{\"type\":\"trash\",\"paths\":[\"@/b\"]}"), .Ask("{\"type\":\"rename\",\"path\":\"@/a2\",\"name\":\"a3\"}")] }
+    let (a, b) = (scene.stage(root, "twin-a")?, scene.stage(root, "twin-b")?)
+    let ignored: Vec<str> = []
+    for stage in [a.clone(), b.clone()] {
+        let _ = scene.blood(stage, 1_000_000, mut ignored)?
+        let _ = shell(stage.paths.state, damage)?
+    }
+    let rust: Try<Told> = try { .Ok(a.after_rust()?) } catch { _ => .Err("refused") }
+    let blood: Try<Told> = try { .Ok(b.after_blood()?) } catch { Refused { why } => .Err(why), _ => ? }
+    (rust, blood)
+}
+
+test "a journal opens however its last append was torn, and never past a line that doesn't read" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        for damage in ["truncate -s -9 journal.jsonl", "truncate -s -1 journal.jsonl", "printf '{\"record\":\"be' >> journal.jsonl", "l=$$(tail -n 1 journal.jsonl); sed -i.bak '$$d' journal.jsonl; printf '{\"record\":\"end\",\"op\":%s\\n' \"$$l\" >> journal.jsonl", ": > journal.jsonl", "rm journal.jsonl"] {
+            let (rust, blood) = reopened(damage)?
+            let a = if rust is .Ok(told) { told } else { std.r#test.fail_msg("Rust refused after $damage"); return }
+            let b = if blood is .Ok(told) { told } else { std.r#test.fail_msg("Blood refused after $damage"); return }
+            let differ = a.apart(b)
+            if differ != "" { std.r#test.fail_msg("$damage\n$differ") }
+        }
+        let (rust, blood) = reopened("sed -i.bak '2s/.*/not a record/' journal.jsonl")?
+        assert rust is .Err(_) && blood is .Err(why) && why.contains("journal.jsonl line 2")
+    }
+}
+
+test "a long journal is trimmed to its latest operations, which undo still reaches" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let acts: Vec<Act> = [.Ask("{\"type\":\"copy\",\"paths\":[\"@/b\"],\"into\":\"@/dir\"}")]
+        for i in 0..1004u64 { acts.push(.Ask("{\"type\":\"rename\",\"path\":\"@/${if i % 2 == 0 { "a" } else { "z" }}\",\"name\":\"${if i % 2 == 0 { "z" } else { "a" }}\"}")) }
+        acts.push(.Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"keep_both\"}"))
+        let scene = Scene { files: "echo a > a; echo b > b; mkdir dir; echo taken > dir/b", acts }
+        let (a, b) = (scene.stage(root, "twin-a")?, scene.stage(root, "twin-b")?)
+        let ignored: Vec<str> = []
+        for stage in [a.clone(), b.clone()] { let _ = scene.blood(stage, 1_000_000, mut ignored)? }
+        let (rust, blood) = (a.after_rust()?, b.after_blood()?)
+        assert rust.apart(blood) == ""
+        assert blood.journal.lines().len() < 1100 && blood.said[0].contains("\"id\":1,")
+    }
+}
+
+test "what agents changed is told from the journal, newest first, without an owner" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let scene = Scene { files: "echo a > a; echo b > b; mkdir dir", acts: [
+            .Ask("{\"type\":\"rename\",\"path\":\"@/a\",\"name\":\"mine\"}"), .Agent("{\"type\":\"trash\",\"paths\":[\"@/b\",\"@/none\"]}"), .Agent("{\"type\":\"copy\",\"paths\":[\"@/mine\"],\"into\":\"@/dir\"}"), .Agent("{\"type\":\"undo\"}")
+        ] }
+        let stage = scene.stage(std.sys.Fs.resolve(tmp.path())?, "one")?
+        let ignored: Vec<str> = []
+        let _ = scene.blood(stage, 1_000_000, mut ignored)?
+        let desk = monodrive.core.Calls.open()
+        defer monodrive.core.Calls.close(desk)
+        monodrive.core.Calls.begin(desk, 1)
+        provide { monodrive.core.Native(desk, 1) } {
+            let said = agent_changes(stage.paths.state, 1, 9).map { one => "${one.client ?? "?"}: ${one.title} ${one.items}" }
+            said.sort()
+            assert said == ["parity: Copy 1", "parity: Move to Trash 1", "parity: Undo Copy 1"]
+            assert agent_changes(stage.paths.state, now() + 60, 9).is_empty() && agent_changes(stage.paths.state, 1, 2).len() == 2
+            assert agent_changes("${stage.dir}/none", 1, 9).is_empty()
+        }
+    }
+}
+
+/// Whether this computer can stand in for a server; see
+/// `scripts/blood-tools/test-ssh`.
+priv fn has_server() -> bool needs { std.sys.Fs, std.sys.Env } {
+    std.sys.Fs.exists(std.sys.Env.var("MONODRIVE_SSH_CONFIG") ?? "/none") ?? false
+}
+
+priv const SERVER: str = "echo '{\"remotes\":[{\"id\":\"box\",\"host\":\"box\"}]}' > ../places.json; mkdir -p srv/dir here/d; echo one > srv/a; echo in > srv/dir/in; ln -s in srv/dir/link; echo mine > here/a; echo new > here/b; echo deep > here/d/deep; touch -t 202311142213 srv/a srv/dir/in here/a here/b here/d/deep"
+
+test "both owners copy from a server the same way, and settle any of it with every file" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        if !has_server() { return }
+        let from = "\"paths\":[{\"source\":\"box\",\"path\":\"@/srv/a\"},{\"source\":\"box\",\"path\":\"@/srv/dir\"}],\"into\":\"@/here\""
+        let _ = both(Scene { files: SERVER, acts: [.Ask("{\"type\":\"download\",$from,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"undo\"}")] }, 4, true)?
+        let told = both(Scene { files: SERVER, acts: [
+            .Ask("{\"type\":\"download\",$from}"), .Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"keep_both\"}"), .Ask("{\"type\":\"undo\"}")
+            .Ask("{\"type\":\"download\",\"paths\":[{\"source\":\"box\",\"path\":\"@/srv/none\"},{\"source\":\"gone\",\"path\":\"/a\"}],\"into\":\"@/here\"}"), .Ask("{\"type\":\"download\",\"paths\":[],\"into\":\"@/here\"}")
+        ] }, 0, true)?
+        assert told.said[3].contains("here/a 2") && told.said[1].contains("waiting")
+    }
+}
+
+test "both owners copy to a server the same way, and settle any of it with every file" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        if !has_server() { return }
+        let _ = both(Scene { files: SERVER, acts: [.Ask("{\"type\":\"upload\",\"paths\":[\"@/here/b\",\"@/here/d\"],\"into\":{\"source\":\"box\",\"path\":\"@/srv\"}}")] }, 3, true)?
+        let to = "\"into\":{\"source\":\"box\",\"path\":\"@/srv\"}"
+        let told = both(Scene { files: SERVER, acts: [
+            .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/a\"],$to}"), .Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/a\"],$to,\"conflict\":\"keep_both\"}")
+            .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/a\"],$to,\"conflict\":\"skip\"}"), .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/d\"],$to}"), .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/d\"],$to,\"conflict\":\"replace\"}")
+            .Ask("{\"type\":\"upload\",\"paths\":[\"@/here/a\"],\"into\":{\"source\":\"box\",\"path\":\"@/srv/a\"}}"), .Ask("{\"type\":\"undo\"}")
+        ] }, 0, false)?
+        assert told.tree.contains("files/srv/a 2:") && told.tree.contains("files/srv/d/deep:")
     }
 }

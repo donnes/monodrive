@@ -3,17 +3,17 @@ namespace monodrive
 /// How many of the files going to a folder Organize names.
 priv const ORGANIZE_SHOWN: u64 = 6
 
-fn preview_names(paths: Vec<str>, rule: core.Rule, folder: str) -> BatchPreviewData needs { core.Core } fails { core.Failure } {
-    batch_preview(core.rename_plan(paths, rule)?, folder, core.env()?.home)
+fn preview_names(paths: Vec<str>, rule: owner.Rule, folder: str) -> BatchPreviewData needs { core.Core } fails { core.Failure } {
+    batch_preview(owner.preview_batch(paths, rule)?, folder, core.env()?.home)
 }
 
-fn batch_preview(plan: core.NamePlan, folder: str, home: str) -> BatchPreviewData {
+fn batch_preview(rows: Vec<owner.NameRow>, folder: str, home: str) -> BatchPreviewData {
     let preview = BatchPreviewData {}
-    for row in plan.rows {
+    for row in rows {
         let old = path_name(row.path)
         let shown = BatchRowData { path: row.path.clone(), name: if row.name == "" { old.clone() } else { row.name.clone() } }
-        match row.status {
-            .Ok => {
+        match row.state {
+            .Fine => {
                 preview.renames += 1
                 shown.renamed = true
                 shown.note = .Some(move old)

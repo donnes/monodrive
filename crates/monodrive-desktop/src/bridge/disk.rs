@@ -43,6 +43,8 @@ pub(super) enum Ask {
     Present { paths: Vec<PathBuf> },
     /// Each path with its folder's links resolved, and the item's size.
     Items { paths: Vec<PathBuf> },
+    /// `path` if nothing's there, else the next free name for it.
+    FreeName { path: PathBuf },
     /// Why each name can't name an item, if it can't.
     NameProblems { names: Vec<String> },
     /// A file several processes change, and which write of it this is.
@@ -228,6 +230,7 @@ impl Ask {
                     paths.iter().map(|path| item(path)).collect();
                 json(&items?)
             }
+            Self::FreeName { path } => json(&disk::free_name(&path)),
             Self::NameProblems { names } => {
                 let why = |name: &String| disk::check_name(name).err();
                 json(&names.iter().map(why).collect::<Vec<_>>())

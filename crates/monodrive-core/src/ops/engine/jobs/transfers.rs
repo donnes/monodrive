@@ -4,11 +4,11 @@
 //! Nothing is resumed: continuing a job checks the source and destination again
 //! and starts the item over.
 
-use super::{Done, Item, Next, replaced};
+use super::{Item, Next, replaced};
 use crate::cloud;
 use crate::disk::{self, Meter};
 use crate::entries::Kind;
-use crate::ops::Conflict;
+use crate::ops::{Conflict, Done};
 use crate::os_ext::MetadataExt;
 use crate::remote::{Connection, RemoteEntry, RemoteError, RemotePath, Tree, walk_local};
 use std::hash::{BuildHasher, RandomState};

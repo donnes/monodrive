@@ -53,7 +53,7 @@ enum PagesTask {
     StopDuplicates { token: u64 }
     ReviewDuplicates { token: u64, groups: Vec<DupGroup>, trash: Vec<str> }
     ProposeOrganize { folder: str }
-    PreviewBatch { paths: Vec<str>, rule: core.Rule, folder: str }
+    PreviewBatch { paths: Vec<str>, rule: owner.Rule, folder: str }
     SuggestBatch { paths: Vec<str>, sentence_case: bool }
     ArchivePage { path: str, folder: str, sort: Order }
     EmptyTrashCard

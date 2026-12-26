@@ -37,16 +37,16 @@ fn Turn.record(t: Turn, engine: std.sync.Mutex<Engine>) needs { monodrive.core.C
     engine.with { mut e => e.commit(record.clone())? }
 }
 
-/// Journals an item after a change without waiting for the disk, which would
-/// take longer than the change. A crash may lose it: settling finds a moved
-/// item by its identity where it was going, a trashed one in the Trash, and
-/// continuing an Empty Trash finds an erased one gone and skips it. Kept in
+/// Journals an item after a change. `Sync.Later` doesn't wait for the disk, which
+/// would take longer than the change. A crash may lose it: settling finds a
+/// moved item by its identity where it was going, a trashed one in the Trash,
+/// and continuing an Empty Trash finds an erased one gone and skips it. Kept in
 /// memory even if the journal can't take it, or the job would come back to an
-/// item that's gone.
-fn Turn.note(t: Turn, engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core } fails { Refused } {
+/// item that's gone, or done.
+fn Turn.note(t: Turn, engine: std.sync.Mutex<Engine>, sync: Sync) needs { monodrive.core.Core } fails { Refused } {
     let record = Record.Work { op: t.op, index: t.index, work: t.work.clone() }
     let kept: Try<bool> = engine.with { mut e =>
-        let kept: Try<bool> = try { e.append(record, .Later)?; .Ok(true) } catch { Refused { why } => .Err(why) }
+        let kept: Try<bool> = try { e.append(record, sync)?; .Ok(true) } catch { Refused { why } => .Err(why) }
         e.fold(record.clone())
         kept
     }
@@ -135,7 +135,7 @@ priv fn next_item(engine: std.sync.Mutex<Engine>, op: u64) -> bool needs { monod
     let next = turn.go(engine)
     let state: Option<monodrive.core.JobState> = match next { .Done(_) => .None, .Stop(_) => .Some(.Waiting), .Interrupt(_) => .Some(.Interrupted) }
     turn.work.done = .Some(match move next { .Done(done) => move done, .Stop(why) => .Failed(move why), .Interrupt(why) => .Failed(move why) })
-    try { if turn.spec.kind is .Download | .Upload { turn.record(engine)? } else { turn.note(engine)? } } catch { Refused { .. } => {} }
+    try { turn.note(engine, if turn.spec.kind is .Download | .Upload { .Now } else { .Later })? } catch { Refused { .. } => {} }
     if state is .Some(ended) { finish_job(engine, op, ended); return false }
     true
 }
@@ -461,7 +461,7 @@ priv fn Turn.journaled(mut t: Turn, engine: std.sync.Mutex<Engine>, mut step: St
         })
     } catch { Refused { why } => .Err(why) }
     if moved is .Ok(_) { t.work.steps[at] = step.clone() } else { t.work.steps.truncate(at) }
-    t.note(engine)?
+    t.note(engine, .Later)?
     match move moved { .Ok(to) => move to, .Err(why) => fail Refused { why: move why } }
 }
 

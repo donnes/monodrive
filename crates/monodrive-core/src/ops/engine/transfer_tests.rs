@@ -1,8 +1,9 @@
 use super::tests::{untrash, untrash_unfinished};
 use super::*;
+use crate::ops::{Job, Transfer};
 use crate::places::Source;
 use crate::remote::fixture::{self, frame, status, version};
-use crate::remote::{Connector, RemoteError, Transport};
+use crate::remote::{Connector, RemoteError, RemotePath, Transport};
 use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::Ordering;

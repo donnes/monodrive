@@ -4,10 +4,10 @@ namespace monodrive
 layer OwnerlessCore(desk: u64, run: u64, m: MadeUp, sent: std.sync.Channel<str>, refused: bool): core.Core needs { core.Calls } {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
-            .Changes { ask: .Submit { change } } => {
-                let _ = sent.try_send(std.json.encode(change))
-                let result: core.ItemResult = if refused { .Err { error: "Busy" } } else { .Ok { path: "/trash/x" } }
-                std.bytes.of_str(std.json.encode(core.Outcome { op: 4, title: "Move to Trash", items: [core.OutcomeItem { path: "/x", result }] }))
+            .Changes { ask: .Submit { request } } => {
+                let _ = sent.try_send(std.json.encode(request))
+                let result: owner.Try<str> = if refused { .Err("Busy") } else { .Ok("/trash/x") }
+                std.bytes.of_str(std.json.encode(owner.Outcome { op: 4, title: "Move to Trash", items: [owner.Item { path: "/x", result }] }))
             }
             _ => { provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? } }
         }
@@ -78,7 +78,7 @@ test "cleaning refuses whatever has no proof or is being built, at the moment it
             std.sys.Fs.remove(cache)?
             m.file("home/.cargo/registry/cache/crate", "")?
             assert why_not(cache) == "" && why_not(target) == ""
-            assert sent.try_recv() is .Ok(first) && first.contains("\"$cache\"") && first.contains("Trash")
+            assert sent.try_recv() is .Ok(first) && first.contains("\"$cache\"") && first.contains("\"trash\"")
             assert sent.try_recv() is .Ok(second) && second.contains("\"$target\"")
             assert sent.try_recv() is .Err(_)
         }

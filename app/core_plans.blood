@@ -2,38 +2,18 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum PlansAsk {
-    Rename { paths: Vec<str>, rule: Rule }
+    Rename { paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<monodrive.owner.Planned> }
     EmptyTrash
 }
-
-@derive(Copy, std.Json)
-@std.Json(rename_all: "snake_case")
-pub enum NumberPlace { Before, After }
-
-@derive(std.Json)
-@std.Json(tag: "type", rename_all: "snake_case")
-pub enum Rule {
-    Replace { find: str, with: str, case_sensitive: bool, extension: bool }
-    Format { name: str, start: u64, digits: u64, place: NumberPlace }
-    Names { names: Vec<str> }
-}
-
-@derive(std.Json)
-pub enum NameStatus { Ok, Unchanged, Invalid(str), Collision(str) }
-
-@derive(std.Json)
-pub struct NameRow { path: str, name: str, status: NameStatus }
-
-@derive(std.Json)
-pub struct NamePlan { rows: Vec<NameRow> }
 
 @derive(std.Json, Copy)
 pub struct Trashed { items: u64, hidden: u64 }
 
-/// What renaming `paths` by `rule` would do. Core holds it for a `Confirm` with
-/// this request's id, as it does the items `count_trash` counts.
-pub fn rename_plan(paths: Vec<str>, rule: Rule) -> NamePlan needs { Core } fails { Failure } {
-    read(.Plans { ask: .Rename { paths: paths.clone(), rule: rule.clone() } })?
+/// Core holds a batch rename for a `Confirm` with this request's id, which only
+/// runs if it works out as in `preview`.
+pub fn hold_rename(paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<monodrive.owner.Planned>) needs { Core } fails { Failure } {
+    let _: Option<bool> = read(.Plans { ask: .Rename { paths: paths.clone(), rule: rule.clone(), preview: preview.clone() } })?
 }
 
+/// Counts what Empty Trash would erase, which core holds as `hold_rename` does.
 pub fn count_trash() -> Trashed needs { Core } fails { Failure } { read(.Plans { ask: .EmptyTrash })? }

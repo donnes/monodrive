@@ -2,33 +2,12 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum ChangesAsk {
-    Submit { change: monodrive.Change }
+    Submit { request: monodrive.owner.Request }
     Jobs
     Origins { paths: Vec<str> }
     CloudDownload { path: str }
     CloudProgress { paths: Vec<str> }
     CloudRemove { path: str }
-}
-
-@derive(std.Json)
-pub enum ItemResult {
-    Ok { path: str }
-    Err { error: str }
-}
-
-@derive(std.Json)
-pub struct OutcomeItem {
-    path: str
-    result: ItemResult
-}
-
-@derive(std.Json)
-pub struct Outcome {
-    op: u64
-    title: str
-    items: Vec<OutcomeItem> = []
-    interrupted: bool = false
-    job: bool = false
 }
 
 @derive(std.Json, Eq)
@@ -64,37 +43,6 @@ pub enum JobState {
     Interrupted
 }
 
-@derive(std.Json, Eq)
-pub enum JobDone {
-    To { path: str }
-    Erased
-    Skipped { reason: str }
-    Failed { reason: str }
-}
-
-@derive(std.Json)
-pub struct JobTask {
-    source: str
-    done: Option<JobDone> = .None
-    name: Option<str> = .None
-}
-
-@derive(std.Json)
-pub struct Job {
-    id: u64
-    kind: JobKind = .Copy
-    title: str
-    origin: Origin = .Window
-    into: str
-    state: JobState
-    tasks: Vec<JobTask> = []
-    bytes: u64 = 0
-    total_bytes: u64 = 0
-    started: u64 = 0
-    run: u64 = 0
-    undoable: bool = false
-}
-
 @derive(std.Json, Copy, Eq)
 pub enum CloudAsked {
     Requested
@@ -108,11 +56,12 @@ pub enum CloudProgress {
     Failed(str)
 }
 
-pub fn submit_change(change: monodrive.Change) -> Outcome needs { Core } fails { Failure } {
-    read(.Changes { ask: .Submit { change: change.clone() } })?
+/// Has the operation owner do what the window asks.
+pub fn submit_change(request: monodrive.owner.Request) -> monodrive.owner.Outcome needs { Core } fails { Failure } {
+    read(.Changes { ask: .Submit { request: request.clone() } })?
 }
 
-pub fn jobs() -> Vec<Job> needs { Core } fails { Failure } {
+pub fn jobs() -> Vec<monodrive.owner.Job> needs { Core } fails { Failure } {
     read(.Changes { ask: .Jobs })?
 }
 
