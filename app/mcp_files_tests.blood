@@ -1,8 +1,9 @@
 namespace monodrive
 
-/// Core answering every ask of a session with what it would write.
+/// Core answering every ask of a session with what it would write, for a path
+/// outside archives.
 priv layer Answering(said: str): core.Core {
-    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } { std.bytes.of_str(said) }
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } { std.bytes.of_str(if ask is .Files { ask: .ArchiveAt { .. } } { "null" } else { said }) }
 }
 
 priv fn reply_of(tool: OwnTool, arguments: str) -> ToolReply needs { core.Core, std.sys.Clock } {

@@ -7,12 +7,13 @@ pub enum FilesAsk {
     Find { wanted: Wanted, limit: u64 }
     Grep { pattern: str, mode: monodrive.GrepMode, wanted: Wanted, caps: Caps }
     List { path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64 }
+    ArchiveAt { path: str }
     Stat { paths: Vec<str> }
     Read { path: str, offset: u64, limit: u64 }
     Thumbnail { path: str, side: u64 }
 }
 
-@derive(std.Json, Copy, Eq)
+@derive(std.Json, std.Name, Copy, Eq)
 @std.Json(rename_all: "lowercase")
 pub enum EntryKind { File, Dir, Link, Other }
 
@@ -134,8 +135,30 @@ pub fn session_lines(pattern: str, mode: monodrive.GrepMode, wanted: Wanted, cap
 }
 
 /// A page of the folder at `path`, wherever an agent may name one.
-pub fn session_list(path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64) -> ListedPage needs { Core } fails { Failure, monodrive.ToolError } {
+pub fn session_list(path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64) -> ListedPage needs { Core, std.sys.Clock } fails { Failure, monodrive.ToolError } {
+    let inside: Option<Pair<str, str>> = read(.Files { ask: .ArchiveAt { path: path.clone() } })?
+    if inside is .Some(at) { return list_archive(at.a, at.b, offset, limit)? }
     tried(.List { path: path.clone(), hidden, sort: sort.clone(), offset, limit })?
+}
+
+/// One folder of an archive, in the archive's order.
+priv fn list_archive(path: str, folder: str, offset: u64, limit: u64) -> ListedPage needs { Core, std.sys.Clock } fails { Failure, monodrive.ToolError } {
+    let open = try { open_archive(path)? } catch {
+        Failure.Said(why) => fail monodrive.ToolError.from_service(why).at(path)
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    let inside = inner_path(folder)
+    let level = open.level(inside)
+    let items: Vec<ListedItem> = []
+    for i in offset..std.num.max(offset, std.num.min(offset.saturating_add(limit), level.entries.len())) {
+        let entry = level.entries[i]
+        items.push(ListedItem { name: entry.name.clone(), kind: entry.kind, size: entry.size, problem: level.problems.lookup(entry.inside) })
+    }
+    let read = open.entries.len()
+    ListedPage {
+        path: if inside == "" { path.clone() } else { "$path/$inside" }, more: offset + items.len() < level.entries.len(), items
+        short: if open.total > read { .Archive { total: open.total, read } } else { .Nothing }
+    }
 }
 
 pub fn session_stat(paths: Vec<str>) -> Vec<Statted> needs { Core } fails { Failure } { read(.Files { ask: .Stat { paths: paths.clone() } })? }

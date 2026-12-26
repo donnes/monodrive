@@ -34,7 +34,7 @@ enum Act {
 layer Scratch(desk: u64, dir: str, trash: str, move left: std.sync.Shared<std.sync.Atomic<i64>>): monodrive.core.Core needs { monodrive.core.Calls } {
     fn ask(ask: monodrive.core.Ask) -> Vec<u8> fails { monodrive.core.Failure } {
         let ask = if ask is .Owner { ask: own } { own.clone() } else { return monodrive.core.native(desk, 1, ask)? }
-        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .CreateArchive { .. } | .ExtractEntry { .. }
+        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .PackZip { .. } | .Pack { .. } | .ExtractInto { .. } | .MakeFolders { .. } | .WriteEntries { .. } | .FinishFolders { .. }
             | .Fetch { .. } | .CreateRemote { .. } | .Send { .. } | .PlaceRemote { .. } | .Discard { .. } {
             if left.with({ left => left.fetch_add(-1, .SeqCst) }) <= 0 { fail .Said("stopped") }
         }

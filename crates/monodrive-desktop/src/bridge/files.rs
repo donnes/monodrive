@@ -9,7 +9,7 @@ use monodrive_core::{
     entries::{Kind, Sort},
     index::{Caps, GrepMode, Wanted},
     info,
-    mcp::Page,
+    mcp::{Page, archive_at},
     thumbnails,
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,10 @@ pub(super) enum Ask {
         sort: Sort,
         offset: usize,
         limit: usize,
+    },
+    /// The archive a path names or goes inside, and the folder in it.
+    ArchiveAt {
+        path: String,
     },
     Stat {
         paths: Vec<String>,
@@ -109,6 +113,7 @@ impl Ask {
             } => mcp::with(run, |session| {
                 tried(session.list(&path, hidden, sort, &Page { offset, limit }))
             }),
+            Self::ArchiveAt { path } => json(&archive_at(&path)),
             Self::Stat { paths } => mcp::with(run, |session| {
                 json(
                     &paths

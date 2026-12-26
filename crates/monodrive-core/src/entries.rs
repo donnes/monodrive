@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     File,
@@ -204,6 +204,29 @@ pub fn sort<T: Sorted>(entries: &mut [T], sort: Sort) {
         order[i] = from as u32;
         entries.swap(i, from);
     }
+}
+
+/// Where each of `names` sorts among them, by name. Those that read the same
+/// share a place.
+pub fn ranks<'a>(names: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let keys: Vec<Vec<u8>> = names
+        .map(|name| {
+            let mut key = Vec::with_capacity(name.len() + 8);
+            push_natural_key(name, &mut key);
+            key
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_key(|&index| &keys[index]);
+    let mut ranks = vec![0; keys.len()];
+    let mut rank = 0;
+    for (place, &index) in order.iter().enumerate() {
+        if place > 0 && keys[order[place - 1]] != keys[index] {
+            rank += 1;
+        }
+        ranks[index] = rank;
+    }
+    ranks
 }
 
 /// What a listing sorts on for one entry; its bytes are `start..end` of the

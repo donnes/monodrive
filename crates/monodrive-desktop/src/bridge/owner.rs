@@ -6,7 +6,7 @@
 use super::{Answer, json, lock};
 use monodrive_core::{
     Origin,
-    archives::{self, Archive, Make},
+    archives::{self, Below},
     cloud,
     disk::{self, FileId, Meter, Stamp},
     info,
@@ -165,37 +165,46 @@ pub(super) enum Ask {
         job: u64,
     },
 
-    PlanArchive {
-        path: PathBuf,
-        entries: Vec<String>,
-        free: Option<u64>,
-    },
-    /// Reads an archive once and keeps it while the job runs.
-    OpenArchive {
+    PackZip {
         job: u64,
-        path: PathBuf,
-    },
-    ArchiveBytes {
-        job: u64,
-        entries: Vec<String>,
-    },
-    FolderName {
-        path: PathBuf,
-    },
-    CreateArchive {
-        job: u64,
-        make: Make,
-        items: Vec<PathBuf>,
         to: PathBuf,
+        parts: Vec<archives::Part>,
     },
-    ExtractEntry {
-        job: u64,
-        entry: String,
+    /// Writes the bytes it carries at each offset, as many of them as it says.
+    WriteAt {
         to: PathBuf,
-        ignores_case: bool,
+        places: Vec<(u64, usize)>,
+    },
+    /// A tar.zst, or a 7z.
+    Pack {
+        job: u64,
+        to: PathBuf,
+        items: Vec<archives::Item>,
+        tar: bool,
+    },
+    /// Opens the folder an extraction writes below: the new folder `to`, which
+    /// messages call `fresh`, or the one `to` goes in.
+    ExtractInto {
+        job: u64,
+        to: PathBuf,
+        fresh: Option<String>,
+    },
+    MakeFolders {
+        job: u64,
+        folders: Vec<archives::Folder>,
+    },
+    WriteEntries {
+        job: u64,
+        path: PathBuf,
+        format: archives::Format,
+        length: u64,
+        runs: Vec<archives::Run>,
+    },
+    FinishFolders {
+        job: u64,
+        folders: Vec<archives::Folder>,
     },
 
-    /// Connects the job's item to a server until `Disconnect`.
     Connect {
         job: u64,
         store: places::Store,
@@ -390,7 +399,7 @@ pub(super) struct State {
 struct Job {
     cancel: AtomicBool,
     copied: AtomicU64,
-    archive: Mutex<Option<Arc<Archive>>>,
+    below: Mutex<Option<Arc<Below>>>,
     server: Mutex<Option<Arc<Connection>>>,
     entry: Mutex<Option<RemoteEntry>>,
     tree: Mutex<Option<Arc<Tree>>>,
@@ -421,10 +430,10 @@ impl Job {
             .ok_or_else(|| "No server is connected.".into())
     }
 
-    fn archive(&self) -> Result<Arc<Archive>, String> {
-        lock(&self.archive)
+    fn below(&self) -> Result<Arc<Below>, String> {
+        lock(&self.below)
             .clone()
-            .ok_or_else(|| "No archive is open.".into())
+            .ok_or_else(|| "Nothing is being extracted.".into())
     }
 
     fn tree(&self) -> Result<Arc<Tree>, String> {
@@ -526,7 +535,7 @@ impl State {
         })
     }
 
-    pub(super) fn answer(&self, ask: Ask) -> Answer {
+    pub(super) fn answer(&self, ask: Ask, bytes: &[u8]) -> Answer {
         match ask {
             Ask::Look { paths } => json(&paths.iter().map(|path| look(path)).collect::<Vec<_>>()),
             Ask::Ids { paths } => json(
@@ -649,59 +658,49 @@ impl State {
                 json(&())
             }
 
-            Ask::PlanArchive {
-                path,
-                entries,
-                free,
-            } => json(&Archive::open(&path)?.plan(&entries, free)?),
-            Ask::OpenArchive { job, path } => {
+            Ask::PackZip { job, to, parts } => {
                 let job = self.job(job);
-                let mut archive = lock(&job.archive);
-                if archive.is_none() {
-                    *archive = Some(Arc::new(Archive::open(&path)?));
-                }
+                json(&archives::pack_zip(&parts, &to, &job.cancel, &job.copied)?)
+            }
+            Ask::WriteAt { to, places } => json(&archives::write_at(&to, &places, bytes)?),
+            Ask::Pack {
+                job,
+                to,
+                items,
+                tar,
+            } => {
+                let job = self.job(job);
+                let pack = if tar {
+                    archives::pack_tar
+                } else {
+                    archives::pack_seven
+                };
+                json(&pack(&items, &to, &job.cancel, &job.copied)?)
+            }
+            Ask::ExtractInto { job, to, fresh } => {
+                let below = match fresh {
+                    Some(said) => Below::new(&to, &said),
+                    None => Below::beside(&to),
+                };
+                *lock(&self.job(job).below) = Some(Arc::new(below?));
                 json(&())
             }
-            Ask::ArchiveBytes { job, entries } => {
-                let archive = self.job(job).archive()?;
-                json(
-                    &entries
-                        .iter()
-                        .map(|entry| archive.bytes(entry))
-                        .collect::<Vec<_>>(),
-                )
+            Ask::MakeFolders { job, folders } => {
+                let job = self.job(job);
+                json(&job.below()?.make(&folders, &job.cancel)?)
             }
-            Ask::FolderName { path } => json(&archives::folder_name(&path).to_string_lossy()),
-            Ask::CreateArchive {
+            Ask::WriteEntries {
                 job,
-                make,
-                items,
-                to,
+                path,
+                format,
+                length,
+                runs,
             } => {
                 let job = self.job(job);
-                json(&archives::create(
-                    make,
-                    &items,
-                    &to,
-                    &job.cancel,
-                    &job.copied,
-                )?)
+                let below = job.below()?;
+                json(&below.write(&path, format, length, &runs, &job.cancel, &job.copied)?)
             }
-            Ask::ExtractEntry {
-                job,
-                entry,
-                to,
-                ignores_case,
-            } => {
-                let job = self.job(job);
-                json(&job.archive()?.extract(
-                    &entry,
-                    &to,
-                    ignores_case,
-                    &job.cancel,
-                    &job.copied,
-                )?)
-            }
+            Ask::FinishFolders { job, folders } => json(&self.job(job).below()?.finish(&folders)?),
 
             Ask::Connect { job, store, source } => {
                 let servers = self

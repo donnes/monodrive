@@ -36,12 +36,16 @@ pub enum Ask {
     StopJob { job: u64 }
     EndJob { job: u64 }
 
-    PlanArchive { path: str, entries: Vec<str>, free: Option<u64> }
-    OpenArchive { job: u64, path: str }
-    ArchiveBytes { job: u64, entries: Vec<str> }
-    FolderName { path: str }
-    CreateArchive { job: u64, make: Make, items: Vec<str>, to: str }
-    ExtractEntry { job: u64, entry: str, to: str, ignores_case: bool }
+    PackZip { job: u64, to: str, parts: Vec<monodrive.core.ZipPart> }
+    /// Writes the bytes it carries at each offset, as many of them as it says.
+    WriteAt { to: str, places: Vec<monodrive.core.Pair<u64, u64>> }
+    Pack { job: u64, to: str, items: Vec<monodrive.core.ArchiveItem>, tar: bool }
+    /// Opens the folder an extraction writes below: the new folder `to`, which
+    /// messages call `fresh`, or the one `to` goes in.
+    ExtractInto { job: u64, to: str, fresh: Option<str> }
+    MakeFolders { job: u64, folders: Vec<PutFolder> }
+    WriteEntries { job: u64, path: str, format: monodrive.core.ArchiveFormat, length: u64, runs: Vec<PutRun> }
+    FinishFolders { job: u64, folders: Vec<PutFolder> }
 
     Connect { job: u64, store: monodrive.core.Store, source: str }
     Disconnect { job: u64 }

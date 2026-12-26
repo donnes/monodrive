@@ -20,7 +20,7 @@ enum Halt { Now(Next) }
 fn failed(why: str) -> Halt { .Now(.Done(.Failed(why.clone()))) }
 
 /// One item on its way.
-struct Turn { op: u64, index: u64, spec: Spec, work: Work, home: str }
+struct Turn { op: u64, index: u64, spec: Spec, work: Work, home: str, archive: Option<monodrive.core.Archive> = .None }
 
 /// Journals an item before it changes something at `changing`.
 priv fn Turn.before(t: Turn, engine: std.sync.Mutex<Engine>, changing: str) needs { monodrive.core.Core } fails { Refused } {
@@ -60,11 +60,12 @@ fn Turn.cancelled(t: Turn, engine: std.sync.Mutex<Engine>) -> bool {
 
 /// Works through a job's items until it's done, stopped or cancelled.
 fn run_job(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Core, std.sys.Clock } {
-    weigh(engine, op)
+    let archive = weigh(engine, op)
     let begun: Option<Turn> = engine.with { mut e =>
         if e.job_at(op) is .Some(i) { .Some(Turn { op, index: 0, spec: e.jobs[i].spec.clone(), work: Work { source: "" }, home: e.paths.home.clone() }) } else { .None }
     }
     let turn = begun ?? return
+    turn.archive = move archive
     loop {
         let over: Option<monodrive.core.JobState> = engine.with { mut e => e.pick(mut turn) }
         let ended = if over.is_some() { over } else { turn.take(engine) }
@@ -72,29 +73,28 @@ fn run_job(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Core,
     }
 }
 
-/// The totals, for progress; read from the disk, so outside the lock.
-priv fn weigh(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Core } {
+/// The totals, for progress; read from the disk, so outside the lock. Says what
+/// the archive holds when the job extracts one.
+priv fn weigh(engine: std.sync.Mutex<Engine>, op: u64) -> Option<monodrive.core.Archive> needs { monodrive.core.Core, std.sys.Clock } {
     let seen: Option<(Spec, Vec<(u64, str)>)> = engine.with { mut e =>
         let i = e.job_at(op) ?? { return .None }
         let left: Vec<(u64, str)> = []
         for n in 0..e.jobs[i].work.len() { if e.jobs[i].work[n].done is .None { left.push((n, e.jobs[i].work[n].source.clone())) } }
         .Some((e.jobs[i].spec.clone(), left))
     }
-    let (spec, left) = seen ?? return
+    let (spec, left) = seen ?? { return .None }
+    let archive: Option<monodrive.core.Archive> = .None
     let into = into_volume(spec.into)
     let bytes: Vec<u64> = []
     match spec.kind {
         // Only the server can say what a download weighs, so the item asks when
         // it starts. Weighing what goes to or leaves the Trash would walk every
         // file in it, and moving it is one rename.
-        .Download | .Trash | .Erase | .Worktree => return
+        .Download | .Trash | .Erase | .Worktree => return .None
         .Extract => {
-            let entries: Vec<str> = []
-            for one in left { entries.push(spec.entry(one.1) ?? "") }
-            try {
-                let _ = call(.OpenArchive { job: op, path: spec.archive ?? "" })?
-                bytes = answer(.ArchiveBytes { job: op, entries })?
-            } catch { Refused { .. } => return }
+            let found = try { opened(spec.archive ?? "")? } catch { Refused { .. } => return .None }
+            for one in left { bytes.push(bytes_of(found, spec.entry(one.1) ?? "")) }
+            archive = .Some(move found)
         }
         .Compress => bytes.push(total_bytes(spec.sources))
         .Copy | .Move | .Upload => for one in left {
@@ -103,6 +103,7 @@ priv fn weigh(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Co
         }
     }
     engine.with { mut e => if e.job_at(op) is .Some(i) { for n in 0..left.len() { e.jobs[i].work[left[n].0].bytes = bytes[n] } } }
+    move archive
 }
 
 priv fn total_bytes(paths: Vec<str>) -> u64 needs { monodrive.core.Core } {
@@ -207,7 +208,7 @@ priv fn Turn.erase(t: Turn, engine: std.sync.Mutex<Engine>) -> Done needs { mono
     }
 }
 
-priv fn Turn.copy_or_move(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+priv fn Turn.copy_or_move(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt, Lost } {
     let source = t.work.source.clone()
     let seen = inspected(source)?
     if t.work.id is .Some(accepted) && accepted != seen.found.id { fail Refused { why: swapped(source) } }
@@ -297,7 +298,7 @@ priv fn push_ancestors(path: str, mut paths: Vec<str>) {
 
 /// Compresses the job's items into a new archive beside them, named as Finder
 /// does and never replacing anything.
-priv fn Turn.compress(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Lost } {
+priv fn Turn.compress(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
     let (sources, into, make) = (t.spec.sources.clone(), t.spec.into.clone(), t.spec.make)
     for i in 0..sources.len() {
         let now = looked_up(sources[i])?
@@ -323,19 +324,19 @@ priv fn Turn.compress(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs 
 }
 
 /// Extracts one entry, or folder of them, into the job's folder.
-priv fn Turn.extract(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+priv fn Turn.extract(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt, Lost } {
     let (path, into, source) = (t.spec.archive.clone() ?? "", t.spec.into.clone(), t.work.source.clone())
     let id = looked_up(path)?
     if t.work.id is .Some(accepted) && accepted != id { fail Refused { why: swapped(path) } }
     let _ = call(.Placeholders { path: path.clone() })?
     if !is_folder(into) { fail Refused { why: "$into: not a folder." } }
-    let _ = call(.OpenArchive { job: t.op, path: path.clone() })?
+    if t.archive.is_none() { t.archive = .Some(opened(path)?) }
     let entry = t.spec.entry(source) ?? { fail Refused { why: "$source: isn't in $path." } }
-    let name = if entry == "" { answer<str>(.FolderName { path: path.clone() })? } else { name_of(source) }
+    let name = if entry == "" { monodrive.core.unpacked_name(name_of(path)) } else { name_of(source) }
     if name == "" { fail Refused { why: "$source: isn't in $path." } }
     let (to, replacing) = t.claim(join(into, name), source, .Some(path.clone()))?
     t.work.to = .Some(to.clone())
-    t.work.bytes = first(answer<Vec<u64>>(.ArchiveBytes { job: t.op, entries: [entry.clone()] })?) ?? 0
+    t.work.bytes = if t.archive is .Some(archive) { bytes_of(archive, entry) } else { 0 }
     if known<Option<u64>>(.Free { path: into.clone() }, .None) is .Some(free) && t.work.bytes > free {
         fail Refused { why: "$source: needs ${t.work.bytes} bytes once extracted, more than the $free free in $into." }
     }
@@ -353,7 +354,7 @@ priv fn Turn.move_here(mut t: Turn, engine: std.sync.Mutex<Engine>, found: Found
 
 /// Copies to a hidden name beside `to`, checks the copy is whole, then puts it
 /// in place. A move then sends the source to the Trash.
-priv fn Turn.copy_here(mut t: Turn, engine: std.sync.Mutex<Engine>, seen: Inspected, to: str, replacing: Option<Step>) needs { monodrive.core.Core } fails { Refused, Lost } {
+priv fn Turn.copy_here(mut t: Turn, engine: std.sync.Mutex<Engine>, seen: Inspected, to: str, replacing: Option<Step>) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
     let source = t.work.source.clone()
     let _ = call(.Placeholders { path: source.clone() })?
     t.make_here(engine, to, replacing, .Copy { seen: seen.clone() })?
@@ -377,7 +378,7 @@ enum Fill {
     Fetch
 }
 
-priv fn Turn.fill(t: Turn, temp: str, how: Fill) needs { monodrive.core.Core } fails { Refused, Lost } {
+priv fn Turn.fill(t: Turn, engine: std.sync.Mutex<Engine>, temp: str, how: Fill) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
     let source = t.work.source
     match how {
         .Copy { seen } => {
@@ -388,10 +389,11 @@ priv fn Turn.fill(t: Turn, temp: str, how: Fill) needs { monodrive.core.Core } f
             let now = inspected(source)?
             if now.found != seen.found || !same_tally(now.tally, copied.tally) { fail Refused { why: "$source changed during the copy." } }
         }
-        .Compress { items, make } => { let _ = call(.CreateArchive { job: t.op, make, items: items.clone(), to: temp.clone() })? }
+        .Compress { items, make } => create_archive(t.op, make, items, temp, || t.cancelled(engine))?
         .Extract { entry, archive } => {
             let ignores_case: bool = answer(.IgnoresCase { path: t.spec.into.clone() })?
-            try { let _ = call(.ExtractEntry { job: t.op, entry: entry.clone(), to: temp.clone(), ignores_case })? } catch {
+            let .Some(open) = t.archive else { return }
+            try { extract_item(t.op, open, entry, temp, ignores_case)? } catch {
                 Refused { why } => fail Refused { why: "$archive: $why" }
             }
         }
@@ -401,13 +403,13 @@ priv fn Turn.fill(t: Turn, temp: str, how: Fill) needs { monodrive.core.Core } f
 
 /// Makes the item at a hidden name beside `to`, then puts it in place, sending
 /// what it replaces to the Trash first, so nothing partial ever sits at `to`.
-fn Turn.make_here(mut t: Turn, engine: std.sync.Mutex<Engine>, to: str, replacing: Option<Step>, how: Fill) needs { monodrive.core.Core } fails { Refused, Lost } {
+fn Turn.make_here(mut t: Turn, engine: std.sync.Mutex<Engine>, to: str, replacing: Option<Step>, how: Fill) needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Lost } {
     let temp = join(t.spec.into, ".monodrive-${t.op}-${t.index}")
     if id_at(temp) is .Some(_) { fail Refused { why: "$temp: already exists." } }
     t.work.temp = .Some(temp.clone())
     t.before(engine, t.spec.into)?
     let made = try {
-        t.fill(temp, how)?
+        t.fill(engine, temp, how)?
         existing(temp)?
     } catch {
         Lost { kind, why } => {

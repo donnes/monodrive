@@ -33,13 +33,39 @@ test "an archive's folders open as listings, without what can't be extracted lea
     }
 }
 
+priv fn refusal_of(archive: str, into: str, picked: Vec<str>, stamp: Option<str>) -> str needs { core.Core } {
+    try { core.check_extract(archive, into, picked, stamp)?; "" } catch { core.Failure.Said(why) => why, core.Failure.Cancelled => "cancelled" }
+}
+
+test "extracting what was picked needs the archive as it was read, safe names and a folder that isn't the Trash" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let path = "$dir/bundle.zip"
+        std.sys.Fs.write(path, std.enc.base64_decode_vec(std.bytes.of_str(BUNDLE_BYTES).view_of(), .Standard)?)?
+        std.sys.Fs.make_dir_all("$dir/trash/old")?
+        std.sys.Fs.symlink("$dir/trash/old", "$dir/way in")?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 7)
+        provide { ScratchCore(d.desk, 7, dir) } {
+            let stamp: Option<str> = .Some(core.archive_stamp(path)?)
+            assert refusal_of(path, dir, ["docs/file 2.txt"], stamp) == "" && refusal_of(path, dir, [], .None) == ""
+            assert refusal_of(path, dir, ["docs/file 2.txt"], .None).contains("Reopen") && refusal_of(path, dir, ["../escape"], stamp).contains("climbs out")
+            for into in ["$dir/trash", "$dir/trash/x/../old", "$dir/way in"] { assert refusal_of(path, into, [], .None).contains("into the Trash") }
+            assert refusal_of(path, "$dir/trash 2", [], .None) == ""
+            std.sys.write_text(path, "replaced")?
+            assert refusal_of(path, dir, [], stamp).contains("changed")
+        }
+    }
+}
+
 test "an archive says why it won't extract, worst first" {
-    let level = core.Level { stamp: "", listed: 200_000, total: 200_001, refusal: .Some(.TooMany) }
-    assert archive_refusal(level) == "Shows 200000 of its 200001 entries, too many to extract."
-    level.too_large = true
-    assert archive_refusal(level) == "Claims to expand more than 1,100 times its size, as zip bombs do."
-    assert archive_refusal(core.Level { stamp: "", refusal: .Some(.Unextractable(2)) }) == "2 entries can't be extracted, so Extract All won't run."
-    assert archive_refusal(core.Level { stamp: "" }) == ""
+    assert archive_refusal(.Some(.TooMany), 200_000, 200_001, false) == "Shows 200000 of its 200001 entries, too many to extract."
+    assert archive_refusal(.Some(.TooMany), 200_000, 200_001, true) == "Claims to expand more than 1,100 times its size, as zip bombs do."
+    assert archive_refusal(.Some(.Unextractable(2)), 3, 3, false) == "2 entries can't be extracted, so Extract All won't run."
+    assert archive_refusal(.None, 3, 3, false) == ""
 }
 
 test "a date shows the time today and the day before that" {

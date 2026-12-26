@@ -2,48 +2,451 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum ArchivesAsk {
-    Level { path: str, folder: str, sort: monodrive.Order }
-    CheckExtract { archive: str, into: str, entries: Vec<str>, stamp: Option<str> }
+    /// The length of the archive at `path`, then up to `most` of its bytes.
+    Bytes { path: str, at: u64, most: u64 }
+    Seven { path: str, most: u64 }
+    Tar { path: str, packing: Packing, most: u64 }
+    /// Which writing of the file at `path` this is.
+    Stamp { path: str }
+    /// Where each name sorts among them, and what an item of its kind is called.
+    Rank { items: Vec<Pair<str, EntryKind>> }
+    /// What's at each path itself.
+    Members { paths: Vec<str> }
+    /// What's directly in a folder, in no order.
+    Inside { folder: str }
+}
+
+/// Something in a folder, for an archive to hold.
+@derive(std.Json)
+pub struct Member {
+    /// `None` when it isn't UTF-8.
+    name: Option<str>
+    kind: EntryKind
+    size: u64 = 0
+    mode: u32 = 0
+    mtime: i64 = 0
+    /// Where a link leads, or `None` when that isn't UTF-8.
+    target: Option<str> = .None
+    /// Why it couldn't be read, if it couldn't.
+    why: Option<str> = .None
+}
+
+/// What a tar archive is compressed with as a whole.
+@derive(std.Json, Copy, Eq)
+pub enum Packing { None, Gzip, Xz, Zstd, Bzip2 }
+
+/// What an archive is, from its first bytes rather than its name.
+@derive(std.Json, Copy, Eq)
+pub enum ArchiveFormat { Zip, SevenZip, Tar { packing: Packing } }
+
+/// Where an entry's data is, which depends on the format.
+@derive(std.Json, Copy)
+pub enum Held {
+    /// A ZIP entry, which can be read on its own. `offset` is of its local
+    /// header.
+    Zip { deflated: bool, crc: u32, offset: u64, compressed: u64 }
+    /// A 7z or tar entry, by its place in the archive's order.
+    InOrder { index: u64 }
+}
+
+pub struct Archived {
+    /// As the archive stores it, which may not be a safe path.
+    name: str
+    /// Its parts, joined with `/`, or `""` when it isn't a path inside.
+    inside: str
+    /// File, folder or link; never `Other`.
+    kind: EntryKind
+    /// Uncompressed, as the archive says. A link's is its target's length.
+    size: u64
+    modified: Option<i64> = .None
+    mode: Option<u32> = .None
+    /// Why Monodrive won't extract it, or `""`.
+    problem: str = ""
+    held: Held
+}
+
+pub struct Archive {
+    path: str
+    format: ArchiveFormat
+    /// In the order the archive lists them, at most `MOST_ENTRIES`.
+    entries: Vec<Archived>
+    /// How many entries the archive says it has.
+    total: u64
+    length: u64
 }
 
 @derive(std.Json, Copy)
 pub enum Refusal { TooMany, Unextractable(u64), TooLarge }
 
-/// One folder of an archive.
-@derive(std.Json)
-pub struct Level {
-    stamp: str
-    claimed: u64 = 0
-    listed: u64 = 0
-    total: u64 = 0
-    too_large: bool = false
-    refusal: Option<Refusal> = .None
-    /// Why an entry can't be extracted, by its path.
-    problems: Map<str, str> = Map.new<str, str>()
-    entries: Vec<ArchiveEntry> = []
+/// Reading an archive stops after this many entries, so a huge one can't take
+/// the memory of whoever lists it.
+const MOST_ENTRIES: u64 = 200_000
+/// Deflate shrinks data by at most about 1032 to 1. An archive that says it
+/// expands by more reuses its own bytes, as zip bombs do.
+priv const MOST_RATIO: u64 = 1_100
+/// The type bits of a Unix mode, and those of a folder and a link.
+const MODE_TYPE: u32 = 61440
+const MODE_FOLDER: u32 = 16384
+const MODE_LINK: u32 = 40960
+/// Windows' attribute bit that says the top half holds a Unix mode, as 7-Zip on
+/// Unix writes it.
+priv const HAS_UNIX_MODE: u32 = 32768
+
+priv const NO_ENCRYPTED: str = "encrypted, and Monodrive doesn't extract encrypted entries"
+
+priv fn undecodable(method: str) -> str { "compressed with $method, which Monodrive doesn't extract" }
+
+/// The endings of the names Monodrive opens as archives, longest first.
+priv const ARCHIVE_ENDINGS: [str; 12] = [".tar.bz2", ".tar.zst", ".tar.gz", ".tar.xz", ".tbz2", ".tzst", ".tar", ".tbz", ".tgz", ".txz", ".zip", ".7z"]
+
+/// The folder extracting all of the archive called `name` makes when it holds
+/// several items: its name without the extension, as Archive Utility names it,
+/// so "site.tar.gz" makes "site".
+pub fn unpacked_name(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    for ending in ARCHIVE_ENDINGS { if name.len() > ending.len() && lower.ends_with(ending) { return name[0..name.len() - ending.len()].clone() } }
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot == 0 { name.clone() } else { name[0..dot].clone() }
+}
+
+/// `name` with control characters escaped, so it prints on one line.
+pub fn printable(name: str) -> str {
+    let odd = for c in name.chars() { if is_control(c) { break true } } else { false }
+    if !odd { return name.clone() }
+    let out = ""
+    for c in name.chars() {
+        match c {
+            0 => out.push("\\0")
+            9 => out.push("\\t")
+            10 => out.push("\\n")
+            13 => out.push("\\r")
+            34 => out.push("\\\"")
+            39 => out.push("\\'")
+            92 => out.push("\\\\")
+            _ => if is_control(c) { out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 0)}}") } else { std.text.push_char(mut out, c) }
+        }
+    }
+    out
+}
+
+priv fn is_control(c: u32) -> bool { c < 32 || c >= 127 && c < 160 }
+
+/// A name's parts joined with `/`, without empty ones or `.`.
+pub fn inner_path(name: str) -> str {
+    if name == "" || !name.contains("//") && !name.starts_with("/") && !name.starts_with("./") && !name.contains("/.") && name != "." {
+        return if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name.clone() }
+    }
+    let kept: Vec<str> = []
+    for part in name.split("/") { if part != "" && part != "." { kept.push(part.clone()) } }
+    std.text.join(kept, "/")
+}
+
+/// Why a name isn't a path inside the destination, or `""`.
+fn unsafe_name(name: str, inside: str) -> str {
+    if name.starts_with("/") { return "an absolute path, which Monodrive doesn't extract" }
+    if name.contains("\0") { return "a name with a NUL character, which no file name can hold" }
+    if inside == ".." || inside.starts_with("../") || inside.ends_with("/..") || inside.contains("/../") { return "a path that climbs out with .., which Monodrive doesn't extract" }
+    if inside == "" { "an entry without a name" } else { "" }
+}
+
+/// An entry called `name`, whose data `unreadable` says why Monodrive can't
+/// read, if it can't.
+fn archived(name: str, kind: EntryKind, size: u64, modified: Option<i64>, mode: Option<u32>, held: Held, unreadable: str) -> Archived {
+    let inside = inner_path(name)
+    let problem = unsafe_name(name, inside)
+    if problem != "" { return Archived { name: name.clone(), inside: "", kind, size, modified, mode, problem: move problem, held } }
+    Archived { name: name.clone(), inside: move inside, kind, size, modified, mode, problem: unreadable.clone(), held }
+}
+
+/// The bytes of the file at `path` from `at`, and how long it is.
+fn archive_bytes(path: str, at: u64, most: u64) -> Pair<u64, Vec<u8>> needs { Core } fails { Failure } {
+    let answer = Core.ask(.Archives { ask: .Bytes { path: path.clone(), at, most } })?
+    if answer.len() < 8 { fail .Said(UNREADABLE) }
+    Pair { a: std.bytes.load_u64_le(answer.view_of(), 0), b: answer.view_of()[8..].to_vec() }
+}
+
+/// What the archive at `path` holds, by the format its first bytes say.
+/// Nothing is extracted, and nothing is allocated by the sizes it claims. A tar
+/// is read through to its end, which a ZIP or a 7z needn't be.
+pub fn open_archive(path: str) -> Archive needs { Core, std.sys.Clock } fails { Failure } {
+    let start = archive_bytes(path, 0, 264)?
+    match archive_format(start.b.view_of()) {
+        .Zip => read_zip(path, start.a)?
+        .SevenZip => read_seven(path, start.a)?
+        .Tar { packing } => read_tar(path, start.a, packing)?
+    }
+}
+
+/// The format the first bytes of a file say it's in. A ZIP's directory is at its
+/// end, so it's what's left.
+fn archive_format(head: [u8]) -> ArchiveFormat {
+    if std.bytes.starts_with(head, [55, 122, 188, 175, 39, 28]) { return .SevenZip }
+    let packing: Packing = if std.bytes.starts_with(head, [31, 139]) { .Gzip }
+        else if std.bytes.starts_with(head, [253, 55, 122, 88, 90, 0]) { .Xz }
+        else if std.bytes.starts_with(head, [40, 181, 47, 253]) { .Zstd }
+        else if std.bytes.starts_with(head, std.bytes.of_str("BZh")) { .Bzip2 }
+        else if head.len >= 262 && std.bytes.eq(head[257..262], std.bytes.of_str("ustar")) { .None }
+        else { return .Zip }
+    .Tar { packing }
 }
 
 @derive(std.Json)
-pub struct ArchiveEntry { kind: str, size: u64, modified: u64, name: str, inside: str, label: str }
+priv struct SevenItem { name: str, folder: bool, anti: bool, size: u64, modified: Option<i64>, attributes: Option<u32>, encrypted: bool, undecoded: Option<str> }
 
-/// The entries directly in `folder` of the archive at `path`, sorted.
-pub fn archive_level(path: str, folder: str, sort: monodrive.Order) -> Level needs { Core } fails { Failure } {
-    let bytes = Core.ask(.Archives { ask: .Level { path: path.clone(), folder: folder.clone(), sort: sort.clone() } })?
-    let reader = std.bytes.Reader.new(bytes.view_of())
-    let head = reader.u64_le().unwrap_or(0)
-    let level: Level = decoded(reader.take(head).get() ?? { fail .Said(UNREADABLE) })?
-    while !reader.is_empty() {
-        level.entries.push(ArchiveEntry {
-            kind: match reader.u8().unwrap_or(3) { 0u8 => "file", 1u8 => "dir", 2u8 => "link", _ => "other" }
-            size: reader.u64_le().unwrap_or(0), modified: reader.u64_le().unwrap_or(0)
-            name: monodrive.read_string(mut reader), inside: monodrive.read_string(mut reader), label: monodrive.read_string(mut reader)
-        })
+priv fn read_seven(path: str, length: u64) -> Archive needs { Core } fails { Failure } {
+    let found: Pair<u64, Vec<SevenItem>> = read(.Archives { ask: .Seven { path: path.clone(), most: MOST_ENTRIES } })?
+    let entries = Vec.with_capacity<Archived>(found.b.len())
+    for index in 0..found.b.len() {
+        let item = found.b[index]
+        // 7-Zip on Windows separates folders with backslashes.
+        let name = item.name.replace("\\", "/")
+        let attributes = item.attributes ?? 0
+        let mode: Option<u32> = if attributes & HAS_UNIX_MODE != 0 && attributes >> 16 != 0 { .Some(attributes >> 16) } else { .None }
+        let kind: EntryKind = if item.folder { .Dir } else if (mode ?? 0) & MODE_TYPE == MODE_LINK { .Link } else { .File }
+        if item.folder && !name.ends_with("/") { name.push("/") }
+        let unreadable = if item.anti { "a deletion marker, which Monodrive doesn't extract" }
+            else if item.encrypted { NO_ENCRYPTED }
+            else if item.undecoded is .Some(method) { undecodable(method) }
+            else { "" }
+        entries.push(archived(name, kind, item.size, item.modified, mode, .InOrder { index }, unreadable))
+    }
+    Archive { path: path.clone(), format: .SevenZip, entries: move entries, total: found.a, length }
+}
+
+@derive(std.Json, Copy)
+priv enum TarKind { File, Dir, Link, HardLink, Sparse, Special }
+
+@derive(std.Json)
+priv struct TarItem { index: u64, name: str, kind: TarKind, size: u64, target: u64, modified: Option<i64>, mode: Option<u32> }
+
+priv fn read_tar(path: str, length: u64, packing: Packing) -> Archive needs { Core } fails { Failure } {
+    let found: Pair<u64, Vec<TarItem>> = read(.Archives { ask: .Tar { path: path.clone(), packing, most: MOST_ENTRIES } })?
+    let entries = Vec.with_capacity<Archived>(found.b.len())
+    for item in found.b {
+        let (kind, size, what): (EntryKind, u64, str) = match item.kind {
+            .File => (.File, item.size, "")
+            .Dir => (.Dir, 0, "")
+            .Link => (.Link, item.target, "")
+            .HardLink => (.File, 0, "a hard link")
+            .Sparse => (.File, 0, "a sparse file")
+            .Special => (.File, 0, "a device or a pipe")
+        }
+        let name = item.name.clone()
+        if kind == .Dir && !name.ends_with("/") { name.push("/") }
+        entries.push(archived(name, kind, size, item.modified, item.mode, .InOrder { index: item.index }, if what == "" { "" } else { "$what, which Monodrive doesn't extract" }))
+    }
+    Archive { path: path.clone(), format: .Tar { packing }, entries: move entries, total: found.a, length }
+}
+
+/// The bytes all its entries hold once extracted, as the archive says.
+pub fn Archive.claimed(a: Archive) -> u64 {
+    let sum = 0u64
+    for entry in a.entries { sum = sum.saturating_add(entry.size) }
+    sum
+}
+
+/// It claims to expand by more than deflate can. LZMA and zstd can, but only on
+/// data no real archive holds, such as a file of zeros.
+pub fn Archive.too_large(a: Archive) -> bool { a.claimed() > a.length.saturating_mul(MOST_RATIO) }
+
+/// The items extracting all of it makes: its one top-level name, or `""` for all
+/// of it in a folder of its own when there are several, as Archive Utility does,
+/// rather than spilling into the destination. Finder's own archives add
+/// `__MACOSX` beside the one item, for what ZIP can't hold; that doesn't count,
+/// and with one item it stays behind.
+priv fn Archive.everything(a: Archive) -> Vec<str> {
+    let seen = Set.new<str>()
+    let real: Vec<str> = []
+    for entry in a.entries {
+        if entry.inside == "" { continue }
+        let top = entry.inside[0..std.text.find(entry.inside, "/") ?? entry.inside.len()].clone()
+        if seen.insert(top.clone()) && top != "__MACOSX" { real.push(move top) }
+    }
+    if real.len() > 1 { return [""] }
+    if real.is_empty() && !seen.is_empty() { ["__MACOSX"] } else { move real }
+}
+
+/// Whether extracting `items` takes `entry`. A name that isn't a path inside
+/// counts when all of it was asked for, so it refuses the extraction rather than
+/// being skipped.
+priv fn takes(items: Vec<str>, all: bool, entry: Archived) -> bool {
+    if entry.inside == "" { return all }
+    for item in items { if item == "" || within(entry.inside, item) { return true } }
+    false
+}
+
+/// Why extracting all of it would be refused, whatever the destination.
+pub fn Archive.refusal(a: Archive) -> Option<Refusal> {
+    if a.total > a.entries.len() { return .Some(.TooMany) }
+    let items = a.everything()
+    let count = 0u64
+    for entry in a.entries { if entry.problem != "" && takes(items, true, entry) { count += 1 } }
+    if count > 0 { return .Some(.Unextractable(count)) }
+    if a.too_large() { .Some(.TooLarge) } else { .None }
+}
+
+/// The items extracting `selected` makes in the destination, as entry names: one
+/// per selected entry or folder, or what `everything` says when none is. Refuses
+/// the whole extraction when the archive has more entries than Monodrive reads,
+/// when an entry it takes can't be extracted, when it needs more than the `free`
+/// bytes, or when the archive claims to expand by more than deflate can.
+pub fn Archive.plan(a: Archive, selected: Vec<str>, free: Option<u64>) -> Vec<str> fails { Failure } {
+    if a.total > a.entries.len() { fail .Said("${a.path}: has ${a.total} entries, and Monodrive extracts archives of up to $MOST_ENTRIES.") }
+    let items: Vec<str> = if selected.is_empty() { a.everything() } else { [] }
+    if !selected.is_empty() {
+        let wanted: Vec<str> = []
+        for name in selected {
+            let want = inner_path(name)
+            let there = want != "" && (for entry in a.entries { if entry.inside != "" && within(entry.inside, want) { break true } } else { false })
+            if !there { fail .Said("${a.path}: has no entry ${printable(name)}.") }
+            wanted.push(move want)
+        }
+        // One inside another comes out with it.
+        for want in wanted {
+            let held = for other in wanted { if want != other && within(want, other) { break true } } else { false }
+            if !held && !items.contains(want) { items.push(want.clone()) }
+        }
+    }
+    let bytes = 0u64
+    let problems: Vec<str> = []
+    let more = 0u64
+    for entry in a.entries {
+        if !takes(items, selected.is_empty(), entry) { continue }
+        bytes = bytes.saturating_add(entry.size)
+        if entry.problem == "" { continue }
+        if problems.len() < 5 { problems.push("${printable(entry.name)} is ${entry.problem}.") } else { more += 1 }
+    }
+    if !problems.is_empty() {
+        if more > 0 { problems.push("And $more more.") }
+        fail .Said("Nothing was extracted from ${a.path}:\n${std.text.join(problems, "\n")}")
+    }
+    if free is .Some(room) && bytes > room { fail .Said("${a.path}: needs $bytes bytes once extracted, more than the $room free there.") }
+    if a.too_large() {
+        fail .Said("${a.path}: claims to expand from ${a.length} to ${a.claimed()} bytes, more than $MOST_RATIO times its size, as zip bombs do. Nothing was extracted.")
+    }
+    move items
+}
+
+/// One folder of an archive.
+pub struct Level {
+    entries: Vec<ArchiveEntry> = []
+    /// Why Monodrive won't extract an entry, by its path in `entries`.
+    problems: Map<str, str> = Map.new<str, str>()
+}
+
+pub struct ArchiveEntry { name: str, inside: str, kind: EntryKind, size: u64, modified: u64, label: str = "" }
+
+/// The entries and folders directly in `folder`, as a folder on the disk lists:
+/// a folder the archive only implies by its entries' names is there too. No two
+/// have the same path. A name that isn't a path inside shows whole at the top,
+/// and can't be opened.
+pub fn Archive.level(a: Archive, folder: str) -> Level {
+    let level = Level {}
+    let known = Map.new<str, u64>()
+    let from = if folder == "" { 0u64 } else { folder.len() + 1 }
+    for entry in a.entries {
+        let own = true
+        let (name, inside, kind): (str, str, EntryKind) = if entry.inside == "" {
+            if folder != "" { continue }
+            let name = printable(entry.name).replace("/", ":")
+            (name.clone(), name, EntryKind.Other)
+        } else {
+            if entry.inside.len() <= from || folder != "" && !within(entry.inside, folder) { continue }
+            let end = std.text.find_from(entry.inside, "/", from) ?? entry.inside.len()
+            own = end == entry.inside.len()
+            (printable(entry.inside[from..end].clone()), entry.inside[0..end].clone(), if own { entry.kind } else { EntryKind.Dir })
+        }
+        if own && entry.problem != "" { level.problems.insert(inside.clone(), entry.problem.clone()) }
+        let row = ArchiveEntry { name, inside: inside.clone(), kind, size: if kind == .Dir { 0 } else { entry.size }, modified: std.num.max(entry.modified ?? 0, 0).to_u64() }
+        if known.lookup(inside) is .Some(at) {
+            // A folder's own entry has its time; one it implies has none.
+            if own { level.entries[at] = row }
+            continue
+        }
+        known.insert(inside, level.entries.len())
+        level.entries.push(row)
     }
     move level
+}
+
+@derive(std.Json)
+priv struct Ranked { rank: u64, label: str }
+
+/// Orders `entries` as a folder's are, and says what each is.
+pub fn sorted_level(mut entries: Vec<ArchiveEntry>, sort: monodrive.Order) needs { Core } fails { Failure } {
+    let items = Vec.with_capacity<Pair<str, EntryKind>>(entries.len())
+    for entry in entries { items.push(Pair { a: entry.name.clone(), b: entry.kind }) }
+    let ranks: Vec<Ranked> = read(.Archives { ask: .Rank { items } })?
+    if ranks.len() != entries.len() { fail .Said(UNREADABLE) }
+    let order: Vec<u64> = []
+    for i in 0..ranks.len() { order.push(i); entries[i].label = ranks[i].label.clone() }
+    order.sort_by { (x: u64, y: u64) -> std.Ordering =>
+        let a = entries[x]
+        let b = entries[y]
+        if sort.folders_first && (a.kind == .Dir) != (b.kind == .Dir) { return if a.kind == .Dir { .Less } else { .Greater } }
+        let first = match sort.by {
+            "modified" => a.modified.cmp(b.modified)
+            "size" => (if a.kind == .File { a.size } else { 0 }).cmp(if b.kind == .File { b.size } else { 0 })
+            "kind" => a.label.cmp(b.label)
+            _ => std.Ordering.Equal
+        }
+        let how = first.then(ranks[x].rank.cmp(ranks[y].rank))
+        if sort.descending { how.reverse() } else { how }
+    }
+    let sorted = Vec.with_capacity<ArchiveEntry>(entries.len())
+    for i in order { sorted.push(entries[i].clone()) }
+    entries = move sorted
+}
+
+/// Which writing of the archive at `path` this is.
+pub fn archive_stamp(path: str) -> str needs { Core } fails { Failure } { read(.Archives { ask: .Stamp { path: path.clone() } })? }
+
+/// Refuses what opening would show a privacy prompt for.
+fn may_open(path: str) needs { Core } fails { Failure } {
+    if !path.starts_with("/") { fail .Said("$path: paths must be absolute.") }
+    if needs_consent(path)? { fail .Said("Open this folder to grant access first.") }
+}
+
+/// An archive as a page shows it, and which writing of it was read.
+pub fn archive_page(path: str, folder: str) -> (Archive, Level, str) needs { Core, std.sys.Clock } fails { Failure } {
+    may_open(path)?
+    let inside = inner_path(folder)
+    if folder != "" {
+        let why = unsafe_name(folder, inside)
+        if why != "" { fail .Said(why) }
+    }
+    let stamp = archive_stamp(path)?
+    let open = open_archive(path)?
+    if archive_stamp(path)? != stamp { fail .Said("$path changed while it was being read.") }
+    let level = open.level(inside)
+    if level.entries.is_empty() && inside != "" {
+        let cut = std.text.rfind(inside, "/") ?? 0
+        let above = open.level(inside[0..cut])
+        let there = for entry in above.entries { if entry.inside == inside && entry.kind == .Dir { break true } } else { false }
+        if !there || above.problems.contains(inside) { fail .Said("${printable(inside)} isn’t a folder in the archive.") }
+    }
+    (move open, move level, move stamp)
 }
 
 /// Refuses to extract `entries`, or all of an archive when it names none, where
 /// or as the window can't. What was picked from a page needs that page's stamp.
 pub fn check_extract(archive: str, into: str, entries: Vec<str>, stamp: Option<str>) needs { Core } fails { Failure } {
-    let _: Option<bool> = read(.Archives { ask: .CheckExtract { archive: archive.clone(), into: into.clone(), entries: entries.clone(), stamp: stamp.clone() } })?
+    may_open(archive)?
+    may_open(into)?
+    if in_trash(into, env()?.trash)? { fail .Said("Nothing is extracted into the Trash.") }
+    if stamp is .Some(expected) {
+        if archive_stamp(archive)? != expected { fail .Said("$archive changed. Reopen the archive before extracting.") }
+    } else if !entries.is_empty() { fail .Said("Reopen the archive before extracting selected items.") }
+    for entry in entries {
+        let why = unsafe_name(entry, inner_path(entry))
+        if why != "" { fail .Said(why) }
+    }
+}
+
+/// Whether `path` is in the Trash by its name, or by what its links lead to.
+priv fn in_trash(path: str, trash: str) -> bool needs { Core } fails { Failure } {
+    if trash == "" { return false }
+    if within(std.path.normalize(path), std.path.normalize(trash)) { return true }
+    let real = canonical([path.clone(), trash.clone()])?
+    real[0] is .Ok { path: a } && real[1] is .Ok { path: b } && within(a, b)
 }

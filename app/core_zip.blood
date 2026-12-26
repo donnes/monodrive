@@ -1,0 +1,354 @@
+namespace monodrive.core
+
+/// The signatures of a ZIP's records: the end of its central directory, the
+/// ZIP64 one, what says where that is, a directory entry, and the header before
+/// an entry's data.
+priv const END: u32 = 0x06054b50
+priv const END64: u32 = 0x06064b50
+priv const LOCATOR: u32 = 0x07064b50
+priv const CENTRAL: u32 = 0x02014b50
+priv const LOCAL: u32 = 0x04034b50
+priv const FULL16: u64 = 0xFFFF
+priv const FULL32: u64 = 0xFFFF_FFFF
+/// Extra fields: sizes past 4 GiB, and a time to the second in UTC.
+priv const ZIP64: u16 = 1
+priv const TIMESTAMP: u16 = 0x5455
+
+/// Where the central directory is, and how many entries it lists.
+priv struct End { entries: u64, size: u64, offset: u64 }
+
+priv fn u16_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u16_le(bytes, at).to_u64() }
+priv fn u32_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }
+
+/// Finds the end of central directory record, and the ZIP64 one after it when
+/// the archive needs one.
+priv fn find_end(path: str, length: u64) -> End needs { Core } fails { Failure } {
+    let from = length.saturating_sub(22 + FULL16)
+    let tail = archive_bytes(path, from, 22 + FULL16)?.b
+    let bytes = tail.view_of()
+    let found: Option<u64> = if bytes.len < 22 { .None } else {
+        let left = bytes.len - 21
+        while left > 0 {
+            left -= 1
+            if bytes[left] == 'P' && std.bytes.load_u32_le(bytes, left) == END && left + 22 + u16_at(bytes, left + 20) <= bytes.len { break }
+            if left == 0 { left = bytes.len; break }
+        }
+        if left == bytes.len { .None } else { .Some(left) }
+    }
+    let at = found ?? { fail .Said("$path: isn't a ZIP archive.") }
+    let disks = u32_at(bytes, at + 4)
+    let end = End { entries: u16_at(bytes, at + 10), size: u32_at(bytes, at + 12), offset: u32_at(bytes, at + 16) }
+    if end.entries == FULL16 || end.size == FULL32 || end.offset == FULL32 {
+        if from + at < 20 { fail .Said("$path: isn't a ZIP archive.") }
+        let locator = archive_bytes(path, from + at - 20, 20)?.b
+        if locator.len() == 20 && std.bytes.load_u32_le(locator.view_of(), 0) == LOCATOR {
+            let record = archive_bytes(path, std.bytes.load_u64_le(locator.view_of(), 8), 56)?.b
+            let wide = record.view_of()
+            if wide.len < 56 || std.bytes.load_u32_le(wide, 0) != END64 { fail .Said("$path: its ZIP64 record is missing.") }
+            disks = u32_at(wide, 16) | u32_at(wide, 20)
+            end = End { entries: std.bytes.load_u64_le(wide, 32), size: std.bytes.load_u64_le(wide, 40), offset: std.bytes.load_u64_le(wide, 48) }
+        }
+    }
+    if disks != 0 { fail .Said("$path: is split across several files, which Monodrive doesn't read.") }
+    if end.size > length || end.offset > length - end.size { fail .Said("$path: isn't a whole ZIP archive: its directory is past its end.") }
+    end
+}
+
+/// A file read a stretch at a time, front to back.
+priv struct Stretch { path: str, bytes: Vec<u8> = [], used: u64 = 0, next: u64 }
+
+/// How much of a directory is read at once.
+priv const STRETCH: u64 = 4 << 20
+
+/// Has at least `count` bytes ready from `used`.
+priv fn Stretch.ready(mut s: Stretch, count: u64) needs { Core } fails { Failure } {
+    if s.bytes.len() - s.used >= count { return }
+    let more = archive_bytes(s.path, s.next, std.num.max(STRETCH, count))?.b
+    s.next += more.len()
+    let kept = s.bytes.view_of()[s.used..].to_vec()
+    kept.append_move(move more)
+    s.bytes = move kept
+    s.used = 0
+    if s.bytes.len() < count { fail .Said("${s.path}: isn't a whole ZIP archive: failed to fill whole buffer") }
+}
+
+fn read_zip(path: str, length: u64) -> Archive needs { Core, std.sys.Clock } fails { Failure } {
+    let end = find_end(path, length)?
+    let from = Stretch { path: path.clone(), next: end.offset }
+    let entries: Vec<Archived> = []
+    let times = DosTimes {}
+    for _ in 0..std.num.min(end.entries, MOST_ENTRIES) {
+        from.ready(46)?
+        if std.bytes.load_u32_le(from.bytes.view_of(), from.used) != CENTRAL { fail .Said("$path: isn't a whole ZIP archive: an entry is damaged") }
+        let fixed = from.bytes.view_of()[from.used..]
+        let whole = 46 + u16_at(fixed, 28) + u16_at(fixed, 30) + u16_at(fixed, 32)
+        from.ready(whole)?
+        entries.push(directory_entry(from.bytes.view_of()[from.used..from.used + whole], mut times))
+        from.used += whole
+    }
+    Archive { path: path.clone(), format: .Zip, entries: move entries, total: end.entries, length }
+}
+
+/// One central directory entry.
+priv fn directory_entry(bytes: [u8], mut times: DosTimes) -> Archived needs { std.sys.Clock } {
+    let (size, compressed, offset) = (u32_at(bytes, 24), u32_at(bytes, 20), u32_at(bytes, 42))
+    let name_end = 46 + u16_at(bytes, 28)
+    let extra_end = name_end + u16_at(bytes, 30)
+    let stamp: Option<i64> = .None
+    let at = name_end
+    while at + 4 <= extra_end {
+        let (id, len) = (std.bytes.load_u16_le(bytes, at), u16_at(bytes, at + 2))
+        at += 4
+        if at + len > extra_end { break }
+        if id == ZIP64 {
+            // Only the fields the header left at their maximum, in order.
+            let field = at
+            if size == FULL32 && field + 8 <= at + len { size = std.bytes.load_u64_le(bytes, field); field += 8 }
+            if compressed == FULL32 && field + 8 <= at + len { compressed = std.bytes.load_u64_le(bytes, field); field += 8 }
+            if offset == FULL32 && field + 8 <= at + len { offset = std.bytes.load_u64_le(bytes, field) }
+        }
+        if id == TIMESTAMP && len >= 5 && bytes[at] & 1 != 0 { stamp = .Some(std.bytes.load_i32_le(bytes, at + 1).to_i64()) }
+        at += len
+    }
+    let name = std.text.from_utf8_lossy(bytes[46..name_end])
+    let external = std.bytes.load_u32_le(bytes, 38)
+    // Made on Unix or macOS: the mode is in the top half.
+    let maker = bytes[5]
+    let mode: Option<u32> = if (maker == 3 || maker == 19) && external >> 16 != 0 { .Some(external >> 16) } else { .None }
+    let format = (mode ?? 0) & MODE_TYPE
+    let kind: EntryKind = if name.ends_with("/") || format == MODE_FOLDER || mode is .None && external & 16 != 0 { .Dir }
+        else if format == MODE_LINK { .Link }
+        else { .File }
+    let method = u16_at(bytes, 10)
+    let unreadable = if u16_at(bytes, 8) & 1 != 0 { NO_ENCRYPTED } else if method == 0 || method == 8 || kind == .Dir { "" } else {
+        undecodable(match method { 9 => "Deflate64", 12 => "bzip2", 14 => "LZMA", 93 => "Zstandard", 95 => "XZ", 98 => "PPMd", _ => "method $method" })
+    }
+    let modified = if stamp.is_some() { stamp } else { times.seconds(u16_at(bytes, 14).to_i64(), u16_at(bytes, 12).to_i64()) }
+    archived(name, kind, size, modified, mode, .Zip { deflated: method == 8, crc: std.bytes.load_u32_le(bytes, 16), offset, compressed }, unreadable)
+}
+
+priv const DAY: i64 = 86_400
+
+/// DOS dates and times, which ZIP keeps in local time, as seconds since 1970.
+/// Entries come in stretches of about one time, whose shift from UTC is kept.
+priv struct DosTimes { quarter: i64 = -1, shift: Option<i64> = .None }
+
+priv fn DosTimes.seconds(mut t: DosTimes, date: i64, time: i64) -> Option<i64> needs { std.sys.Clock } {
+    let (year, month, day) = (1980 + (date >> 9), date >> 5 & 15, date & 31)
+    let (hour, minute, second) = (time >> 11, time >> 5 & 63, (time & 31) * 2)
+    if day < 1 || hour > 23 || minute > 59 || second > 59 { return .None }
+    let first = std.time.Date { year: year.to_i32(), month: std.time.Month.check(month.to_u8()) ?? { return .None }, day: 1 }
+    let days = std.time.days_from_civil(first) + day - 1
+    if std.time.civil_from_days(days).month != first.month { return .None }
+    let wall = days * DAY + hour * 3600 + minute * 60 + second
+    if t.quarter != wall / 900 {
+        t.quarter = wall / 900
+        t.shift = if monodrive.from_wall(t.quarter * 900) is .Some(at) { .Some(t.quarter * 900 - at) } else { .None }
+    }
+    if t.shift is .Some(shift) { .Some(wall - shift) } else { .None }
+}
+
+/// `seconds` as a DOS time and date in local time, in the order headers hold
+/// them; 1980 for what it can't hold.
+priv fn dos_time(seconds: i64) -> u32 needs { std.sys.Clock } {
+    let wall = monodrive.wall_clock(seconds)
+    let days = if wall >= 0 { wall / DAY } else { (wall + 1) / DAY - 1 }
+    let date = std.time.civil_from_days(days)
+    if date.year < 1980 || date.year > 2107 { return 0x210000 }
+    let left = wall - days * DAY
+    let time = left / 3600 << 11 | left / 60 % 60 << 5 | left % 60 / 2
+    let day = (date.year.to_i64() - 1980) << 9 | date.month.to_i64() << 5 | date.day.to_i64()
+    (day << 16 | time).to_u32()
+}
+
+/// Something to put in a new archive, in the order it lists them.
+@derive(std.Json)
+pub struct ArchiveItem {
+    /// Folders' end in `/`.
+    name: str
+    path: str
+    /// Type and permission bits, as `st_mode` holds them.
+    mode: u32
+    mtime: i64
+    body: ItemBody
+}
+
+@derive(std.Json)
+pub enum ItemBody {
+    Dir
+    Link { target: str }
+    /// `deflate` unless its format is compressed already.
+    File { len: u64, deflate: bool }
+}
+
+/// How a file's data went into a ZIP.
+@derive(std.Json, Copy)
+pub struct PackedFile { crc: u32, size: u64, deflated: bool }
+
+/// From this size a file's local header holds ZIP64 sizes. Deflate can grow
+/// incompressible data by a few bytes per 16 KiB, so this leaves room for that
+/// under 4 GiB.
+priv const LARGE: u64 = 0xFF00_0000
+
+/// What an entry's headers say.
+priv struct Header { item: ArchiveItem, method: u16, crc: u32, compressed: u64, size: u64, offset: u64, time: u32, large: bool }
+
+/// The ZIP version a reader needs: 4.5 for ZIP64, 2.0 for deflate and folders.
+priv fn needed(zip64: bool) -> u16 { if zip64 { 45 } else { 20 } }
+
+/// The modification time to the second, where it fits.
+priv fn push_timestamp(mut out: std.bytes.Bytes, mtime: i64) {
+    if mtime < -2_147_483_648 || mtime > 2_147_483_647 { return }
+    out.push_u16_le(TIMESTAMP)
+    out.push_u16_le(5)
+    out.push_byte(1)
+    out.push_u32_le((mtime & 0xFFFF_FFFF).to_u32())
+}
+
+/// The fields both an entry's headers share, from the version a reader needs to
+/// the length of its extra fields.
+priv fn Header.push_shared(h: Header, mut out: std.bytes.Bytes, zip64: bool, compressed: u64, size: u64, extra: u64) {
+    out.push_u16_le(needed(zip64))
+    // Marks a name that isn't ASCII as UTF-8, which every name here is.
+    out.push_u16_le(if std.bytes.is_ascii(h.item.name) { 0 } else { 1 << 11 })
+    out.push_u16_le(h.method)
+    out.push_u32_le(h.time)
+    out.push_u32_le(h.crc)
+    out.push_u32_le(compressed.to_u32())
+    out.push_u32_le(size.to_u32())
+    out.push_u16_le(h.item.name.len().to_u16())
+    out.push_u16_le(extra.to_u16())
+}
+
+/// The header before an entry's data, and a link's target, which is its data.
+priv fn Header.local(h: Header) -> Vec<u8> {
+    let extra = std.bytes.Bytes.new()
+    push_timestamp(mut extra, h.item.mtime)
+    if h.large {
+        extra.push_u16_le(ZIP64)
+        extra.push_u16_le(16)
+        extra.push_u64_le(h.size)
+        extra.push_u64_le(h.compressed)
+    }
+    let out = std.bytes.Bytes.with_capacity(30 + h.item.name.len() + extra.len())
+    out.push_u32_le(LOCAL)
+    h.push_shared(mut out, h.large, if h.large { FULL32 } else { h.compressed }, if h.large { FULL32 } else { h.size }, extra.len())
+    out.push_str(h.item.name)
+    out.push_bytes(extra.view_of())
+    if h.item.body is .Link { target } { out.push_str(target) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// An entry in the directory at the archive's end.
+priv fn Header.push_central(h: Header, mut out: std.bytes.Bytes) {
+    let wide: Vec<u64> = []
+    if h.large || h.size >= FULL32 { wide.push(h.size) }
+    if h.large || h.compressed >= FULL32 { wide.push(h.compressed) }
+    if h.offset >= FULL32 { wide.push(h.offset) }
+    let extra = std.bytes.Bytes.new()
+    push_timestamp(mut extra, h.item.mtime)
+    if !wide.is_empty() {
+        extra.push_u16_le(ZIP64)
+        extra.push_u16_le((wide.len() * 8).to_u16())
+        for value in wide { extra.push_u64_le(value) }
+    }
+    out.push_u32_le(CENTRAL)
+    // Made on Unix, so readers take the mode from the top half.
+    out.push_u16_le(3 << 8 | needed(true))
+    h.push_shared(mut out, !wide.is_empty(), if h.large { FULL32 } else { std.num.min(h.compressed, FULL32) }, if h.large { FULL32 } else { std.num.min(h.size, FULL32) }, extra.len())
+    // Comment length, disk, internal attributes.
+    out.push_bytes([0, 0, 0, 0, 0, 0])
+    out.push_u32_le(h.item.mode << 16 | (if h.item.name.ends_with("/") { 16u32 } else { 0 }))
+    out.push_u32_le(std.num.min(h.offset, FULL32).to_u32())
+    out.push_str(h.item.name)
+    out.push_bytes(extra.view_of())
+}
+
+/// The directory after the last entry, which starts at `start`.
+priv fn central_directory(headers: Vec<Header>, start: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(headers.len() * 96)
+    for header in headers { header.push_central(mut out) }
+    let (count, size) = (headers.len(), out.len())
+    let wide = count >= FULL16 || size >= FULL32 || start >= FULL32
+    if wide {
+        out.push_u32_le(END64)
+        out.push_u64_le(44)
+        out.push_u16_le(3 << 8 | needed(true))
+        out.push_u16_le(needed(true))
+        out.push_u64_le(0)
+        for value in [count, count, size, start] { out.push_u64_le(value) }
+        out.push_u32_le(LOCATOR)
+        out.push_u32_le(0)
+        out.push_u64_le(start + size)
+        out.push_u32_le(1)
+    }
+    out.push_u32_le(END)
+    out.push_u32_le(0)
+    for _ in 0..2u64 { out.push_u16_le(if wide { FULL16.to_u16() } else { count.to_u16() }) }
+    out.push_u32_le(if wide { FULL32.to_u32() } else { size.to_u32() })
+    out.push_u32_le(if wide { FULL32.to_u32() } else { start.to_u32() })
+    out.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A new ZIP's headers, while its files' data goes in.
+pub struct ZipPlan { headers: Vec<Header> = [] }
+
+/// What Rust writes next: `gap` bytes to fill in later, then a file.
+@derive(std.Json)
+pub struct ZipPart { gap: u64, file: Option<ZipSource> }
+
+@derive(std.Json)
+pub struct ZipSource { path: str, len: u64, deflate: bool }
+
+pub fn ZipPlan.new(items: Vec<ArchiveItem>) -> ZipPlan needs { std.sys.Clock } {
+    let plan = ZipPlan {}
+    for item in items {
+        let (size, crc): (u64, u32) = match item.body {
+            .Dir => (0, 0)
+            .Link { target } => (target.len(), std.hash.crc32(target))
+            .File { len, .. } => (len, 0)
+        }
+        let compressed = if item.body is .Link { .. } { size } else { 0 }
+        plan.headers.push(Header { item: item.clone(), method: 0, crc, compressed, size, offset: 0, time: dos_time(item.mtime), large: size >= LARGE })
+    }
+    move plan
+}
+
+pub fn ZipPlan.parts(plan: ZipPlan) -> Vec<ZipPart> {
+    let parts: Vec<ZipPart> = []
+    for header in plan.headers {
+        let file: Option<ZipSource> = if header.item.body is .File { len, deflate } { .Some(ZipSource { path: header.item.path.clone(), len, deflate }) } else { .None }
+        parts.push(ZipPart { gap: header.local().len(), file })
+    }
+    move parts
+}
+
+/// Where each header goes and how long it is, with the bytes of them all, once
+/// the files are written as `packed` says.
+pub fn ZipPlan.headers_for(mut plan: ZipPlan, packed: Vec<PackedFile>) -> (Vec<Pair<u64, u64>>, Vec<u8>) fails { Failure } {
+    let places: Vec<Pair<u64, u64>> = []
+    let bytes = std.bytes.Bytes.new()
+    let (at, next) = (0u64, 0u64)
+    for header in mut plan.headers {
+        header.offset = at
+        if header.item.body is .File { .. } {
+            if next >= packed.len() { fail .Said(UNREADABLE) }
+            let file = packed[next]
+            next += 1
+            if !header.large && file.size > FULL32 { fail .Said("${header.item.path}: grew past 4 GiB while it was compressed.") }
+            header.crc = file.crc
+            header.compressed = file.size
+            header.method = if file.deflated { 8 } else { 0 }
+            at += file.size
+        }
+        let local = header.local()
+        places.push(Pair { a: header.offset, b: local.len() })
+        at += local.len()
+        bytes.push_bytes(local.view_of())
+    }
+    let end = central_directory(plan.headers, at)
+    places.push(Pair { a: at, b: end.len() })
+    bytes.push_bytes(end.view_of())
+    (move places, std.bytes.Bytes.into_vec(move bytes))
+}

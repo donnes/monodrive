@@ -1,0 +1,50 @@
+namespace monodrive.owner
+
+/// Archives no tool of ours makes: names and links that lead out, two entries at one
+/// path, entries inside a file, entries that can't be read, and old spellings.
+priv const ODD: str = "UEsDBBQAAAAIAABg4VIDimKsBgAAADIAAAALAAAALi9vL2EgYi50eHSrqCAVAABQSwMEFAAACAgAwBN8Uqwqk9gEAAAAAgAAABYAAABvLy/DqS/wn46JICJxIiAncycudHh0y8gEAFBLAwQUAAAACAAAYOFSAAAAAAIAAAAAAAAACgAAAG8vbmV3CmxpbmUDAFBLAwQUAAAACAAAYOFSQnXdgQQAAAACAAAABwAAAG8vcm8vaW4rygcAUEsDBBQAAAAIAABg4VIAAAAAAgAAAAAAAAAFAAAAby9yby8DAFBLAwQUAAAACAAAYOFSbudo9wkAAAAHAAAABgAAAG8vdG8gYUtUSNIrqSgBAFBLAwQUAAAACAAAYOFSnf8JbAMAAAABAAAADgAAAF9fTUFDT1NYL28vLl9hKwIAUEsBAhQDFAAAAAgAAGDhUgOKYqwGAAAAMgAAAAsAAAAAAAAAAAAAAKSBAAAAAC4vby9hIGIudHh0UEsBAhQDFAAACAgAwBN8Uqwqk9gEAAAAAgAAABYAAAAAAAAAAAAAAO2BLwAAAG8vL8OpL/CfjokgInEiICdzJy50eHRQSwECFAMUAAAACAAAYOFSAAAAAAIAAAAAAAAACgAAAAAAAAAAAAAApIFnAAAAby9uZXcKbGluZVBLAQIUAxQAAAAIAABg4VJCdd2BBAAAAAIAAAAHAAAAAAAAAAAAAACkgZEAAABvL3JvL2luUEsBAhQDFAAAAAgAAGDhUgAAAAACAAAAAAAAAAUAAAAAAAAAAAAAAG1BugAAAG8vcm8vUEsBAhQDFAAAAAgAAGDhUm7naPcJAAAABwAAAAYAAAAAAAAAAAAAAP+h3wAAAG8vdG8gYVBLAQIUAxQAAAAIAABg4VKd/wlsAwAAAAEAAAAOAAAAAAAAAAAAAACkgQwBAABfX01BQ09TWC9vLy5fYVBLBQYAAAAABwAHAI0BAAA7AQAAAAA="
+priv const CLIMB: str = "UEsDBBQAAAAIAABg4VJDvrfoAwAAAAEAAAADAAAAby9hSwQAUEsDBBQAAAAIAABg4VI+am3yAwAAAAEAAAAFAAAALi4vdXArBQBQSwMEFAAAAAgAAGDhUj5qbfIDAAAAAQAAAAQAAAAvYWJzKwUAUEsDBBQAAAAIAABg4VI+am3yAwAAAAEAAAAJAAAAby8BYy8uLi94KwUAUEsDBBQAAAAIAABg4VIAAAAAAgAAAAAAAAACAAAALi8DAFBLAQIUAxQAAAAIAABg4VJDvrfoAwAAAAEAAAADAAAAAAAAAAAAAACkgQAAAABvL2FQSwECFAMUAAAACAAAYOFSPmpt8gMAAAABAAAABQAAAAAAAAAAAAAApIEkAAAALi4vdXBQSwECFAMUAAAACAAAYOFSPmpt8gMAAAABAAAABAAAAAAAAAAAAAAApIFKAAAAL2Fic1BLAQIUAxQAAAAIAABg4VI+am3yAwAAAAEAAAAJAAAAAAAAAAAAAACkgW8AAABvLwFjLy4uL3hQSwECFAMUAAAACAAAYOFSAAAAAAIAAAAAAAAAAgAAAAAAAAAAAAAA7UGZAAAALi9QSwUGAAAAAAUABQD9AAAAuwAAAAAA"
+priv const LINK: str = "UEsDBBQAAAAIAABg4VJDvrfoAwAAAAEAAAADAAAAby9hSwQAUEsDBBQAAAAIAABg4VKoMyVCCQAAAAcAAAADAAAAby9s09PT19PTrwAAUEsDBBQAAAAIAABg4VKvd9JiAwAAAAEAAAADAAAAby96qwIAUEsBAhQDFAAAAAgAAGDhUkO+t+gDAAAAAQAAAAMAAAAAAAAAAAAAAKSBAAAAAG8vYVBLAQIUAxQAAAAIAABg4VKoMyVCCQAAAAcAAAADAAAAAAAAAAAAAAD/oSQAAABvL2xQSwECFAMUAAAACAAAYOFSr3fSYgMAAAABAAAAAwAAAAAAAAAAAAAApIFOAAAAby96UEsFBgAAAAADAAMAkwAAAHIAAAAAAA=="
+priv const TWICE: str = "UEsDBBQAAAgIAABg4VK379yDAwAAAAEAAAAEAAAAby/DqTMEAFBLAwQUAAAICAAAYOFSDb7VGgMAAAABAAAABQAAAG8vZcyBMwIAUEsDBBQAAAAIAABg4VK379yDAwAAAAEAAAADAAAAby9BMwQAUEsDBBQAAAAIAABg4VK379yDAwAAAAEAAAABAAAAcDMEAFBLAQIUAxQAAAgIAABg4VK379yDAwAAAAEAAAAEAAAAAAAAAAAAAACkgQAAAABvL8OpUEsBAhQDFAAACAgAAGDhUg2+1RoDAAAAAQAAAAUAAAAAAAAAAAAAAKSBJQAAAG8vZcyBUEsBAhQDFAAAAAgAAGDhUrfv3IMDAAAAAQAAAAMAAAAAAAAAAAAAAKSBSwAAAG8vQVBLAQIUAxQAAAAIAABg4VK379yDAwAAAAEAAAABAAAAAAAAAAAAAACkgW8AAABwUEsFBgAAAAAEAAQAxQAAAJEAAAAAAA=="
+priv const INSIDE: str = "UEsDBBQAAAAIAABg4VK379yDAwAAAAEAAAADAAAAby9hMwQAUEsDBBQAAAAIAABg4VINvtUaAwAAAAEAAAAFAAAAby9hL2IzAgBQSwMEFAAAAAgAAGDhUv7CBpYDAAAAAQAAAAMAAABvL2PLAQBQSwMEFAAAAAgAAGDhUg2+1RoDAAAAAQAAAAcAAABvL2MvZC9lMwIAUEsDBBQAAAAIAABg4VKsPGOUBQAAAAMAAAADAAAAdG9wy9dPBABQSwECFAMUAAAACAAAYOFSt+/cgwMAAAABAAAAAwAAAAAAAAAAAAAApIEAAAAAby9hUEsBAhQDFAAAAAgAAGDhUg2+1RoDAAAAAQAAAAUAAAAAAAAAAAAAAKSBJAAAAG8vYS9iUEsBAhQDFAAAAAgAAGDhUv7CBpYDAAAAAQAAAAMAAAAAAAAAAAAAAP+hSgAAAG8vY1BLAQIUAxQAAAAIAABg4VINvtUaAwAAAAEAAAAHAAAAAAAAAAAAAACkgW4AAABvL2MvZC9lUEsBAhQDFAAAAAgAAGDhUqw8Y5QFAAAAAwAAAAMAAAAAAAAAAAAAAP+hlgAAAHRvcFBLBQYAAAAABQAFAPsAAAC8AAAAAAA="
+priv const BAD: str = "UEsDBBQAAAAIAABg4VK379yDAwAAAAEAAAABAAAAczMEAFBLAwQUAAAACAAAYOFSDb7VGgMAAAABAAAAAQAAAG0zAgBQSwMEFAAAAAgAAGDhUpuO0m0DAAAAAQAAAAEAAABjMwYAUEsDBBQAAAAIAABg4VI4G7bzAwAAAAEAAAACAAAAb2szAQBQSwECFAMUAAEACAAAYOFSt+/cgwMAAAABAAAAAQAAAAAAAAAAAAAApIEAAAAAc1BLAQIUAxQAAAAOAABg4VINvtUaAwAAAAEAAAABAAAAAAAAAAAAAACkgSIAAABtUEsBAhQDFAAAAAgAAGDhUpqO0m0DAAAAAQAAAAEAAAAAAAAAAAAAAKSBRAAAAGNQSwECFAMUAAAACAAAYOFSOBu28wMAAAABAAAAAgAAAAAAAAAAAAAApIFmAAAAb2tQSwUGAAAAAAQABAC9AAAAiQAAAAAA"
+priv const PAX: str = "H4sIAFsJMGsC/+3XTQqDMBAF4Kx7ipxAZ/K7KnTZZa8QUOqi2GIt2Ns3uigoRegiKu37QCNuDDwnmWS5SI4ib+0wRtNxeGZDzmvleXjv2LCQVizgcW9DEz8p/lOWt/kG8zdkkP8y+Wf54RS6YxmKskmX/4fc3/krcqN/gZgUayE75J8cayNvoa32/UJwudbnNa6dgBXX/9Tx9kXtZuqfiMfrv1bWWSEJ9Z++/lECqP86ff/njPmi//Paxv5fdfKJ+k+ffxWaYlP5x5uK/T/3k+uQf9r8H4uc/+fz5+n5T7PH/r8EhS0QAAAAAAAAAAAA4Ce9AAzYCysAKAAA"
+
+priv fn unpack(name: str, bytes: str) -> str { "printf %s '$bytes' | base64 -d > $name" }
+
+/// Notes the permissions, time and size of what was extracted. Folders an archive
+/// only implies have the time they were made, so they're left out.
+priv fn stats(which: str) -> str {
+    "if stat -c %a . > /dev/null 2>&1; then find into $which -exec stat -c '%a %Y %s %n' {} +; else find into $which -exec stat -f '%Lp %m %z %N' {} +; fi | sort > stats"
+}
+
+priv fn extract(archive: str, entries: str = "[]") -> Act { .Ask("{\"type\":\"extract\",\"archive\":\"@/$archive\",\"entries\":$entries,\"into\":\"@/into\",\"conflict\":\"keep_both\"}") }
+
+test "both owners extract the same from odd archives, and refuse the same" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let files = std.text.join([
+            "mkdir into; echo hello > plain.zip; : > empty.zip; ln -s odd.zip aka.zip", unpack("odd.zip", ODD), unpack("climb.zip", CLIMB), unpack("link.zip", LINK), unpack("twice.zip", TWICE)
+            unpack("inside.zip", INSIDE), unpack("bad.zip", BAD), unpack("pax.tgz", PAX), "head -c 200 odd.zip > cut.zip; head -c 100 pax.tgz > cut.tgz", "find . -exec touch -h -t 202311142213 {} +"
+        ], "; ")
+        let _ = both(Scene { files, acts: [
+            extract("odd.zip"), extract("odd.zip", "[\"o/ro\",\"/o//é/\",\"o/ro/in\",\"o/a b.txt\"]"), extract("odd.zip", "[\"o/to a\"]"), extract("odd.zip", "[\"__MACOSX\"]"), extract("aka.zip")
+            extract("climb.zip"), extract("climb.zip", "[\"o\"]"), extract("climb.zip", "[\"../up\"]"), extract("climb.zip", "[\"\"]"), extract("link.zip"), extract("link.zip", "[\"o/z\",\"o/a\"]")
+            extract("twice.zip"), extract("twice.zip", "[\"o/A\",\"p\"]"), extract("inside.zip"), extract("inside.zip", "[\"o/a\"]"), extract("inside.zip", "[\"o/a/b\",\"o/c/d\"]"), extract("inside.zip", "[\"top\"]")
+            extract("bad.zip"), extract("bad.zip", "[\"ok\"]"), extract("bad.zip", "[\"c\"]"), extract("pax.tgz"), extract("pax.tgz", "[\"t/ln\",\"u\"]")
+            extract("plain.zip"), extract("empty.zip"), extract("cut.zip"), extract("cut.tgz"), extract("none.zip"), extract("into")
+            .Shell(stats("\\( -type f -o -type l -o -name 'ro*' \\)")), .Shell("find into -name '*line*' -delete; find into -type d -exec chmod 755 {} +")
+        ] }, 0, true)?
+    }
+}
+
+test "both owners compress the same bytes from odd names, links, modes and sizes" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let files = "mkdir -p 'o d/é \"q\"' 'o d/none' into; cd 'o d'; echo x > 'a b'; : > nothing; seq 1 400000 > numbers; head -c 3000000 numbers > flat.PNG; ln -s 'a b' ln; ln -s ../../x out; mkfifo pipe; echo 🎉 > 'é \"q\"/🎉'; chmod 755 'a b'; chmod 600 nothing; head -c 700 numbers | gzip -n > z.bin; touch -t 197001020000 nothing; touch -t 202103280230 'a b'; cd ..; echo top > .hid; echo b > B; find into . -name flat.PNG -exec touch -t 204501010101.09 {} +; touch -t 202311142213 .hid B; find 'o d' -type d -exec touch -t 202311142213 {} +; touch -h -t 202311142213 'o d/ln' 'o d/out' 'o d/numbers' 'o d/z.bin' 'o d/é \"q\"/🎉'; touch -t 202311142213 'o d/é \"q\"' 'o d' into"
+        for make in ["zip", "7z", "tar.zst"] {
+            let _ = both(Scene { files: files.clone(), acts: [
+                .Ask("{\"type\":\"compress\",\"paths\":[\"@/o d\",\"@/.hid\",\"@/B\"],\"make\":\"$make\"}"), .Ask("{\"type\":\"compress\",\"paths\":[\"@/o d/nothing\"],\"make\":\"$make\"}"), .Ask("{\"type\":\"compress\",\"paths\":[\"@/into\"],\"make\":\"$make\"}")
+                extract("Archive.$make"), .Shell(stats("-mindepth 2")), .Shell("rm 'o d/pipe'")
+            ] }, 0, false)?
+        }
+    }
+}

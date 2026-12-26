@@ -1,0 +1,234 @@
+namespace monodrive.owner
+
+/// macOS's PATH_MAX: no link target is longer.
+priv const MOST_LINK: u64 = 1024
+/// A run ends at whichever comes first, so a big folder spreads across threads
+/// and one big file doesn't hold others back.
+priv const RUN_ENTRIES: u64 = 64
+priv const RUN_BYTES: u64 = 8 << 20
+
+/// Files and links in one folder, below the item's, that one thread writes in
+/// turn.
+@derive(std.Json)
+pub struct PutRun { dirs: Vec<str>, puts: Vec<Put> }
+
+/// A file or link to write as `name`. Messages call it `said`.
+@derive(std.Json)
+pub struct Put { said: str, name: str, link: bool, size: u64, modified: Option<i64>, mode: Option<u32>, held: monodrive.core.Held }
+
+/// A folder to make below the item's, and how it ends up.
+@derive(std.Json)
+pub struct PutFolder { dirs: Vec<str>, said: str, modified: Option<i64>, mode: Option<u32> }
+
+/// What the archive at `path` holds.
+fn opened(path: str) -> monodrive.core.Archive needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    try { monodrive.core.open_archive(path)? } catch { failure => fail refused(failure) }
+}
+
+fn refused(failure: monodrive.core.Failure) -> Refused {
+    if failure is .Said(why) { Refused { why: why.clone() } } else { Refused { why: "Monodrive’s file operations stopped." } }
+}
+
+/// `path` as it is inside `item`, or `None` when it isn't.
+priv fn below(path: str, item: str) -> Option<str> {
+    if path == "" { return .None }
+    if item == "" { return .Some(path.clone()) }
+    if !monodrive.core.within(path, item) { return .None }
+    .Some(if path == item { "" } else { path[item.len() + 1..].clone() })
+}
+
+/// The bytes extracting `item` writes, as the archive says.
+fn bytes_of(a: monodrive.core.Archive, item: str) -> u64 {
+    let sum = 0u64
+    for entry in a.entries { if below(entry.inside, item).is_some() { sum = sum.saturating_add(entry.size) } }
+    sum
+}
+
+/// An entry an item takes, and where it goes in the item: `""` for the item's
+/// own.
+priv struct Taken { entry: monodrive.core.Archived, rest: str }
+
+/// Each path as the volume compares names. What it misses still fails when
+/// making the file finds the name taken.
+priv fn path_keys(taken: Vec<Taken>, ignores_case: bool) -> Vec<str> needs { monodrive.core.Core } fails { Refused } {
+    let keys = Vec.with_capacity<str>(taken.len())
+    let odd: Vec<monodrive.core.Pair<str, bool>> = []
+    let at: Vec<u64> = []
+    for i in 0..taken.len() {
+        let rest = taken[i].rest
+        if !std.bytes.is_ascii(rest) { odd.push(monodrive.core.Pair { a: rest.clone(), b: ignores_case }); at.push(i) }
+        keys.push(if ignores_case { std.text.ascii_lower_str(rest) } else { rest.clone() })
+    }
+    if odd.is_empty() { return move keys }
+    let folded: Vec<str> = answer(.NameKeys { names: odd })?
+    for i in 0..at.len() { keys[at[i]] = folded[i].clone() }
+    move keys
+}
+
+priv fn shown(name: str) -> str { monodrive.core.printable(name) }
+
+/// Refuses two entries at one path, and a file or link that others sit inside,
+/// since folders are made before either.
+priv fn check_paths(taken: Vec<Taken>, keys: Vec<str>, item: str) fails { Refused } {
+    let first = Map.with_capacity<str, u64>(taken.len())
+    let twice: Vec<str> = []
+    let folders = Set.new<str>()
+    for i in 0..taken.len() {
+        if first.lookup(keys[i]) is .Some(earlier) && twice.len() < 5 { twice.push("${shown(taken[earlier].entry.name)} and ${shown(taken[i].entry.name)}") }
+        first.insert(keys[i].clone(), i)
+        let cut = keys[i].len()
+        while cut > 0 {
+            cut -= 1
+            if keys[i].byte(cut) == '/' && !folders.insert(keys[i][0..cut].clone()) { break }
+        }
+    }
+    if !twice.is_empty() { fail Refused { why: "${std.text.join(twice, ", ")} are the same path once extracted, so nothing of ${shown(item)} was." } }
+    let holding: Vec<str> = []
+    for i in 0..taken.len() { if holding.len() < 5 && taken[i].entry.kind != .Dir && folders.contains(keys[i]) { holding.push(shown(taken[i].entry.name)) } }
+    if holding.is_empty() { return }
+    let (has, isnt) = if holding.len() == 1 { ("has", "isn't") } else { ("have", "aren't") }
+    fail Refused { why: "${std.text.join(holding, ", ")} $has entries inside but $isnt a folder, so nothing of ${shown(item)} was extracted." }
+}
+
+priv fn put_of(entry: monodrive.core.Archived, name: str) -> Put {
+    Put { said: shown(entry.name), name: name.clone(), link: entry.kind == .Link, size: entry.size, modified: entry.modified, mode: entry.mode, held: entry.held }
+}
+
+priv fn folder_for(entry: monodrive.core.Archived, path: str) -> PutFolder {
+    PutFolder { dirs: if path == "" { [] } else { path.split("/") }, said: shown(entry.name), modified: entry.modified, mode: entry.mode }
+}
+
+/// Extracts `item`, an entry or a folder of them, to the new path `to`, never
+/// through a link, on a volume that `ignores_case` or not. Free space was
+/// checked before; the rest is checked here, before anything is written, but for
+/// what only the data shows.
+fn extract_item(job: u64, a: monodrive.core.Archive, item: str, to: str, ignores_case: bool) needs { monodrive.core.Core } fails { Refused } {
+    let taken: Vec<Taken> = []
+    for entry in a.entries { if below(entry.inside, item) is .Some(rest) { taken.push(Taken { entry: entry.clone(), rest }) } }
+    check_paths(taken, path_keys(taken, ignores_case)?, item)?
+    for one in taken { if one.entry.problem != "" { fail Refused { why: "${shown(one.entry.name)} is ${one.entry.problem}." } } }
+    let label = shown(item)
+    if taken.is_empty() { fail Refused { why: "$label isn't in the archive." } }
+    let own: Option<monodrive.core.Archived> = .None
+    let making: Vec<PutFolder> = []
+    let finishing: Vec<PutFolder> = []
+    let made = Set.new<str>()
+    let runs: Vec<PutRun> = []
+    let (last, held) = ("/", 0u64)
+    for one in taken {
+        let entry = one.entry
+        let rest = one.rest
+        if rest == "" { own = .Some(entry.clone()); continue }
+        let cut = std.text.rfind(rest, "/") ?? 0
+        let dirs = rest[0..cut].clone()
+        if dirs != "" && made.insert(dirs.clone()) { making.push(folder_for(entry, dirs)) }
+        if entry.kind == .Dir {
+            if made.insert(rest.clone()) { making.push(folder_for(entry, rest)) }
+            finishing.push(folder_for(entry, rest))
+            continue
+        }
+        if entry.kind == .Link && entry.size > MOST_LINK { fail Refused { why: "${shown(entry.name)} is a link with a target too long to be real." } }
+        let put = put_of(entry, if cut == 0 { rest.clone() } else { rest[cut + 1..].clone() })
+        if last == dirs && held < RUN_BYTES && runs[runs.len() - 1].puts.len() < RUN_ENTRIES {
+            runs[runs.len() - 1].puts.push(move put)
+            held += entry.size
+        } else {
+            runs.push(PutRun { dirs: if dirs == "" { [] } else { dirs.split("/") }, puts: [move put] })
+            held = entry.size
+            last = move dirs
+        }
+    }
+    let folder = runs.len() + making.len() > 0
+    if own is .Some(entry) && entry.kind != .Dir {
+        if folder { fail Refused { why: "$label is both a file and a folder in the archive." } }
+        // It would lead among the destination's own items, which the archive
+        // doesn't decide.
+        if entry.kind == .Link { fail Refused { why: "$label is a link that leads out of its folder or climbs with .., so it wasn't extracted." } }
+        let _ = call(.ExtractInto { job, to: to.clone(), fresh: .None })?
+        let runs: Vec<PutRun> = [PutRun { dirs: [], puts: [put_of(entry, name_of(to))] }]
+        let _ = call(.WriteEntries { job, path: a.path.clone(), format: a.format, length: a.length, runs: move runs })?
+        return
+    }
+    let _ = call(.ExtractInto { job, to: to.clone(), fresh: .Some(label) })?
+    if folder {
+        let _ = call(.MakeFolders { job, folders: move making })?
+        let _ = call(.WriteEntries { job, path: a.path.clone(), format: a.format, length: a.length, runs: move runs })?
+    }
+    // Folders last, deepest first: writing inside one changes its time, and one
+    // that's read-only can't be written into.
+    finishing.sort_by { (x: PutFolder, y: PutFolder) -> std.Ordering => y.dirs.len().cmp(x.dirs.len()) }
+    if own is .Some(entry) { finishing.push(folder_for(entry, "")) }
+    if !finishing.is_empty() { let _ = call(.FinishFolders { job, folders: move finishing })? }
+}
+
+/// Formats that are compressed already, so deflating them spends time for
+/// nothing.
+priv const COMPRESSED: [str; 45] = [
+    "7z", "aac", "apk", "avi", "avif", "br", "bz2", "dmg", "docx", "epub", "flac", "gif", "gz", "heic", "heif", "ipa", "jar", "jpeg", "jpg", "key", "m4a", "m4v", "mkv", "mov"
+    "mp3", "mp4", "numbers", "odp", "ods", "odt", "ogg", "opus", "pages", "png", "pptx", "rar", "tgz", "webm", "webp", "woff", "woff2", "xlsx", "xz", "zip", "zst"
+]
+
+priv fn compressed_already(name: str) -> bool {
+    let extension = std.text.ascii_lower_str(split_name(name).1)
+    for known in COMPRESSED { if extension.len() == known.len() + 1 && extension.ends_with(known) { return true } }
+    false
+}
+
+/// Every entry under `items`, all in one folder, each folder before what it
+/// holds, in name order. Folders go in whole and links as links, never followed;
+/// sockets, pipes and devices hold no data and are left out.
+priv fn walked(items: Vec<str>, stopped: () -> bool) -> Vec<monodrive.core.ArchiveItem> needs { monodrive.core.Core } fails { Refused } {
+    let found: Vec<monodrive.core.ArchiveItem> = []
+    for item in items {
+        let label = name_of(item)
+        if label == "" { fail Refused { why: "$item: can't be named in an archive." } }
+        let first = members_of(.Members { paths: [item.clone()] })?
+        let pending: Vec<(str, str, monodrive.core.Member)> = [(item.clone(), label, first[0].clone())]
+        while !pending.is_empty() {
+            if stopped() { fail Refused { why: "Cancelled." } }
+            let (path, name, member) = pending.pop() ?? break
+            if member.why is .Some(why) { fail Refused { why: "$path: $why" } }
+            let body: monodrive.core.ItemBody = match member.kind {
+                .Other => continue
+                .File => .File { len: member.size, deflate: !compressed_already(name_of(path)) }
+                .Link => .Link { target: member.target.clone() ?? { fail Refused { why: "$path: its target can't be stored" } } }
+                .Dir => {
+                    let inside = members_of(.Inside { folder: path.clone() })?
+                    // Popped in name order.
+                    inside.sort_by { (a: monodrive.core.Member, b: monodrive.core.Member) -> std.Ordering => (b.name.clone() ?? "").cmp(a.name.clone() ?? "") }
+                    for child in inside {
+                        let own = child.name.clone() ?? { fail Refused { why: "$path: a name inside can't be stored" } }
+                        pending.push((join(path, own), "$name/$own", child.clone()))
+                    }
+                    name.push("/")
+                    .Dir
+                }
+            }
+            if name.len() > 65535 { fail Refused { why: "$path: its name is too long for a ZIP archive" } }
+            found.push(monodrive.core.ArchiveItem { name, path, mode: member.mode, mtime: member.mtime, body: move body })
+        }
+    }
+    move found
+}
+
+priv fn members_of(move ask: monodrive.core.ArchivesAsk) -> Vec<monodrive.core.Member> needs { monodrive.core.Core } fails { Refused } {
+    try { monodrive.core.read(.Archives { ask: move ask })? } catch { failure => fail refused(failure) }
+}
+
+/// Compresses `items` into a new archive at `to`, each under its own name with
+/// its permissions and modification time.
+fn create_archive(job: u64, make: Make, items: Vec<str>, to: str, stopped: () -> bool) needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    let found = walked(items, stopped)?
+    if make == .Zip {
+        let plan = monodrive.core.ZipPlan.new(found)
+        let packed: Vec<monodrive.core.PackedFile> = answer(.PackZip { job, to: to.clone(), parts: plan.parts() })?
+        let (places, bytes) = try { plan.headers_for(packed)? } catch { failure => fail refused(failure) }
+        let ask = monodrive.core.Ask.Owner { ask: .WriteAt { to: to.clone(), places: move places } }
+        try { let _ = monodrive.core.Core.ask(.Carry { ask: std.json.encode(ask), bytes: move bytes })? } catch { failure => fail refused(failure) }
+    } else { let _ = call(.Pack { job, to: to.clone(), items: found.clone(), tar: make == .TarZst })? }
+    // A tar lists only by decompressing all of it, which would double the time,
+    // and its writer fails rather than leave one short.
+    if make == .TarZst { return }
+    let listed = opened(to)?.total
+    if listed != found.len() { fail Refused { why: "$to: lists $listed entries instead of ${found.len()}" } }
+}

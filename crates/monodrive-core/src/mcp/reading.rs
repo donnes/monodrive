@@ -4,7 +4,7 @@
 
 use super::contract::{Code, Page, ToolError, shown};
 use super::session::Session;
-use crate::archives::{self, Archive};
+use crate::archives;
 use crate::cloud::Availability;
 use crate::entries::{self, Entry, Kind, Sort};
 use crate::expand_home;
@@ -60,6 +60,17 @@ pub(super) fn locate(path: &str) -> Where {
         break;
     }
     Where::Local(full)
+}
+
+/// The archive an agent's `path` names or goes inside, and the folder in it.
+pub fn archive_at(path: &str) -> Option<(PathBuf, String)> {
+    match locate(path) {
+        Where::Archive { archive, inside } => Some((archive, inside)),
+        Where::Local(path) if archives::named_archive(&path) && path.is_file() => {
+            Some((path, String::new()))
+        }
+        _ => None,
+    }
 }
 
 /// Every path is local, or this tool can't do it here.
@@ -189,13 +200,14 @@ impl Session {
         order: Sort,
         page: &Page,
     ) -> Result<Listed, ToolError> {
+        #[cfg(feature = "rules")]
+        if let Some((archive, inside)) = archive_at(path) {
+            return list_archive(&archive, &inside, page);
+        }
         let folder = match locate(path) {
             Where::Remote(path) => return self.list_remote(&path, page),
-            Where::Archive { archive, inside } => return list_archive(&archive, &inside, page),
-            Where::Local(folder) if archives::named_archive(&folder) && folder.is_file() => {
-                return list_archive(&folder, "", page);
-            }
             Where::Local(folder) => folder,
+            Where::Archive { archive, .. } => archive,
         };
         let (list, next) = self
             .listed_page(&folder, hidden, order, page)
@@ -280,8 +292,10 @@ fn read_local(path: &Path, offset: u64, limit: u32) -> std::io::Result<(Vec<u8>,
 }
 
 /// One folder of an archive, read without extracting anything.
+#[cfg(feature = "rules")]
 fn list_archive(archive: &Path, inside: &str, page: &Page) -> Result<Listed, ToolError> {
-    let opened = Archive::open(archive).map_err(|e| ToolError::from(e).at(shown(archive)))?;
+    let opened =
+        archives::Archive::open(archive).map_err(|e| ToolError::from(e).at(shown(archive)))?;
     let folder = inside.trim_matches('/');
     let depth = folder.split('/').filter(|part| !part.is_empty()).count();
     // Its own items, not theirs: a folder's show when it's listed. An

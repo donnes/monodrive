@@ -1,45 +1,17 @@
 //! 7z and tar archives, whose data is read in the archive's order: a tar
 //! has no index, so listing one reads it through, and a 7z packs files
-//! into solid blocks, where each depends on the ones before it. Listing
-//! makes the same `Entry` a ZIP's does, so plans, levels and the checks
-//! before writing are the same; extraction writes each entry as the pass
-//! reaches it.
+//! into solid blocks, where each depends on the ones before it. Extraction
+//! writes each entry as the pass reaches it.
 
-use super::{
-    Archive, CHUNK, ENCRYPTED, Entry, Format, Held, MAX_ENTRIES, MAX_RATIO, Packing, Put, Run,
-    Writer, descend, platform::Dir, unsupported,
-};
-use crate::entries::{Kind, mode};
+use super::write::{Below, Held, Put, Run, Writer};
+use super::{CHUNK, Format, MAX_RATIO, Packing, platform::Dir};
+use serde::Serialize;
 use sevenz_rust2::{EncoderMethod, EntryDecision, Password};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// How much of a file `sniff` looks at: enough for tar's magic at 257.
-pub(super) const SNIFFED: usize = 264;
-
-/// The format the first bytes of a file say it's in, unless it's a ZIP,
-/// whose directory is at its end.
-pub(super) fn sniff(head: &[u8]) -> Option<Format> {
-    let packing = if head.starts_with(&[0x1F, 0x8B]) {
-        Packing::Gzip
-    } else if head.starts_with(&[0xFD, b'7', b'z', b'X', b'Z', 0]) {
-        Packing::Xz
-    } else if head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        Packing::Zstd
-    } else if head.starts_with(b"BZh") {
-        Packing::Bzip2
-    } else if head.get(257..262) == Some(b"ustar") {
-        Packing::None
-    } else if head.starts_with(&[b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C]) {
-        return Some(Format::SevenZip);
-    } else {
-        return None;
-    };
-    Some(Format::Tar(packing))
-}
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Coders Monodrive decodes in a 7z, besides AES, which means encrypted.
 const DECODED: &[&[u8]] = &[
@@ -59,70 +31,69 @@ const DECODED: &[&[u8]] = &[
     EncoderMethod::ID_BCJ_RISCV,
 ];
 
-/// Windows' attribute bit that says the top half holds a Unix mode, as
-/// p7zip and 7-Zip on Unix write it.
-const UNIX_MODE: u32 = 0x8000;
+/// An entry of a 7z archive, as its header says.
+#[derive(Serialize)]
+pub struct SevenItem {
+    pub name: String,
+    pub folder: bool,
+    /// It says to delete what's there.
+    pub anti: bool,
+    pub size: u64,
+    pub modified: Option<i64>,
+    /// Windows' attribute bits, which may hold a Unix mode.
+    pub attributes: Option<u32>,
+    pub encrypted: bool,
+    /// The method its data takes that Monodrive can't decode, if one is.
+    pub undecoded: Option<String>,
+}
 
-/// Lists a 7z archive from its header, which may itself be compressed but
-/// is never more than the archive.
-pub(super) fn seven(path: &Path, mut file: File, len: u64) -> Result<Archive, String> {
-    let at = |why: String| format!("{}: {why}", path.display());
-    let read = sevenz_rust2::Archive::read(&mut file, &Password::empty()).map_err(|e| {
-        at(match e {
-            sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => {
-                "is encrypted, and Monodrive doesn't open encrypted archives.".into()
-            }
-            e => format!("isn't a whole 7z archive: {e}"),
-        })
-    })?;
-    let mut entries = Vec::with_capacity(read.files.len().min(MAX_ENTRIES));
-    for (index, item) in read.files.iter().enumerate().take(MAX_ENTRIES) {
-        // 7-Zip on Windows separates folders with backslashes.
-        let mut name = item.name.replace('\\', "/");
-        let mode = (item.has_windows_attributes && item.windows_attributes & UNIX_MODE != 0)
-            .then_some(item.windows_attributes >> 16)
-            .filter(|mode| *mode != 0);
-        let kind = if item.is_directory {
-            if !name.ends_with('/') {
-                name.push('/');
-            }
-            Kind::Dir
-        } else if mode.is_some_and(|mode| mode & mode::TYPE == mode::LINK) {
-            Kind::Link
-        } else {
-            Kind::File
-        };
-        let problem = if item.is_anti_item {
-            Some("a deletion marker, which Monodrive doesn't extract".into())
-        } else if item.has_stream && read.is_file_encrypted(index) {
-            Some(ENCRYPTED.into())
-        } else if item.has_stream {
-            coder_problem(&read, index)
-        } else {
-            None
-        };
-        entries.push(Entry {
-            name,
-            kind,
+/// How many entries the 7z archive at `path` has, and up to `most` of them,
+/// from its header, which may itself be compressed but is never more than the
+/// archive.
+pub fn seven_items(path: &Path, most: usize) -> Result<(u64, Vec<SevenItem>), String> {
+    crate::cloud::refuse_placeholder(path)?;
+    crate::cloud::without_downloads(|| {
+        let at = |why: String| format!("{}: {why}", path.display());
+        let mut file = File::open(path).map_err(|e| crate::cloud::read_error(path, &e))?;
+        let read = sevenz_rust2::Archive::read(&mut file, &Password::empty()).map_err(|e| {
+            at(match e {
+                sevenz_rust2::Error::PasswordRequired
+                | sevenz_rust2::Error::MaybeBadPassword(_) => {
+                    "is encrypted, and Monodrive doesn't open encrypted archives.".into()
+                }
+                e => format!("isn't a whole 7z archive: {e}"),
+            })
+        })?;
+        let items = read.files.iter().enumerate().take(most);
+        let items = items.map(|(index, item)| SevenItem {
+            name: item.name.clone(),
+            folder: item.is_directory,
+            anti: item.is_anti_item,
             size: item.size,
             modified: item
                 .has_last_modified_date
-                .then(|| SystemTime::from(item.last_modified_date)),
-            mode,
-            held: Held::InOrder { index, problem },
+                .then(|| seconds(SystemTime::from(item.last_modified_date))),
+            attributes: item
+                .has_windows_attributes
+                .then_some(item.windows_attributes),
+            encrypted: item.has_stream && read.is_file_encrypted(index),
+            undecoded: item.has_stream.then(|| undecoded(&read, index)).flatten(),
         });
-    }
-    Ok(Archive {
-        path: path.to_path_buf(),
-        format: Format::SevenZip,
-        entries,
-        total: read.files.len() as u64,
-        len,
+        Ok((read.files.len() as u64, items.collect()))
     })
 }
 
-/// Why the coders of the block that holds file `index` can't be decoded.
-fn coder_problem(read: &sevenz_rust2::Archive, index: usize) -> Option<String> {
+fn seconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => 0i64
+            .checked_sub_unsigned(before.duration().as_secs())
+            .unwrap_or(i64::MIN),
+    }
+}
+
+/// The first coder of the block that holds file `index` that can't be decoded.
+fn undecoded(read: &sevenz_rust2::Archive, index: usize) -> Option<String> {
     let block = read
         .stream_map
         .file_block_index
@@ -136,87 +107,93 @@ fn coder_problem(read: &sevenz_rust2::Archive, index: usize) -> Option<String> {
         .map(sevenz_rust2::Coder::encoder_method_id)
         .find(|id| !DECODED.contains(id))
         .map(|id| {
-            let method = EncoderMethod::by_id(id).map_or_else(
+            EncoderMethod::by_id(id).map_or_else(
                 || format!("method {id:02x?}"),
                 |method| method.name().to_string(),
-            );
-            unsupported(&method)
+            )
         })
 }
 
-/// Lists a tar archive by reading it through, which for a compressed one
-/// means decompressing all of it.
-pub(super) fn tar(path: &Path, file: File, len: u64, packing: Packing) -> Result<Archive, String> {
-    let at = |why: String| format!("{}: {why}", path.display());
-    let damaged = |e: io::Error| at(format!("isn't a whole tar archive: {e}"));
-    let mut tar = tar::Archive::new(unpacked(file, packing, len).map_err(damaged)?);
-    let mut entries = Vec::new();
-    let mut total = 0u64;
-    for (index, item) in tar.entries().map_err(damaged)?.enumerate() {
-        let item = item.map_err(damaged)?;
-        if let Some(entry) = tar_entry(index, &item) {
-            total += 1;
-            if entries.len() < MAX_ENTRIES {
-                entries.push(entry);
-            }
-        }
-    }
-    Ok(Archive {
-        path: path.to_path_buf(),
-        format: Format::Tar(packing),
-        entries,
-        total,
-        len,
-    })
+/// A member of a tar archive, as its headers say.
+#[derive(Serialize)]
+pub struct TarItem {
+    pub index: usize,
+    /// Its bytes, with any that aren't UTF-8 replaced.
+    pub name: String,
+    pub kind: TarKind,
+    pub size: u64,
+    /// The length of what a link leads to.
+    pub target: u64,
+    pub modified: Option<i64>,
+    pub mode: Option<u32>,
 }
 
-/// The entry a tar member makes, or none for the headers that only
-/// describe others.
-fn tar_entry<R: Read>(index: usize, item: &tar::Entry<R>) -> Option<Entry> {
-    let header = item.header();
-    let kind = header.entry_type();
-    if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() {
-        return None;
-    }
-    let mut name = String::from_utf8_lossy(&item.path_bytes()).into_owned();
-    let target = item.link_name_bytes();
-    let (kind, size, problem) = if kind.is_dir() {
-        if !name.ends_with('/') {
-            name.push('/');
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TarKind {
+    File,
+    Dir,
+    Link,
+    HardLink,
+    Sparse,
+    Special,
+}
+
+/// How many members the tar archive at `path` has, without the headers that
+/// only describe others, and up to `most` of them. It's read through, which
+/// for a compressed one means decompressing all of it.
+pub fn tar_items(
+    path: &Path,
+    packing: Packing,
+    most: usize,
+) -> Result<(u64, Vec<TarItem>), String> {
+    crate::cloud::refuse_placeholder(path)?;
+    crate::cloud::without_downloads(|| {
+        let at = |why: String| format!("{}: {why}", path.display());
+        let damaged = |e: io::Error| at(format!("isn't a whole tar archive: {e}"));
+        let file = File::open(path).map_err(|e| crate::cloud::read_error(path, &e))?;
+        let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
+        let mut tar = tar::Archive::new(unpacked(file, packing, len).map_err(damaged)?);
+        let mut items = Vec::new();
+        let mut total = 0u64;
+        for (index, item) in tar.entries().map_err(damaged)?.enumerate() {
+            let item = item.map_err(damaged)?;
+            let header = item.header();
+            let kind = header.entry_type();
+            if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() {
+                continue;
+            }
+            total += 1;
+            if items.len() == most {
+                continue;
+            }
+            items.push(TarItem {
+                index,
+                name: String::from_utf8_lossy(&item.path_bytes()).into_owned(),
+                kind: if kind.is_dir() {
+                    TarKind::Dir
+                } else if kind.is_symlink() {
+                    TarKind::Link
+                } else if kind.is_file() || kind.is_contiguous() {
+                    TarKind::File
+                } else if kind.is_hard_link() {
+                    TarKind::HardLink
+                } else if kind.is_gnu_sparse() {
+                    TarKind::Sparse
+                } else {
+                    TarKind::Special
+                },
+                size: item.size(),
+                target: item
+                    .link_name_bytes()
+                    .map_or(0, |target| target.len() as u64),
+                modified: header
+                    .mtime()
+                    .ok()
+                    .map(|seconds| i64::try_from(seconds).unwrap_or(i64::MAX)),
+                mode: header.mode().ok(),
+            });
         }
-        (Kind::Dir, 0, None)
-    } else if kind.is_symlink() {
-        (
-            Kind::Link,
-            target.map_or(0, |target| target.len() as u64),
-            None,
-        )
-    } else if kind.is_file() || kind.is_contiguous() {
-        (Kind::File, item.size(), None)
-    } else {
-        let what = if kind.is_hard_link() {
-            "a hard link"
-        } else if kind.is_gnu_sparse() {
-            "a sparse file"
-        } else {
-            "a device or a pipe"
-        };
-        (
-            Kind::File,
-            0,
-            Some(format!("{what}, which Monodrive doesn't extract")),
-        )
-    };
-    Some(Entry {
-        name,
-        kind,
-        size,
-        modified: header
-            .mtime()
-            .ok()
-            .map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds)),
-        mode: header.mode().ok(),
-        held: Held::InOrder { index, problem },
+        Ok((total, items))
     })
 }
 
@@ -255,31 +232,32 @@ impl Read for Bounded {
     }
 }
 
-/// Writes the files and links of `runs`, which a 7z or tar `archive`
+/// Writes the files and links of `runs`, which the 7z or tar archive at `path`
 /// holds, in one pass through it, each into its folder below `root`, which
 /// exist by now. The pass stops once the last is written.
 pub(super) fn write_in_order<'a>(
-    archive: &Archive,
-    runs: &'a [Run<'a>],
-    root: &'a Dir,
+    path: &Path,
+    format: Format,
+    len: u64,
+    runs: &'a [Run],
+    root: &'a Below,
     writer: &mut Writer,
 ) -> Result<(), String> {
-    let mut wanted: HashMap<usize, (&[&str], &Put)> = HashMap::new();
+    let mut wanted: HashMap<usize, (&[String], &Put)> = HashMap::new();
     for run in runs {
-        for put in &run.entries {
-            if let Held::InOrder { index, .. } = put.entry.held {
-                wanted.insert(index, (run.dirs, put));
+        for put in &run.puts {
+            if let Held::InOrder { index } = put.held {
+                wanted.insert(index, (&run.dirs, put));
             }
         }
     }
-    let shown = archive.path.display();
-    let file = File::open(&archive.path).map_err(|e| format!("{shown}: {e}"))?;
+    let shown = path.display();
+    let file = File::open(path).map_err(|e| format!("{shown}: {e}"))?;
     let mut folders = Folders { root, open: None };
-    let mut put = |dirs: &'a [&'a str], put: &Put, data: &mut dyn Read| -> Result<(), String> {
-        let dir = folders.at(dirs, &put.entry.name)?;
-        writer.write(put.entry, data, None, dir, put.name, put.at)
+    let mut put = |dirs: &'a [String], put: &Put, data: &mut dyn Read| -> Result<(), String> {
+        writer.write(put, data, None, folders.at(dirs, &put.said)?)
     };
-    match archive.format {
+    match format {
         Format::SevenZip => {
             let mut reader = sevenz_rust2::ArchiveReader::new(file, Password::empty())
                 .map_err(|e| format!("{shown}: {e}"))?;
@@ -308,9 +286,9 @@ pub(super) fn write_in_order<'a>(
                 return Err(why);
             }
         }
-        Format::Tar(packing) => {
+        Format::Tar { packing } => {
             let damaged = |e: io::Error| format!("{shown} is damaged: {e}");
-            let mut tar = tar::Archive::new(unpacked(file, packing, archive.len).map_err(damaged)?);
+            let mut tar = tar::Archive::new(unpacked(file, packing, len).map_err(damaged)?);
             for (index, item) in tar.entries().map_err(damaged)?.enumerate() {
                 if wanted.is_empty() {
                     break;
@@ -319,7 +297,7 @@ pub(super) fn write_in_order<'a>(
                 let Some((dirs, each)) = wanted.remove(&index) else {
                     continue;
                 };
-                if each.entry.kind == Kind::Link {
+                if each.link {
                     let target = item.link_name_bytes().unwrap_or_default().into_owned();
                     put(dirs, each, &mut target.as_slice())?;
                 } else {
@@ -339,23 +317,25 @@ pub(super) fn write_in_order<'a>(
 /// The folder below `root` that entries go into, kept open while they come
 /// from the same one.
 struct Folders<'a> {
-    root: &'a Dir,
-    open: Option<(&'a [&'a str], Dir)>,
+    root: &'a Below,
+    open: Option<(&'a [String], Dir)>,
 }
 
 impl<'a> Folders<'a> {
-    fn at(&mut self, dirs: &'a [&'a str], entry: &str) -> Result<&Dir, String> {
+    fn at(&mut self, dirs: &'a [String], said: &str) -> Result<&Dir, String> {
         let open = match self.open.take() {
             Some((at, dir)) if at == dirs => (at, dir),
-            _ => (dirs, descend(self.root, dirs, entry)?),
+            _ => (dirs, self.root.descend(dirs, said)?),
         };
         Ok(&self.open.insert(open).1)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 mod tests {
+    use super::super::listing::{Archive, UNIX_MODE};
     use super::*;
+    use crate::entries::mode;
     use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicU64};
 
@@ -493,7 +473,7 @@ mod tests {
             let path = dir.path().join(name);
             std::fs::write(&path, bytes).unwrap();
             let archive = Archive::open(&path).unwrap();
-            assert_eq!(archive.format, Format::Tar(packing), "{name}");
+            assert_eq!(archive.format, Format::Tar { packing }, "{name}");
             assert_eq!(
                 names(&archive),
                 ["pkg/", "pkg/a.txt", "pkg/link", "pkg/hard"]
@@ -517,7 +497,10 @@ mod tests {
                 .unwrap()
                 .modified()
                 .unwrap();
-            assert_eq!(modified, UNIX_EPOCH + Duration::from_secs(1_000_000_000));
+            assert_eq!(
+                modified,
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)
+            );
         }
     }
 

@@ -18,7 +18,7 @@ fn local_today() -> i64 needs { std.sys.Clock } { local_day(seconds_now().to_i64
 fn local_day(seconds: i64) -> i64 needs { std.sys.Clock } { day_of(wall_clock(seconds)) }
 
 /// The local time `seconds` since 1970 is, as if local time were UTC.
-priv fn wall_clock(seconds: i64) -> i64 needs { std.sys.Clock } {
+fn wall_clock(seconds: i64) -> i64 needs { std.sys.Clock } {
     let known = std.num.clamp(seconds, 0 - LAST.to_i64(), LAST.to_i64())
     seconds + (std.sys.Clock.zone_offset(std.time.Timestamp { ns: known * 1_000_000_000 }) ?? 0)
 }
@@ -26,16 +26,17 @@ priv fn wall_clock(seconds: i64) -> i64 needs { std.sys.Clock } {
 /// When the day that many days after 1970 starts here, in seconds since 1970,
 /// so a day the clocks change in keeps its length. Where they skip midnight, it
 /// starts at one.
-fn local_midnight(day: i64) -> i64 needs { std.sys.Clock } {
-    for wall in [day * DAY, day * DAY + 3600] {
-        let first: Option<i64> = .None
-        for near in [wall - DAY, wall + DAY] {
-            let at = wall - (wall_clock(near) - near)
-            if wall_clock(at) == wall && (first is .None || first is .Some(best) && at < best) { first = .Some(at) }
-        }
-        if first is .Some(at) { return at }
+fn local_midnight(day: i64) -> i64 needs { std.sys.Clock } { from_wall(day * DAY) ?? from_wall(day * DAY + 3600) ?? day * DAY }
+
+/// When a clock here first shows the time that would be `wall` seconds since
+/// 1970 in UTC, unless it skips that.
+fn from_wall(wall: i64) -> Option<i64> needs { std.sys.Clock } {
+    let first: Option<i64> = .None
+    for near in [wall - DAY, wall + DAY] {
+        let at = wall - (wall_clock(near) - near)
+        if wall_clock(at) == wall && (first is .None || first is .Some(best) && at < best) { first = .Some(at) }
     }
-    day * DAY
+    first
 }
 
 /// A date as a list shows it, or nothing for none.

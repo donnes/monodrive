@@ -19,7 +19,7 @@ mod tools;
 #[cfg(feature = "rules")]
 pub use contract::{Change, Profile};
 pub use contract::{Code, Page, ToolError, code_of};
-pub use reading::{Item, Listed, Part, Seen, Short, local, local_one};
+pub use reading::{Item, Listed, Part, Seen, Short, archive_at, local, local_one};
 #[cfg(feature = "rules")]
 pub use server::{Server, serve_stdio};
 pub use session::Session;

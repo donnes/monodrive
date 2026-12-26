@@ -2,11 +2,10 @@
 //! thread reads the files into the encoder, which spreads its own work
 //! across every core: LZMA2 in chunks, Zstandard in jobs.
 
-use super::create::{Body, Item};
-use crate::os_ext::OsStrExt;
+use serde::Deserialize;
 use std::fs::File;
 use std::io::{self, BufWriter, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -25,6 +24,31 @@ const ZSTD_LEVEL: i32 = 3;
 /// half, as p7zip and 7-Zip on Unix write them.
 const FOLDER: u32 = 0x10;
 const UNIX_MODE: u32 = 0x8000;
+
+/// One entry, in the order the archive lists it.
+#[derive(Deserialize)]
+pub struct Item {
+    /// Folders' end in `/`.
+    pub name: String,
+    pub path: PathBuf,
+    /// Type and permission bits, as `st_mode` holds them.
+    pub mode: u32,
+    pub mtime: i64,
+    pub body: Body,
+}
+
+#[derive(Deserialize)]
+pub enum Body {
+    Dir,
+    Link {
+        target: String,
+    },
+    File {
+        len: u64,
+        /// Deflate, unless its format is compressed already.
+        deflate: bool,
+    },
+}
 
 fn threads() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
@@ -93,7 +117,7 @@ fn create_new(to: &Path) -> Result<BufWriter<File>, String> {
 
 /// Writes `items` into a new 7z archive at `to`: folders and empty files as
 /// entries alone, then the files and links in solid blocks.
-pub(super) fn seven(
+pub fn seven(
     items: &[Item],
     to: &Path,
     cancel: &AtomicBool,
@@ -142,7 +166,7 @@ pub(super) fn seven(
                     .map_err(fail)?;
                 continue;
             }
-            Body::Link(target) => (From::Bytes(target), target.len() as u64, false),
+            Body::Link { target } => (From::Bytes(target.as_bytes()), target.len() as u64, false),
             Body::File { len, deflate } => (From::File(&item.path, None), *len, !deflate),
         };
         let block = &mut blocks[usize::from(stored)];
@@ -200,7 +224,7 @@ impl Block<'_> {
 }
 
 /// Writes `items` into a new tar compressed with Zstandard at `to`.
-pub(super) fn tar_zst(
+pub fn tar_zst(
     items: &[Item],
     to: &Path,
     cancel: &AtomicBool,
@@ -224,14 +248,10 @@ pub(super) fn tar_zst(
                 header.set_size(0);
                 tar.append_data(&mut header, &item.name, io::empty())
             }
-            Body::Link(target) => {
+            Body::Link { target } => {
                 header.set_entry_type(tar::EntryType::Symlink);
                 header.set_size(0);
-                tar.append_link(
-                    &mut header,
-                    &item.name,
-                    Path::new(std::ffi::OsStr::from_bytes(target)),
-                )
+                tar.append_link(&mut header, &item.name, Path::new(target))
             }
             Body::File { len, .. } => {
                 header.set_entry_type(tar::EntryType::Regular);

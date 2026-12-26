@@ -133,7 +133,6 @@ struct Run<'a> {
     progress: Arc<Progress>,
     mount: Arc<Cancel>,
     /// What `core.Ask.Carry` carried.
-    #[expect(dead_code, reason = "the first ask that takes bytes comes with SFTP")]
     bytes: &'a [u8],
 }
 
@@ -284,7 +283,7 @@ impl Desk {
                 Ask::Names { ask } => ask.answer(&run),
                 Ask::Notices { ask } => ask.answer(),
                 Ask::Overview { ask } => ask.answer(&run),
-                Ask::Owner { ask } => self.owner.answer(ask),
+                Ask::Owner { ask } => self.owner.answer(ask, run.bytes),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Settings { ask } => ask.answer(&run),
                 Ask::Sharing { ask } => ask.answer(&run),

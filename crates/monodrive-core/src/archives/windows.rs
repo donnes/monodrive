@@ -3,13 +3,12 @@
 //! name, so each path is a folder extraction made, checked to be a real
 //! folder rather than a link or junction, joined with one plain name.
 
-use super::Entry;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_WRITE_ATTRIBUTES,
@@ -64,36 +63,43 @@ impl Dir {
         &self,
         _name: &OsStr,
         _target: Vec<u8>,
-        _modified: Option<SystemTime>,
+        _modified: Option<i64>,
     ) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
     /// Gives the folder the entry's modification time.
-    pub(super) fn finish(&self, entry: &Entry) -> io::Result<()> {
-        let Some(modified) = entry.modified else {
+    pub(super) fn finish(&self, _mode: Option<u32>, modified: Option<i64>) -> io::Result<()> {
+        let Some(modified) = modified else {
             return Ok(());
         };
         File::options()
             .access_mode(FILE_WRITE_ATTRIBUTES)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&self.0)?
-            .set_modified(modified)
+            .set_modified(at(modified))
     }
 }
 
 /// Gives a written file the entry's modification time, and makes it
 /// read-only when its owner couldn't write it.
-pub(super) fn finish_file(file: &File, entry: &Entry) -> io::Result<()> {
-    if let Some(modified) = entry.modified {
-        file.set_modified(modified)?;
+pub(super) fn finish_file(file: &File, mode: Option<u32>, modified: Option<i64>) -> io::Result<()> {
+    if let Some(modified) = modified {
+        file.set_modified(at(modified))?;
     }
-    if entry.mode.is_some_and(|mode| mode & 0o200 == 0) {
+    if mode.is_some_and(|mode| mode & 0o200 == 0) {
         let mut permissions = file.metadata()?.permissions();
         permissions.set_readonly(true);
         file.set_permissions(permissions)?;
     }
     Ok(())
+}
+
+fn at(seconds: i64) -> SystemTime {
+    match u64::try_from(seconds) {
+        Ok(after) => UNIX_EPOCH + Duration::from_secs(after),
+        Err(_) => UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()),
+    }
 }
 
 /// What stopped an entry being written: a link or file in the way.

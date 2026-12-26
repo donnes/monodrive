@@ -2,14 +2,12 @@
 //! relative to its folder with `O_NOFOLLOW`, so nothing is written through
 //! a link, whatever changes on the disk meanwhile.
 
-use super::Entry;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// An open folder that extraction writes into.
 pub(super) struct Dir(OwnedFd);
@@ -80,7 +78,7 @@ impl Dir {
         &self,
         name: &OsStr,
         target: Vec<u8>,
-        modified: Option<SystemTime>,
+        modified: Option<i64>,
     ) -> io::Result<()> {
         let (name, target) = (c_name(name)?, CString::new(target)?);
         // SAFETY: both are NUL-terminated and outlive the call, and the
@@ -104,24 +102,24 @@ impl Dir {
     }
 
     /// Gives the folder the entry's permissions and modification time.
-    pub(super) fn finish(&self, entry: &Entry) -> io::Result<()> {
-        finish(self.0.as_fd(), entry)
+    pub(super) fn finish(&self, mode: Option<u32>, modified: Option<i64>) -> io::Result<()> {
+        finish(self.0.as_fd(), mode, modified)
     }
 }
 
 /// Gives a written file the entry's permissions and modification time.
-pub(super) fn finish_file(file: &File, entry: &Entry) -> io::Result<()> {
-    finish(file.as_fd(), entry)
+pub(super) fn finish_file(file: &File, mode: Option<u32>, modified: Option<i64>) -> io::Result<()> {
+    finish(file.as_fd(), mode, modified)
 }
 
-fn finish(fd: BorrowedFd, entry: &Entry) -> io::Result<()> {
-    if let Some(mode) = entry.mode {
+fn finish(fd: BorrowedFd, mode: Option<u32>, modified: Option<i64>) -> io::Result<()> {
+    if let Some(mode) = mode {
         // SAFETY: `fd` is open.
         if unsafe { libc::fchmod(fd.as_raw_fd(), (mode & 0o777) as libc::mode_t) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }
-    if let Some(modified) = entry.modified {
+    if let Some(modified) = modified {
         let times = [omit(), timespec(modified)];
         // SAFETY: `fd` is open and `times` holds two timespecs.
         if unsafe { libc::futimens(fd.as_raw_fd(), times.as_ptr()) } != 0 {
@@ -149,13 +147,7 @@ fn omit() -> libc::timespec {
     }
 }
 
-fn timespec(time: SystemTime) -> libc::timespec {
-    let seconds = match time.duration_since(UNIX_EPOCH) {
-        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
-        Err(before) => 0i64
-            .checked_sub_unsigned(before.duration().as_secs())
-            .unwrap_or(i64::MIN),
-    };
+fn timespec(seconds: i64) -> libc::timespec {
     libc::timespec {
         tv_sec: seconds,
         tv_nsec: 0,

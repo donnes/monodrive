@@ -290,7 +290,7 @@ fn run_grep(args: GrepArgs) -> ToolReply needs { core.Core, std.sys.Clock } fail
     ToolReply.new(text, LinesSaid { items: move items, truncated: next.is_some() || !found.complete, next_cursor: next.clone() })
 }
 
-fn run_list_dir(args: ListDirArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_list_dir(args: ListDirArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let page = ToolPage.new(args.cursor, args.limit)?
     let order = Order { by: std.Name.name(args.sort), descending: args.descending, folders_first: args.folders_first }
     let listed = core.session_list(args.path, args.show_hidden, order, page.offset, page.limit)?

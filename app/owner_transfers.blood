@@ -80,7 +80,7 @@ priv fn left_out(to: str, count: u64) -> str {
 
 /// Copies an item from a server, the way any copy here is made, so its
 /// conflicts, Trash and undo are the same.
-fn Turn.download(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt } {
+fn Turn.download(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt } {
     let label = t.work.source.clone()
     defer ask_only(.Disconnect { job: t.op })
     try { t.fetch(engine)? } catch {
@@ -90,7 +90,7 @@ fn Turn.download(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { mon
     }
 }
 
-priv fn Turn.fetch(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+priv fn Turn.fetch(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt, Lost } {
     let label = t.work.source.clone()
     let into = t.spec.into.clone()
     if t.index >= t.spec.remote.len() { fail Refused { why: "$label: isn't a remote item." } }

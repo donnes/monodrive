@@ -1,12 +1,15 @@
 namespace monodrive
 
 fn read_archive(archive: str, folder: str, sort: Order) -> PagesEvent needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let level = core.archive_level(archive, folder, sort)?
+    let (open, level, stamp) = core.archive_page(archive, folder)?
+    let refusal = open.refusal()
+    let problems = Map.new<str, str>()
+    level.problems.for_each { inside, why => problems.insert("$archive/$inside", why.clone()) }
     let data = ArchivePageData {
-        archive: archive.clone(), stamp: level.stamp.clone(), claimed: level.claimed, listed: level.listed
-        refusal: archive_refusal(level), blocked: level.too_large || level.refusal is .Some(.TooMany)
-        problems: std.mem.take(mut level.problems)
+        archive: archive.clone(), stamp: move stamp, claimed: open.claimed(), listed: open.entries.len()
+        refusal: archive_refusal(refusal, open.entries.len(), open.total, open.too_large()), blocked: open.too_large() || refusal is .Some(.TooMany), problems: move problems
     }
+    core.sorted_level(mut level.entries, sort)?
     let rows: Vec<Entry> = []
     let minute: Option<u64> = .None
     let date = ""
@@ -17,7 +20,7 @@ fn read_archive(archive: str, folder: str, sort: Order) -> PagesEvent needs { co
             date = date_text(entry.modified, utc_offset(entry.modified), today)
         }
         rows.push(Entry {
-            name: entry.name.clone(), path: "$archive/${entry.inside}", kind: entry.kind.clone()
+            name: entry.name.clone(), path: "$archive/${entry.inside}", kind: std.Name.name(entry.kind)
             label: entry.label.clone(), bytes: entry.size, modified: entry.modified
             date: if entry.modified == 0 { "--" } else { date.clone() }
         })
@@ -26,10 +29,10 @@ fn read_archive(archive: str, folder: str, sort: Order) -> PagesEvent needs { co
 }
 
 /// Why Extract All won't run, if it won't.
-fn archive_refusal(level: core.Level) -> str {
-    if level.too_large { return "Claims to expand more than 1,100 times its size, as zip bombs do." }
-    match level.refusal {
-        .Some(.TooMany) => "Shows ${level.listed} of its ${level.total} entries, too many to extract."
+fn archive_refusal(refusal: Option<core.Refusal>, listed: u64, total: u64, too_large: bool) -> str {
+    if too_large { return "Claims to expand more than 1,100 times its size, as zip bombs do." }
+    match refusal {
+        .Some(.TooMany) => "Shows $listed of its $total entries, too many to extract."
         .Some(.Unextractable(n)) => "${if n == 1 { "1 entry" } else { "$n entries" }} can't be extracted, so Extract All won't run."
         _ => ""
     }

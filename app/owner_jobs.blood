@@ -165,7 +165,7 @@ priv fn Entry.public(j: Entry, copied: u64) -> Job needs { monodrive.core.Core }
     let (finished, total) = (copied, 0u64)
     for work in j.work {
         let name: Option<str> = if j.spec.kind == .Extract && j.spec.entry(work.source) == .Some("") {
-            .Some(known(.FolderName { path: work.source.clone() }, ""))
+            .Some(monodrive.core.unpacked_name(name_of(work.source)))
         } else { .None }
         if work.done is .Some(.To(_)) { finished += work.bytes }
         total += work.bytes
@@ -257,7 +257,7 @@ priv fn sources_now(paths: Vec<str>) -> Vec<Option<FileId>> needs { monodrive.co
 }
 
 /// What a job's request asks for, checked now.
-priv fn Engine.spec(e: Engine, request: Request) -> Spec needs { monodrive.core.Core } fails { Refused } {
+priv fn Engine.spec(e: Engine, request: Request) -> Spec needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
     match request {
         .Copy { paths, into, conflict } => {
             absolute(into)?
@@ -279,7 +279,7 @@ priv fn Engine.spec(e: Engine, request: Request) -> Spec needs { monodrive.core.
             absolute(into)?
             let id = sources_now([archive.clone()])?[0]
             let free: Option<u64> = known(.Free { path: into.clone() }, .None)
-            let items: Vec<str> = answer(.PlanArchive { path: archive.clone(), entries: entries.clone(), free })?
+            let items = try { monodrive.core.open_archive(archive)?.plan(entries, free)? } catch { failure => fail refused(failure) }
             let sources: Vec<str> = []
             // All of it, in a folder of its own, is the archive itself.
             for item in items { sources.push(if item == "" { archive.clone() } else { join(archive, item) }) }
