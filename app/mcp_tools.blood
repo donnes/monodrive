@@ -96,35 +96,35 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .Overview => run_overview(arguments_as(tool, arguments)?)?
         .StorageScan => run_storage_scan(arguments_as(tool, arguments)?)?
         .Duplicates => run_duplicates(arguments_as(tool, arguments)?)?
-        .Trash => run_trash(arguments_as(tool, arguments)?)?
-        .PutBack => run_put_back(arguments_as(tool, arguments)?)?
-        .Undo => run_undo(arguments_as(tool, arguments)?)?
-        .Redo => run_redo(arguments_as(tool, arguments)?)?
-        .Rename => run_rename(arguments_as(tool, arguments)?)?
-        .CreateFolder => run_create_folder(arguments_as(tool, arguments)?)?
-        .CreateFile => run_create_file(arguments_as(tool, arguments)?)?
-        .Duplicate => run_duplicate(arguments_as(tool, arguments)?)?
-        .Copy => run_copy(arguments_as(tool, arguments)?)?
-        .Move => run_move(arguments_as(tool, arguments)?)?
-        .ArchiveCreate => run_archive_create(arguments_as(tool, arguments)?)?
-        .ArchiveExtract => run_archive_extract(arguments_as(tool, arguments)?)?
-        .CleanupDuplicates => run_cleanup_duplicates(arguments_as(tool, arguments)?)?
-        .Download => run_download(arguments_as(tool, arguments)?)?
-        .RemoveDownload => run_remove_download(arguments_as(tool, arguments)?)?
+        .Trash => run_trash(session, arguments_as(tool, arguments)?)?
+        .PutBack => run_put_back(session, arguments_as(tool, arguments)?)?
+        .Undo => run_undo(session, arguments_as(tool, arguments)?)?
+        .Redo => run_redo(session, arguments_as(tool, arguments)?)?
+        .Rename => run_rename(mut session, arguments_as(tool, arguments)?)?
+        .CreateFolder => run_create_folder(session, arguments_as(tool, arguments)?)?
+        .CreateFile => run_create_file(session, arguments_as(tool, arguments)?)?
+        .Duplicate => run_duplicate(session, arguments_as(tool, arguments)?)?
+        .Copy => run_copy(session, arguments_as(tool, arguments)?)?
+        .Move => run_move(session, arguments_as(tool, arguments)?)?
+        .ArchiveCreate => run_archive_create(session, arguments_as(tool, arguments)?)?
+        .ArchiveExtract => run_archive_extract(session, arguments_as(tool, arguments)?)?
+        .CleanupDuplicates => run_cleanup_duplicates(mut session, arguments_as(tool, arguments)?)?
+        .Download => run_download(session, arguments_as(tool, arguments)?)?
+        .RemoveDownload => run_remove_download(session, arguments_as(tool, arguments)?)?
         .JobStatus => run_job_status(arguments_as(tool, arguments)?)?
-        .CancelJob => run_cancel_job(arguments_as(tool, arguments)?)?
-        .ContinueJob => run_continue_job(arguments_as(tool, arguments)?)?
-        .EditImage => run_edit_image(arguments_as(tool, arguments)?)?
-        .EditVideo => run_edit_video(arguments_as(tool, arguments)?)?
-        .Organize => run_organize(arguments_as(tool, arguments)?)?
+        .CancelJob => run_cancel_job(session, arguments_as(tool, arguments)?)?
+        .ContinueJob => run_continue_job(session, arguments_as(tool, arguments)?)?
+        .EditImage => run_edit_image(session, arguments_as(tool, arguments)?)?
+        .EditVideo => run_edit_video(session, arguments_as(tool, arguments)?)?
+        .Organize => run_organize(mut session, arguments_as(tool, arguments)?)?
         .SuggestNames => run_suggest_names(arguments_as(tool, arguments)?)?
         .ListPlaces => run_list_places(arguments_as(tool, arguments)?)?
         .Pin => run_pin(arguments_as(tool, arguments)?)?
         .Unpin => run_unpin(arguments_as(tool, arguments)?)?
-        .Eject => run_eject(arguments_as(tool, arguments)?)?
-        .Connect => run_connect(arguments_as(tool, arguments)?)?
-        .Disconnect => run_disconnect(arguments_as(tool, arguments)?)?
-        .AddServer => run_add_server(arguments_as(tool, arguments)?)?
+        .Eject => run_eject(session, arguments_as(tool, arguments)?)?
+        .Connect => run_connect(session, arguments_as(tool, arguments)?)?
+        .Disconnect => run_disconnect(session, arguments_as(tool, arguments)?)?
+        .AddServer => run_add_server(session, arguments_as(tool, arguments)?)?
         .ForgetServer => run_forget_server(arguments_as(tool, arguments)?)?
         .ListSearches => run_list_searches(arguments_as(tool, arguments)?)?
         .SaveSearch => run_save_search(arguments_as(tool, arguments)?)?
@@ -132,12 +132,12 @@ fn OwnTool.run(tool: OwnTool, mut session: McpSession, arguments: std.json.Value
         .RemoveSearch => run_remove_search(arguments_as(tool, arguments)?)?
         .ListWorktrees => run_list_worktrees(session, arguments_as(tool, arguments)?)?
         .WorktreeStatus => run_worktree_status(session, arguments_as(tool, arguments)?)?
-        .RemoveWorktree => run_remove_worktree(arguments_as(tool, arguments)?)?
+        .RemoveWorktree => run_remove_worktree(mut session, arguments_as(tool, arguments)?)?
         .ListRepos => run_list_repos(session, arguments_as(tool, arguments)?)?
         .RegisterRepo => run_register_repo(session, arguments_as(tool, arguments)?)?
         .ForgetRepo => run_forget_repo(session, arguments_as(tool, arguments)?)?
         .ListCommands => run_list_commands(session, arguments_as(tool, arguments)?)?
-        .RunCommand => run_run_command(session, arguments_as(tool, arguments)?)?
+        .RunCommand => run_run_command(mut session, arguments_as(tool, arguments)?)?
         .LocalsendDevices => run_localsend_devices(mut session, arguments_as(tool, arguments)?)?
         .LocalsendSend => run_localsend_send(session, arguments_as(tool, arguments)?)?
         .CheckUpdates => run_check_updates(arguments_as(tool, arguments)?)?
@@ -256,11 +256,8 @@ fn ToolError.at(e: ToolError, path: str) -> ToolError {
     ToolError { path: .Some(path.clone()), ..e.clone() }
 }
 
-/// The error for what a service said, whose words core turns into a code.
-fn ToolError.from_service(message: str) -> ToolError needs { core.Core } fails { core.Failure } {
-    let code: Option<ErrorCode> = std.FromName.from_name(core.error_code(message)?)
-    ToolError.new(code ?? .Internal, message)
-}
+/// The error for what a service said.
+fn ToolError.from_service(message: str) -> ToolError { ToolError.new(code_of(message), message) }
 
 /// The reply's text: the message, then the code an agent acts on.
 priv fn ToolError.text(e: ToolError) -> str {
@@ -381,13 +378,13 @@ fn finish_change(outcome: owner.Outcome) -> ChangeSaid needs { core.Core, std.sy
     let change = if outcome.job { ChangeSaid.of_job(wait_job(outcome.op, MOST_WAIT)?) } else { ChangeSaid.of_outcome(outcome) }
     if change.failed > 0 && change.failed == change.items.len() {
         let first = change.items[0].path.clone()
-        fail ToolError.from_service(change.text())?.at(first)
+        fail ToolError.from_service(change.text()).at(first)
     }
     move change
 }
 
-fn submit_change(request: owner.Request, request_id: Option<str>) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
-    let outcome = core.settled(core.session_submit(request, request_id)?)?
+fn McpSession.submit_change(session: McpSession, request: owner.Request, request_id: Option<str>) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let outcome = session.submit(request, request_id)?
     let change = finish_change(outcome)?
     ToolReply.new(change.text(), change)
 }
@@ -398,10 +395,6 @@ fn one_change(title: str, path: str, to: str) -> ToolReply {
         failed: 0, interrupted: false
     }
     ToolReply.new(change.text(), change)
-}
-
-fn check_may(what: str) needs { core.Core } fails { ToolError, core.Failure } {
-    let _ = core.settled(core.session_may(what)?)?
 }
 
 /// What a tool with a dry run replies: the plan and its token, or what running
@@ -425,16 +418,17 @@ struct PlannedSaid<P: std.Json + Shaped> {
 
 /// Keeps the plan this request holds and says so: its `text`, then the token
 /// that carries it out.
-fn OwnTool.planned<P: std.Json + Shaped>(tool: OwnTool, text: str, move plan: P) -> ToolReply needs { core.Core } fails { core.Failure } {
-    let token = core.keep_plan(std.Name.name(tool))?
+fn McpSession.planned<P: std.Json + Shaped>(mut session: McpSession, tool: OwnTool, text: str, move plan: P) -> ToolReply needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    let token = session.keep_change(tool, false)?
     ToolReply.new("${text}token: $token\n", PlannedSaid { plan: Option.Some(move plan), token: .Some(token) })
 }
 
 /// Carries out the plan a dry run of `tool` kept under `token`.
-fn OwnTool.confirm(tool: OwnTool, token: str, request_id: Option<str>) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
-    let outcome = core.settled(core.confirm_held(std.Name.name(tool), token, request_id)?)?
-    let change = finish_change(outcome)?
-    core.spend_plan(token, request_id)?
+fn McpSession.confirm(mut session: McpSession, tool: OwnTool, token: str, request_id: Option<str>) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let kept = session.kept(token, request_id)?
+    let request = if kept is .Change { tool: held, request } && held == std.Name.name(tool) { request.clone() } else { fail another_tools_plan() }
+    let change = finish_change(session.submit(request, request_id)?)?
+    session.spend(token, request_id)
     ToolReply.new(change.text(), change)
 }
 

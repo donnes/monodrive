@@ -1,0 +1,127 @@
+namespace monodrive.owner
+
+/// Asks the operation owner, starting it if none runs. Fails with why nothing
+/// changed. A lost connection sends the line again under the same request id,
+/// which the owner answers from its journal.
+fn ask_owner<T: std.Json>(message: Message) -> T needs { monodrive.core.Core } fails { monodrive.core.Failure } {
+    let said = monodrive.core.owner_line(std.json.encode(message))?
+    let reply: Try<T> = std.json.decode(said) ?? { fail .Said("Monodrive's file operations replied oddly.") }
+    match move reply { .Ok(value) => move value, .Err(why) => { fail .Said(move why) } }
+}
+
+/// Has the owner carry out `request` for whoever asked. An agent that gives its
+/// own `id` gets the first outcome again when it sends it again, from any
+/// session.
+fn send(request: Request, origin: monodrive.core.Origin, id: Option<str>) -> Outcome needs { monodrive.core.Core } fails { monodrive.core.Failure } {
+    let id = if id is .Some(own) { "agent-$own" } else { monodrive.core.request_id()? }
+    ask_owner(.Submit { submission: Submission { id, origin: origin.clone(), request: request.clone() } })?
+}
+
+/// Every job still going and the latest finished, newest first.
+fn all_jobs() -> Vec<Job> needs { monodrive.core.Core } fails { monodrive.core.Failure } { ask_owner(.Jobs)? }
+
+/// Where each of these items in the Trash came from, if Monodrive knows.
+fn origins(paths: Vec<str>) -> Vec<Option<str>> needs { monodrive.core.Core } fails { monodrive.core.Failure } { ask_owner(.Origins { paths: paths.clone() })? }
+
+/// Every command run going and the latest ended, newest first.
+fn command_runs() -> Vec<Run> needs { monodrive.core.Core } fails { monodrive.core.Failure } { ask_owner(.Runs)? }
+
+fn cancel_command(run: u64) needs { monodrive.core.Core } fails { monodrive.core.Failure } { let _: Option<bool> = ask_owner(.CancelRun { run })? }
+
+/// Runs the saved command `name` on `paths`. Nothing it changes can be undone.
+fn start_command(name: str, paths: Vec<str>, origin: monodrive.core.Origin) -> Run needs { monodrive.core.Core } fails { monodrive.core.Failure } {
+    let id = monodrive.core.request_id()?
+    let started: u64 = ask_owner(.RunCommand { id, origin: origin.clone(), name: name.clone(), paths: paths.clone() })?
+    for run in command_runs()? { if run.id == started { return run.clone() } }
+    fail .Said("No run $started.")
+}
+
+/// A command's run as clients see it.
+@derive(std.Json)
+struct Run {
+    id: u64
+    origin: monodrive.core.Origin
+    state: RunState
+    /// In seconds since 1970.
+    started: u64
+    plan: RunPlan
+    /// One for each invocation started so far, in order.
+    progress: Vec<RunProgress>
+    output: RunOutput
+}
+
+@derive(std.Json, Copy, Eq, std.Name)
+@std.Json(rename_all: "snake_case")
+enum RunState { Running, Completed, Failed, Cancelled }
+
+@derive(std.Json)
+struct RunPlan { name: str, invocations: Vec<RunInvocation> }
+
+@derive(std.Json)
+struct RunInvocation { argv: Vec<OsText>, cwd: str }
+
+@derive(std.Json)
+struct RunProgress {
+    /// `None` while it runs.
+    ended: Option<Ended>
+    millis: u64
+}
+
+/// The start and end of what a run printed, when it printed more than its limit.
+@derive(std.Json)
+struct RunOutput { head: str, tail: str, total: u64, kept: u64 }
+
+enum Ended {
+    Exited(i32)
+    /// By a signal Monodrive didn't send.
+    Signaled(i32)
+    TimedOut
+    Cancelled
+    /// It couldn't start.
+    Failed(str)
+}
+
+impl std.Json for Ended {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Exited(code) => put_named("exited", code, mut out, mut at)
+            .Signaled(signal) => put_named("signaled", signal, mut out, mut at)
+            .TimedOut => std.Json.to_json("timed_out", mut out, mut at)
+            .Cancelled => std.Json.to_json("cancelled", mut out, mut at)
+            .Failed(why) => put_named("failed", why, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Ended fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Ended fails { std.json.Bad } {
+        skip_space(bytes, mut at)
+        if at < bytes.len && bytes[at] == '"' {
+            let name: str = std.Json.from_json_at(bytes, mut at, depth + 1)?
+            return match name { "timed_out" => .TimedOut, "cancelled" => .Cancelled, _ => unknown(at)? }
+        }
+        let name = open_named(bytes, mut at, depth)?
+        let x: Ended = match name {
+            "exited" => .Exited(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "signaled" => .Signaled(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "failed" => .Failed(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            _ => unknown(at)?
+        }
+        expect_byte(bytes, mut at, '}')?
+        x
+    }
+    fn absent() -> Ended fails { std.json.Bad } { missing()? }
+}
+
+/// An argument as serde writes the system's text: its bytes.
+struct OsText { text: str }
+
+impl std.Json for OsText {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { put_named("Unix", std.bytes.of_str(x.text), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> OsText fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> OsText fails { std.json.Bad } {
+        let _ = open_named(bytes, mut at, depth)?
+        let raw: Vec<u8> = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        expect_byte(bytes, mut at, '}')?
+        OsText { text: monodrive.core.utf8_lossy(raw.view_of()) }
+    }
+    fn absent() -> OsText fails { std.json.Bad } { missing()? }
+}

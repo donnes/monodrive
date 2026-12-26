@@ -131,9 +131,9 @@ fn trash_tool() -> ToolSpec {
     }
 }
 
-fn run_trash(args: TrashArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_trash(session: McpSession, args: TrashArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let paths = OwnTool.Trash.local(args.paths)?
-    submit_change(.Trash { paths }, args.request_id)?
+    session.submit_change(.Trash { paths }, args.request_id)?
 }
 
 @derive(std.Json, Shaped)
@@ -151,9 +151,9 @@ fn put_back_tool() -> ToolSpec {
     }
 }
 
-fn run_put_back(args: PutBackArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_put_back(session: McpSession, args: PutBackArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let paths = OwnTool.PutBack.local(args.paths)?
-    submit_change(.PutBack { paths }, args.request_id)?
+    session.submit_change(.PutBack { paths }, args.request_id)?
 }
 
 @derive(std.Json, Shaped)
@@ -167,8 +167,8 @@ fn undo_tool() -> ToolSpec {
     }
 }
 
-fn run_undo(args: UndoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
-    submit_change(.Undo, args.request_id)?
+fn run_undo(session: McpSession, args: UndoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    session.submit_change(.Undo, args.request_id)?
 }
 
 @derive(std.Json, Shaped)
@@ -182,8 +182,8 @@ fn redo_tool() -> ToolSpec {
     }
 }
 
-fn run_redo(args: RedoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
-    submit_change(.Redo, args.request_id)?
+fn run_redo(session: McpSession, args: RedoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    session.submit_change(.Redo, args.request_id)?
 }
 
 @derive(std.Json, Shaped)
@@ -218,9 +218,9 @@ fn rename_tool() -> ToolSpec {
     }
 }
 
-fn run_rename(args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_rename(mut session: McpSession, args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.Rename
-    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    if args.confirm is .Some(token) { return session.confirm(tool, token, args.request_id)? }
     let rule = match (args.name, args.rule) {
         (.Some(name), .None) => {
             if args.paths.len() != 1 {
@@ -231,13 +231,13 @@ fn run_rename(args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } 
                 if args.dry_run {
                     fail ToolError.new(.UnsupportedOnSource, "A server's rename has no dry run: it renames at once, with no undo.")
                 }
-                check_may("change files")?
+                session.check_may("change files")?
                 let moved = core.settled(core.session_remote_rename(given, name)?)?
                 return one_change("Rename", moved.a, moved.b)
             }
             if !args.dry_run {
                 let path = tool.local([given])?[0].clone()
-                return submit_change(.Rename { path, name: name.clone() }, args.request_id)?
+                return session.submit_change(.Rename { path, name: name.clone() }, args.request_id)?
             }
             owner.Rule.Names { names: [name.clone()] }
         }
@@ -246,7 +246,7 @@ fn run_rename(args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } 
     }
     let paths = core.settled(core.local_paths(args.paths, "rename with a rule")?)?
     if !args.dry_run {
-        return submit_change(.RenameMany { paths, rule, preview: .None, skip_problems: args.skip_problems }, args.request_id)?
+        return session.submit_change(.RenameMany { paths, rule, preview: .None, skip_problems: args.skip_problems }, args.request_id)?
     }
     let plan = owner.preview_batch(paths, rule)?
     let text = ""
@@ -265,7 +265,7 @@ fn run_rename(args: RenameArgs) -> ToolReply needs { core.Core, std.sys.Clock } 
         text.push("${row.path} → ${row.name}$note\n")
         rows.push(RenameRowOut { path: row.path.clone(), name: row.name.clone(), status, why: move why })
     }
-    let token = core.keep_plan_with("rename", args.skip_problems)?
+    let token = session.keep_change(tool, args.skip_problems)?
     ToolReply.new("${text}token: $token\n", PlannedSaid { plan: Option.Some(move rows), token: .Some(move token) })
 }
 
@@ -285,12 +285,12 @@ fn create_folder_tool() -> ToolSpec {
     }
 }
 
-fn run_create_folder(args: CreateFolderArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_create_folder(session: McpSession, args: CreateFolderArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     if is_remote(args.path) {
         if !args.with.is_empty() {
             fail ToolError.new(.UnsupportedOnSource, "with only works on ${this_computer()}'s files.")
         }
-        check_may("change files")?
+        session.check_may("change files")?
         let at = core.settled(core.session_remote_mkdir(args.path)?)?
         return one_change("New Folder", at, at)
     }
@@ -300,7 +300,7 @@ fn run_create_folder(args: CreateFolderArgs) -> ToolReply needs { core.Core, std
     } else {
         .NewFolderWith { path, items: OwnTool.CreateFolder.local(args.with)? }
     }
-    submit_change(request, args.request_id)?
+    session.submit_change(request, args.request_id)?
 }
 
 @derive(std.Json, Shaped)
@@ -317,9 +317,9 @@ fn create_file_tool() -> ToolSpec {
     }
 }
 
-fn run_create_file(args: CreateFileArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_create_file(session: McpSession, args: CreateFileArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let path = OwnTool.CreateFile.local([args.path.clone()])?[0].clone()
-    submit_change(.NewFile { path }, args.request_id)?
+    session.submit_change(.NewFile { path }, args.request_id)?
 }
 
 @derive(std.Json, Shaped)
@@ -338,7 +338,7 @@ fn duplicate_tool() -> ToolSpec {
     }
 }
 
-fn run_duplicate(args: DuplicateArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_duplicate(session: McpSession, args: DuplicateArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let paths = OwnTool.Duplicate.local(args.paths)?
     let pairs: Vec<core.Pair<str, str>> = []
     for path in paths {
@@ -346,7 +346,7 @@ fn run_duplicate(args: DuplicateArgs) -> ToolReply needs { core.Core, std.sys.Cl
         pairs.push(core.Pair { a: path.clone(), b: move folder })
     }
     if args.require_clone { check_require_clone(pairs)? }
-    let outcome = core.settled(core.session_submit(.Duplicate { paths: paths.clone() }, args.request_id)?)?
+    let outcome = session.submit(.Duplicate { paths: paths.clone() }, args.request_id)?
     let change = finish_change(outcome)?
     if !pairs.is_empty() {
         let cloned = core.session_clones(pairs)?
@@ -381,7 +381,7 @@ fn copy_tool() -> ToolSpec {
     }
 }
 
-fn run_copy(args: CopyArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_copy(session: McpSession, args: CopyArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let to_server = is_remote(args.into)
     let from_server = for p in args.paths { if is_remote(p) { break true } } else { false }
     if (to_server || from_server) && args.require_clone {
@@ -413,7 +413,7 @@ fn run_copy(args: CopyArgs) -> ToolReply needs { core.Core, std.sys.Clock } fail
             fail ToolError.new(.UnsupportedOnSource, "One side of a copy is ${this_computer()}: copy between a server and ${this_computer()}.")
         }
     }
-    let reply = queue_job(request, args.request_id, args.wait_seconds)?
+    let reply = session.queue_job(request, args.request_id, args.wait_seconds)?
     if to_server { reply.text.push("A copy to a remote source has no undo: SFTP has no Trash.\n") }
     move reply
 }
@@ -436,10 +436,10 @@ fn move_tool() -> ToolSpec {
     }
 }
 
-fn run_move(args: MoveArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_move(session: McpSession, args: MoveArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let paths = OwnTool.Move.local(args.paths)?
     let into = OwnTool.Move.local([args.into.clone()])?[0].clone()
-    queue_job(.Move { paths, into, conflict: args.conflict }, args.request_id, args.wait_seconds)?
+    session.queue_job(.Move { paths, into, conflict: args.conflict }, args.request_id, args.wait_seconds)?
 }
 
 @derive(std.Json, Shaped)
@@ -460,9 +460,9 @@ fn archive_create_tool() -> ToolSpec {
     }
 }
 
-fn run_archive_create(args: ArchiveCreateArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_archive_create(session: McpSession, args: ArchiveCreateArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let paths = OwnTool.ArchiveCreate.local(args.paths)?
-    queue_job(.Compress { paths, make: args.format }, args.request_id, args.wait_seconds)?
+    session.queue_job(.Compress { paths, make: args.format }, args.request_id, args.wait_seconds)?
 }
 
 @derive(std.Json, Shaped)
@@ -486,10 +486,10 @@ fn archive_extract_tool() -> ToolSpec {
     }
 }
 
-fn run_archive_extract(args: ArchiveExtractArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_archive_extract(session: McpSession, args: ArchiveExtractArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let archive = OwnTool.ArchiveExtract.local([args.path.clone()])?[0].clone()
     let into = OwnTool.ArchiveExtract.local([args.into.clone()])?[0].clone()
-    queue_job(.Extract { archive, entries: args.entries.clone(), into, conflict: args.conflict }, args.request_id, args.wait_seconds)?
+    session.queue_job(.Extract { archive, entries: args.entries.clone(), into, conflict: args.conflict }, args.request_id, args.wait_seconds)?
 }
 
 @derive(std.Json, Shaped)
@@ -523,8 +523,8 @@ fn remove_download_tool() -> ToolSpec {
     }
 }
 
-priv fn ask_cloud(paths: Vec<str>, remove: bool, requested: str, unneeded: str) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    check_may("download or remove downloads")?
+priv fn ask_cloud(session: McpSession, paths: Vec<str>, remove: bool, requested: str, unneeded: str) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    session.check_may("download or remove downloads")?
     let local_paths = OwnTool.Download.local(paths)?
     let lines: Vec<str> = []
     let items: Vec<AskingOut> = []
@@ -553,14 +553,14 @@ priv fn ask_cloud(paths: Vec<str>, remove: bool, requested: str, unneeded: str) 
     }
     let text = "${std.text.join(lines, "\n")}\n"
     let all_failed = for item in items { if item.error.is_none() { break false } } else { true }
-    if all_failed { fail ToolError.from_service(text)? }
+    if all_failed { fail ToolError.from_service(text) }
     ToolReply.new(text, AskingsOut { items: move items })
 }
 
-fn run_download(args: CloudPathsArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    ask_cloud(args.paths, false, "downloading; stat shows when it's done", "already downloaded")?
+fn run_download(session: McpSession, args: CloudPathsArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    ask_cloud(session, args.paths, false, "downloading; stat shows when it's done", "already downloaded")?
 }
 
-fn run_remove_download(args: CloudPathsArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    ask_cloud(args.paths, true, "removing the download; download brings it back", "already not downloaded")?
+fn run_remove_download(session: McpSession, args: CloudPathsArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    ask_cloud(session, args.paths, true, "removing the download; download brings it back", "already not downloaded")?
 }

@@ -147,12 +147,9 @@ priv layer FakeChangesCore(sent: std.sync.Channel<str>, chosen: Option<Vec<str>>
                 let _ = sent.try_send("clear_recents")
                 std.bytes.of_str("true")
             }
-            .Changes { ask: .Origins { paths } } => {
-                let res: Vec<Option<str>> = []
-                for p in paths {
-                    if p.ends_with("known") { res.push(.Some("/home/u/known")) } else { res.push(.None) }
-                }
-                std.bytes.of_str(std.json.encode(res))
+            .Changes { ask: .Owner { line } } => {
+                assert line == "{\"origins\":{\"paths\":[\"/trash/known\",\"/trash/foreign\"]}}"
+                std.bytes.of_str(std.json.encode("{\"Ok\":[\"/home/u/known\",null]}"))
             }
             .Changes { ask: .CloudDownload { path } } => {
                 if path.ends_with("local") { std.bytes.of_str(std.json.encode(core.CloudAsked.Unneeded)) }

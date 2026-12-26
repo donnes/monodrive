@@ -248,16 +248,16 @@ priv fn risk_reply_text(removal: core.Removal) -> str {
     out
 }
 
-fn run_remove_worktree(args: RemoveWorktreeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_remove_worktree(mut session: McpSession, args: RemoveWorktreeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.RemoveWorktree
-    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    if args.confirm is .Some(token) { return session.confirm(tool, token, args.request_id)? }
     let .Some(given) = args.path else { fail ToolError.new(.InvalidArgument, "Give the worktree's path, or confirm a dry run's token.") }
     let path = tool.local([given.clone()])?[0].clone()
     let repo = if args.repo is .Some(repo) { tool.local([repo.clone()])?[0].clone() } else { path.clone() }
     let removal = core.worktree_removal(repo, path)?
-    let token = core.keep_plan(std.Name.name(tool))?
+    let token = session.keep_change(tool, false)?
     let risk = removal.risk
-    if risk.is_empty() && !args.dry_run { return tool.confirm(token, args.request_id)? }
+    if risk.is_empty() && !args.dry_run { return session.confirm(tool, token, args.request_id)? }
     let plan = AtRiskOut {
         path: removal.worktree.path.clone(), uncommitted: risk.paths, files: risk.files.clone(), unpushed: risk.unpushed
         commits: risk.commits.map { commit => "${short_oid(commit.hash)} ${commit.subject}" }, detached: risk.detached

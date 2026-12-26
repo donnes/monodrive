@@ -10,13 +10,16 @@ const CONTRACT: u64 = 1
 /// Short: Codex repeats it after every tool's description.
 priv const INSTRUCTIONS: str = "Monodrive: an always-current index of this Mac's files, faster than Spotlight or find. Paths are absolute or start with ~; a saved SSH server's are id:/path. Changes share the Monodrive window's undo history. A failed call ends with (error: code)."
 
-/// One agent's connection. What its tools share while some of them are still
-/// core's, such as the index and the plans of dry runs, core holds for it.
+/// One agent's connection. Its index and its connections core holds for it.
 struct McpSession {
     profile: core.McpProfile
     settings: str
     store: core.Store
     home: str
+    /// The name the agent's client gave, which its changes go under.
+    client: Option<str> = .None
+    /// What dry runs planned, oldest first, so a confirm runs only that.
+    plans: Vec<KeptPlan> = []
     /// The LocalSend devices this session listed, which it may send to.
     nearby: Vec<core.McpDevice> = []
     /// Read on the first request that needs them, since their schemas are
@@ -67,8 +70,7 @@ fn McpSession.handle(mut session: McpSession, line: str) -> Option<str> needs { 
     let params = if message.get_view("params") is .Some(params) { params.to_owned() } else { std.json.Value.Null }
     let result = match method {
         "initialize" => {
-            let client: Option<str> = if params.get_view("clientInfo") is .Some(info) { text_at(info, "name") } else { .None }
-            core.name_session(client)?
+            session.client = if params.get_view("clientInfo") is .Some(info) { text_at(info, "name") } else { .None }
             greeting(text_at(params, "protocolVersion"))?
         }
         "ping" => "{}"
@@ -98,7 +100,7 @@ priv fn McpSession.call(mut session: McpSession, name: str, arguments: str) -> O
     let given = std.json.Value.parse(arguments) ?? std.json.Value.Null
     .Some(try { tool.run(mut session, given)?.result() } catch {
         ToolError { code, message, retryable, path } => (ToolError { code, message, retryable, path }).result()
-        core.Failure.Said(why) => ToolError.from_service(why)?.result()
+        core.Failure.Said(why) => ToolError.from_service(why).result()
         core.Failure.Cancelled => fail core.Failure.Cancelled
     })
 }

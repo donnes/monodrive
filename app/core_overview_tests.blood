@@ -4,10 +4,12 @@ namespace monodrive
 layer OwnerlessCore(desk: u64, run: u64, m: MadeUp, sent: std.sync.Channel<str>, refused: bool): core.Core needs { core.Calls } {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
-            .Changes { ask: .Submit { request } } => {
-                let _ = sent.try_send(std.json.encode(request))
+            .Changes { ask: .RequestId } => std.bytes.of_str("\"1\"")
+            .Changes { ask: .Owner { line } } => {
+                let _ = sent.try_send(line.clone())
                 let result: owner.Try<str> = if refused { .Err("Busy") } else { .Ok("/trash/x") }
-                std.bytes.of_str(std.json.encode(owner.Outcome { op: 4, title: "Move to Trash", items: [owner.Item { path: "/x", result }] }))
+                let done = owner.Try.Ok(owner.Outcome { op: 4, title: "Move to Trash", items: [owner.Item { path: "/x", result }] })
+                std.bytes.of_str(std.json.encode(std.json.encode(done)))
             }
             _ => { provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? } }
         }

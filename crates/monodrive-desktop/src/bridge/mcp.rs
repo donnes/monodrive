@@ -5,13 +5,15 @@ use super::{Answer, Run, json, lock};
 use crate::service::Pending;
 use monodrive_core::{
     Origin, edits, localsend,
-    mcp::{Code, Session, ToolError, code_of, local},
-    ops, places, user_commands,
+    mcp::{Code, Session, ToolError, local},
+    ops, places,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
+    sync::mpsc,
     time::Duration,
 };
 
@@ -21,39 +23,12 @@ pub(super) enum Ask {
     Paths,
     /// Starts the session.
     Open { paths: Paths },
-    /// The name the agent's client gave, which its changes go under.
-    Named { client: Option<String> },
     /// The local files `paths` name, for `tool`, which works on no others.
     Local { paths: Vec<String>, tool: String },
-    /// Keeps the change this request holds, which a dry run of `tool` showed,
-    /// and answers with its token.
-    Keep {
-        tool: String,
-        #[serde(default)]
-        skip_problems: bool,
-    },
-    /// Submits what a dry run of `tool` showed, without spending the token yet.
-    Confirm {
-        tool: String,
-        token: String,
-        request_id: Option<String>,
-    },
-    /// Marks a dry run's token as spent.
-    Spend {
-        token: String,
-        request_id: Option<String>,
-    },
-    /// Submits an operation owner request for this session's agent.
-    Submit {
-        request: ops::Request,
-        request_id: Option<String>,
-    },
-    /// Lists the owner's jobs.
-    Jobs,
-    /// Lists the owner's saved-command runs.
-    Runs,
-    /// Cancels a saved-command run.
-    CancelRun { run: u64 },
+    /// Hands over the change this request holds, which a dry run showed.
+    TakeHeld { skip_problems: bool },
+    /// A name nobody can guess.
+    NewToken,
     /// Arms a journal watcher before reading jobs.
     WatchJournal,
     /// Waits up to `wait_ms` ms for the owner's journal to change.
@@ -87,14 +62,6 @@ pub(super) enum Ask {
     Find { name: String, limit: usize },
     /// Searches the session's index, starting it on first use.
     SearchIndex { query: String, limit: usize },
-    /// Keeps a dry-run saved command under a session token.
-    KeepCommand { name: String, paths: Vec<PathBuf> },
-    /// Reads the saved command kept under a token without spending it.
-    KeptCommand { token: String },
-    /// Starts a saved command through the owner and returns its Run.
-    StartCommand { name: String, paths: Vec<PathBuf> },
-    /// Runs a previously kept saved command token through the owner.
-    ConfirmCommand { token: String },
     /// Looks for nearby LocalSend devices using the session's identity.
     LocalsendLook { wait_seconds: u64 },
     /// Sends files or text to a LocalSend device using the session's identity.
@@ -104,14 +71,10 @@ pub(super) enum Ask {
         text: Option<String>,
         pin: Option<String>,
     },
-    /// The code an error from a service has.
-    Code { message: String },
     /// Why `line` isn't JSON.
     Misread { line: String },
-    /// Checks whether agents may perform `what`.
-    May { what: String },
-    /// Ejects the volume mounted at `path` for this session's agent.
-    Eject { path: PathBuf },
+    /// Ejects the volume mounted at `path` for whoever asked.
+    Eject { path: PathBuf, origin: Origin },
     /// Connects to an SSH server and saves it if new.
     ConnectSftp { host: String, start: Option<String> },
     /// Ends this session's connection to an SSH server.
@@ -144,13 +107,17 @@ impl Paths {
         })
     }
 
-    fn open(self) -> Session {
+    fn client(&self) -> ops::Client {
         let paths = ops::Paths {
-            state: self.state,
-            settings: self.settings,
-            trash: self.trash,
+            state: self.state.clone(),
+            settings: self.settings.clone(),
+            trash: self.trash.clone(),
         };
-        Session::new(ops::Client::new(paths, self.owner), self.store)
+        ops::Client::new(paths, self.owner.clone())
+    }
+
+    fn open(self) -> Session {
+        Session::new(self.client(), self.store)
     }
 }
 
@@ -207,86 +174,6 @@ struct SearchResult {
 }
 
 #[derive(Serialize)]
-struct KeptCommandValue {
-    name: String,
-    paths: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct WireRun {
-    id: u64,
-    by: String,
-    state: user_commands::RunState,
-    invocations: Vec<Vec<String>>,
-    progress: Vec<WireProgress>,
-    head: String,
-    tail: String,
-    total: u64,
-    kept: u64,
-}
-
-#[derive(Serialize)]
-struct WireProgress {
-    ended: Option<WireEnded>,
-    millis: u64,
-}
-
-#[derive(Serialize)]
-enum WireEnded {
-    Exited { code: i32 },
-    Signaled { signal: i32 },
-    TimedOut,
-    Cancelled,
-    Failed { message: String },
-}
-
-impl From<user_commands::Run> for WireRun {
-    fn from(run: user_commands::Run) -> Self {
-        let by = match run.origin {
-            Origin::Window => "window".into(),
-            Origin::Agent { client: Some(name) } => name,
-            Origin::Agent { client: None } => "agent".into(),
-        };
-        let invocations = run
-            .plan
-            .invocations
-            .into_iter()
-            .map(|inv| {
-                inv.argv
-                    .into_iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect()
-            })
-            .collect();
-        let progress = run
-            .progress
-            .into_iter()
-            .map(|p| WireProgress {
-                ended: p.ended.map(|ended| match ended {
-                    user_commands::Ended::Exited(code) => WireEnded::Exited { code },
-                    user_commands::Ended::Signaled(signal) => WireEnded::Signaled { signal },
-                    user_commands::Ended::TimedOut => WireEnded::TimedOut,
-                    user_commands::Ended::Cancelled => WireEnded::Cancelled,
-                    user_commands::Ended::Failed(message) => WireEnded::Failed { message },
-                }),
-                millis: p.millis,
-            })
-            .collect();
-        Self {
-            id: run.id,
-            by,
-            state: run.state,
-            invocations,
-            progress,
-            head: run.output.head,
-            tail: run.output.tail,
-            total: run.output.total,
-            kept: run.output.kept,
-        }
-    }
-}
-
-#[derive(Serialize)]
 struct WireSent {
     files: usize,
     bytes: u64,
@@ -308,52 +195,50 @@ impl Ask {
                 json(&Paths::user().ok_or("no home folder")?)
             }
             Self::Open { paths } => {
+                *lock(&run.desk.client) = Some(paths.client());
                 *lock(&run.desk.session) = Some(paths.open());
                 json(&())
             }
-            Self::Named { client } => with(run, |session| json(&session.named(client))),
             Self::Local { paths, tool } => tried(local(&paths, &tool)),
-            Self::Keep {
-                tool,
-                skip_problems,
-            } => {
+            Self::TakeHeld { skip_problems } => {
                 let Some(Pending::Operation(mut request)) = run.desk.replies.take(run.id) else {
                     return Err("There's no plan to keep.".into());
                 };
                 if skip_problems {
                     super::plans::settle(&mut request, &[], true)?;
                 }
-                with(run, |session| json(&session.hold(tool, request)))
+                json(&request)
             }
-            Self::Confirm {
-                tool,
-                token,
-                request_id,
-            } => with(run, |session| {
-                tried(session.confirm_held(&tool, &token, request_id.as_deref()))
-            }),
-            Self::Spend { token, request_id } => with(run, |session| {
-                session.spend(&token, request_id.as_deref());
-                json(&())
-            }),
-            Self::Submit {
-                request,
-                request_id,
-            } => with(run, |session| {
-                tried(session.submit(request, request_id.as_deref()))
-            }),
-            Self::Jobs => with(run, |session| tried(session.jobs())),
-            Self::Runs => with(run, |session| {
-                tried(
-                    session
-                        .runs()
-                        .map(|runs| runs.into_iter().map(WireRun::from).collect::<Vec<_>>()),
-                )
-            }),
-            Self::CancelRun { run: id } => with(run, |session| tried(session.cancel_run(id))),
-            Self::WatchJournal => with(run, |session| json(&session.watch_journal())),
+            Self::NewToken => {
+                let unique = RandomState::new().hash_one(std::process::id());
+                json(&format!("{unique:016x}"))
+            }
+            Self::WatchJournal => {
+                let mut journal = lock(&run.desk.journal);
+                if journal.is_none() {
+                    let (tell, told) = mpsc::channel();
+                    let watch = run.with_client(|client| {
+                        let changed = move || {
+                            let _ = tell.send(());
+                        };
+                        client.watch(changed).map_err(|e| e.to_string())
+                    });
+                    *journal = watch.ok().map(|watch| (watch, told));
+                }
+                if let Some((_, told)) = journal.as_ref() {
+                    while told.try_recv().is_ok() {}
+                }
+                json(&journal.is_some())
+            }
             Self::WaitJournal { wait_ms } => {
-                with(run, |session| json(&session.wait_journal(wait_ms)))
+                let journal = lock(&run.desk.journal);
+                let changed = journal.as_ref().is_some_and(|(_, told)| {
+                    let changed = told.recv_timeout(Duration::from_millis(wait_ms)).is_ok();
+                    // A job writes it once per item; one look covers them all.
+                    while told.try_recv().is_ok() {}
+                    changed
+                });
+                json(&changed)
             }
             Self::Clones { pairs } => json(
                 &pairs
@@ -430,21 +315,6 @@ impl Ask {
                 };
                 json(&result)
             }),
-            Self::KeepCommand { name, paths } => {
-                with(run, |session| json(&session.keep_command(name, paths)))
-            }
-            Self::KeptCommand { token } => with(run, |session| {
-                let outcome = session
-                    .kept_command(&token)
-                    .map(|(name, paths)| KeptCommandValue { name, paths });
-                tried(outcome)
-            }),
-            Self::StartCommand { name, paths } => with(run, |session| {
-                tried(session.start_command(&name, paths).map(WireRun::from))
-            }),
-            Self::ConfirmCommand { token } => with(run, |session| {
-                tried(session.confirm_command(&token).map(WireRun::from))
-            }),
             Self::LocalsendLook { wait_seconds } => with(run, |session| {
                 let outcome = session
                     .localsend()
@@ -503,13 +373,13 @@ impl Ask {
                 })();
                 tried(outcome)
             }),
-            Self::Code { message } => json(&code_of(&message)),
             Self::Misread { line } => {
                 let read = serde_json::from_str::<Value>(&line);
                 json(&read.err().map(|e| e.to_string()))
             }
-            Self::May { what } => with(run, |session| tried(session.may(&what))),
-            Self::Eject { path } => with(run, |session| tried(session.eject(&path))),
+            Self::Eject { path, origin } => {
+                json(&run.with_client(|client| client.eject(&path, &origin))?)
+            }
             Self::ConnectSftp { host, start } => with(run, |session| {
                 tried(session.connect_sftp(&host, start.as_deref()))
             }),

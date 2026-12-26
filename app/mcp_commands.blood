@@ -79,20 +79,16 @@ fn run_command_tool() -> ToolSpec {
     }
 }
 
-priv fn run_command_reply(run: core.WireRun) -> ToolReply {
+priv fn run_command_reply(run: owner.Run) -> ToolReply {
     let view = job_view_of_run(run)
     let text = "${view.text()}Commands aren't undoable: Monodrive can't reverse what one changes.\n"
     ToolReply.new(text, view)
 }
 
-fn run_run_command(session: McpSession, args: RunCommandArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    if args.confirm is .Some(token) && !args.dry_run {
-        let started = core.settled(core.session_confirm_command(token)?)?
-        return run_command_reply(started)
-    }
+fn run_run_command(mut session: McpSession, args: RunCommandArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let (name, paths) = if args.confirm is .Some(token) {
-        let kept = core.settled(core.session_kept_command(token)?)?
-        (kept.name, kept.paths)
+        let kept = session.kept(token, .None)?
+        if kept is .Command { name, paths } { (name.clone(), paths.clone()) } else { fail another_tools_plan() }
     } else {
         let .Some(given) = args.name else { fail ToolError.new(.InvalidArgument, "Give the name of a saved command.") }
         (given.clone(), OwnTool.RunCommand.local(args.paths)?)
@@ -113,10 +109,11 @@ fn run_run_command(session: McpSession, args: RunCommandArgs) -> ToolReply needs
         if !plan.env.is_empty() {
             text.push("env adds ${core.encode_sorted_env(plan.env)}\n")
         }
-        let token = core.session_keep_command(name, paths)?
+        let token = session.keep(.Command { name, paths })?
         text.push("token: $token\n")
         return ToolReply.new(text, PlannedInvocations { plan: .Some(move invocations), token: .Some(move token) })
     }
-    let started = core.settled(core.session_start_command(name, paths)?)?
+    let started = owner.start_command(name, paths, session.origin())?
+    if args.confirm is .Some(token) { session.spend(token, .None) }
     run_command_reply(started)
 }

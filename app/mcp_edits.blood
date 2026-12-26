@@ -238,24 +238,24 @@ fn video_extension(path: str) -> str {
     "mp4"
 }
 
-fn run_edit_image(args: EditImageArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_edit_image(session: McpSession, args: EditImageArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let path = OwnTool.EditImage.local([args.path.clone()])?[0].clone()
-    check_may("change files")?
+    session.check_may("change files")?
     let opened = core.settled(core.open_edit(path)?)?
     let _ = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
     let prepared = core.settled(core.render_image(path, args.steps, picture_extension(path))?)?
     defer { let _ = try core.discard_edit(prepared) }
     let save: owner.SaveTo = if args.replace { .Replace } else { .Copy }
-    submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
+    session.submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
 }
 
-fn run_edit_video(args: EditVideoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_edit_video(session: McpSession, args: EditVideoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let path = OwnTool.EditVideo.local([args.path.clone()])?[0].clone()
-    check_may("change files")?
+    session.check_may("change files")?
     let opened = core.settled(core.open_edit(path)?)?
     let _ = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
     let prepared = core.settled(core.render_video(path, args.steps, video_extension(path))?)?
     defer { let _ = try core.discard_edit(prepared) }
     let save: owner.SaveTo = if args.replace { .Replace } else { .Copy }
-    submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
+    session.submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
 }

@@ -4,15 +4,10 @@ namespace monodrive.core
 pub enum McpAsk {
     Paths
     Open { paths: McpPaths }
-    Named { client: Option<str> }
     Local { paths: Vec<str>, tool: str }
-    Keep { tool: str, skip_problems: bool = false }
-    Confirm { tool: str, token: str, request_id: Option<str> }
-    Spend { token: str, request_id: Option<str> }
-    Submit { request: monodrive.owner.Request, request_id: Option<str> = .None }
-    Jobs
-    Runs
-    CancelRun { run: u64 }
+    /// Hands over the change this request holds.
+    TakeHeld { skip_problems: bool }
+    NewToken
     WatchJournal
     WaitJournal { wait_ms: u64 }
     Clones { pairs: Vec<Pair<str, str>> }
@@ -25,16 +20,10 @@ pub enum McpAsk {
     Connected { ids: Vec<str> }
     Find { name: str, limit: u64 }
     SearchIndex { query: str, limit: u64 }
-    KeepCommand { name: str, paths: Vec<str> }
-    KeptCommand { token: str }
-    StartCommand { name: str, paths: Vec<str> }
-    ConfirmCommand { token: str }
     LocalsendLook { wait_seconds: u64 }
     LocalsendSend { device: McpDevice, paths: Option<Vec<str>> = .None, text: Option<str> = .None, pin: Option<str> = .None }
-    Code { message: str }
     Misread { line: str }
-    May { what: str }
-    Eject { path: str }
+    Eject { path: str, origin: Origin }
     ConnectSftp { host: str, start: Option<str> = .None }
     DisconnectSftp { id: str }
 }
@@ -69,34 +58,6 @@ pub fn settled<T>(move tried: Tried<T>) -> T fails { monodrive.ToolError } {
     }
 }
 
-@derive(std.Json)
-pub struct KeptCommandValue { name: str, paths: Vec<str> }
-
-@derive(std.Json)
-pub enum WireEnded {
-    Exited { code: i32 }
-    Signaled { signal: i32 }
-    TimedOut
-    Cancelled
-    Failed { message: str }
-}
-
-@derive(std.Json)
-pub struct WireProgress { ended: Option<WireEnded> = .None, millis: u64 = 0 }
-
-@derive(std.Json)
-pub struct WireRun {
-    id: u64
-    by: str
-    state: str
-    invocations: Vec<Vec<str>> = []
-    progress: Vec<WireProgress> = []
-    head: str = ""
-    tail: str = ""
-    total: u64 = 0
-    kept: u64 = 0
-}
-
 @derive(std.Json, Copy, Eq)
 @std.Json(rename_all: "snake_case")
 pub enum McpDeviceKind { Phone, Computer, Browser, Headless, Server }
@@ -119,51 +80,20 @@ priv fn mcp<T: std.Json>(move ask: McpAsk) -> T needs { Core } fails { Failure }
 
 pub fn mcp_paths() -> McpPaths needs { Core } fails { Failure } { mcp(.Paths)? }
 
-/// Starts the session the tools that haven't moved share: their index,
-/// connections, and the plans their dry runs kept.
+/// Starts what a session's tools share: its index, its connections and its line
+/// to the operation owner.
 pub fn open_session(paths: McpPaths) needs { Core } fails { Failure } { let _ = Core.ask(.Mcp { ask: .Open { paths: paths.clone() } })? }
-
-/// The name the agent's client gave, which its changes go under.
-pub fn name_session(client: Option<str>) needs { Core } fails { Failure } { let _ = Core.ask(.Mcp { ask: .Named { client: client.clone() } })? }
 
 /// The local files `paths` name, for `tool`, which works on no others.
 pub fn local_paths(paths: Vec<str>, tool: str) -> Tried<Vec<str>> needs { Core } fails { Failure } {
     mcp(.Local { paths: paths.clone(), tool: tool.clone() })?
 }
 
-/// Keeps the change this request holds, which a dry run of `tool` showed, and
-/// answers with the token that carries it out once, within 10 minutes.
-pub fn keep_plan(tool: str) -> str needs { Core } fails { Failure } { mcp(.Keep { tool: tool.clone() })? }
+/// The change this request holds, handed over for the session to keep.
+pub fn take_held(skip_problems: bool) -> monodrive.owner.Request needs { Core } fails { Failure } { mcp(.TakeHeld { skip_problems })? }
 
-/// Like `keep_plan`, setting `skip_problems` on a held batch rename.
-pub fn keep_plan_with(tool: str, skip_problems: bool) -> str needs { Core } fails { Failure } {
-    mcp(.Keep { tool: tool.clone(), skip_problems })?
-}
-
-/// Submits what a dry run of `tool` kept under `token`, without spending the
-/// token yet.
-pub fn confirm_held(tool: str, token: str, request_id: Option<str>) -> Tried<monodrive.owner.Outcome> needs { Core } fails { Failure } {
-    mcp(.Confirm { tool: tool.clone(), token: token.clone(), request_id: request_id.clone() })?
-}
-
-/// Marks the plan under `token` as spent.
-pub fn spend_plan(token: str, request_id: Option<str>) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Mcp { ask: .Spend { token: token.clone(), request_id: request_id.clone() } })?
-}
-
-/// Submits an operation owner request for this session's agent.
-pub fn session_submit(request: monodrive.owner.Request, request_id: Option<str>) -> Tried<monodrive.owner.Outcome> needs { Core } fails { Failure } {
-    mcp(.Submit { request: request.clone(), request_id: request_id.clone() })?
-}
-
-/// Lists the owner's jobs for this session.
-pub fn session_jobs() -> Tried<Vec<monodrive.owner.Job>> needs { Core } fails { Failure } { mcp(.Jobs)? }
-
-/// Lists the owner's saved-command runs for this session.
-pub fn session_runs() -> Tried<Vec<WireRun>> needs { Core } fails { Failure } { mcp(.Runs)? }
-
-/// Cancels a saved-command run.
-pub fn session_cancel_run(run: u64) -> Tried<Option<bool>> needs { Core } fails { Failure } { mcp(.CancelRun { run })? }
+/// A name nobody can guess, for one plan.
+pub fn new_token() -> str needs { Core } fails { Failure } { mcp(.NewToken)? }
 
 /// Arms a watcher on the owner's journal before checking jobs.
 pub fn session_watch_journal() -> bool needs { Core } fails { Failure } { mcp(.WatchJournal)? }
@@ -218,22 +148,6 @@ pub fn session_search_index(query: str, limit: u64) -> IndexResult needs { Core 
     mcp(.SearchIndex { query: query.clone(), limit })?
 }
 
-pub fn session_keep_command(name: str, paths: Vec<str>) -> str needs { Core } fails { Failure } {
-    mcp(.KeepCommand { name: name.clone(), paths: paths.clone() })?
-}
-
-pub fn session_kept_command(token: str) -> Tried<KeptCommandValue> needs { Core } fails { Failure } {
-    mcp(.KeptCommand { token: token.clone() })?
-}
-
-pub fn session_start_command(name: str, paths: Vec<str>) -> Tried<WireRun> needs { Core } fails { Failure } {
-    mcp(.StartCommand { name: name.clone(), paths: paths.clone() })?
-}
-
-pub fn session_confirm_command(token: str) -> Tried<WireRun> needs { Core } fails { Failure } {
-    mcp(.ConfirmCommand { token: token.clone() })?
-}
-
 pub fn session_localsend_look(wait_seconds: u64) -> Tried<Vec<McpDevice>> needs { Core } fails { Failure } {
     mcp(.LocalsendLook { wait_seconds })?
 }
@@ -242,20 +156,12 @@ pub fn session_localsend_send(device: McpDevice, paths: Option<Vec<str>>, text: 
     mcp(.LocalsendSend { device: device.clone(), paths: paths.clone(), text: text.clone(), pin: pin.clone() })?
 }
 
-/// The error code for what a service said.
-pub fn error_code(message: str) -> str needs { Core } fails { Failure } { mcp(.Code { message: message.clone() })? }
-
 /// Why `line` isn't JSON.
 pub fn misread(line: str) -> Option<str> needs { Core } fails { Failure } { mcp(.Misread { line: line.clone() })? }
 
-/// Checks whether agents may perform `what` in this session.
-pub fn session_may(what: str) -> Tried<Option<bool>> needs { Core } fails { Failure } {
-    mcp(.May { what: what.clone() })?
-}
-
-/// Ejects the volume mounted at `path` for this session's agent.
-pub fn session_eject(path: str) -> Tried<str> needs { Core } fails { Failure } {
-    mcp(.Eject { path: path.clone() })?
+/// Ejects the volume mounted at `path` for whoever asked, and says so.
+pub fn eject_volume(path: str, origin: Origin) -> str needs { Core } fails { Failure } {
+    mcp(.Eject { path: path.clone(), origin: origin.clone() })?
 }
 
 /// Connects to an SSH server and saves it if new.

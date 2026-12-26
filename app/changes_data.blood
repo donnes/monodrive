@@ -71,14 +71,14 @@ fn run_change(change: Change) -> Changed needs { core.Core } fails { core.Failur
 
 fn read_jobs() -> Vec<Job> needs { core.Core } fails { core.Failure } {
     let home = core.env()?.home
-    let raw = core.jobs()?
+    let raw = owner.all_jobs()?
     let out: Vec<Job> = []
     for job in raw { out.push(job_summary(job, home)) }
     move out
 }
 
 fn read_restorable(paths: Vec<str>) -> Vec<str> needs { core.Core } fails { core.Failure } {
-    let origins = core.origins(paths)?
+    let origins = owner.origins(paths)?
     let out: Vec<str> = []
     let n = if paths.len() < origins.len() { paths.len() } else { origins.len() }
     for i in 0..n {

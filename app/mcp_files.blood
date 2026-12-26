@@ -254,7 +254,7 @@ priv fn typed_terms(text: str) -> Vec<Term> fails { ToolError } {
 }
 
 priv fn agent_wanted(terms: Vec<Term>, folder: Option<str>) -> core.Wanted needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
-    try { terms_wanted(terms, folder, seconds_now())? } catch { BadSearch { why } => fail ToolError.from_service(why)? }
+    try { terms_wanted(terms, folder, seconds_now())? } catch { BadSearch { why } => fail ToolError.from_service(why) }
 }
 
 /// `ls -F` markers, so agents can tell folders and links from files.
@@ -468,7 +468,7 @@ fn part_text(move data: Vec<u8>, more: bool) -> Option<str> {
 fn run_thumbnail(args: ThumbnailArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let path = OwnTool.Thumbnail.local([args.path.clone()])?[0].clone()
     let jpeg = try { core.picture_of(path, std.num.clamp(args.side, 16, 1024))? } catch {
-        core.Failure.Said(why) => fail ToolError { path: .Some(args.path.clone()), ..ToolError.from_service(why)? }
+        core.Failure.Said(why) => fail ToolError { path: .Some(args.path.clone()), ..ToolError.from_service(why) }
         core.Failure.Cancelled => fail core.Failure.Cancelled
     }
     let reply = ToolReply.new("", PictureSaid { path, mime_type: "image/jpeg" })

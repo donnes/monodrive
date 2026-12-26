@@ -29,9 +29,9 @@ fn organize_tool() -> ToolSpec {
     }
 }
 
-fn run_organize(args: OrganizeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_organize(mut session: McpSession, args: OrganizeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.Organize
-    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    if args.confirm is .Some(token) { return session.confirm(tool, token, args.request_id)? }
     if args.path is .Some(path) && args.dry_run {
         let folder = tool.local([path.clone()])?[0].clone()
         defer core.forget_scan()?
@@ -49,7 +49,7 @@ fn run_organize(args: OrganizeArgs) -> ToolReply needs { core.Core, std.sys.Cloc
         }
         text.push("left where they are: ${proposal.unplaced}\n")
         core.hold_organize(proposal.groups)?
-        return tool.planned(text, move plan)?
+        return session.planned(tool, text, move plan)?
     }
     fail ToolError.new(.InvalidArgument, "Dry run first with path and dry_run: true, then confirm its token.")
 }

@@ -31,9 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let line = line?;
         let reply = if line == "wait" {
             settled(&mut client)?;
-            client.relay("\"jobs\"")?
+            client.relay("\"jobs\"".into())?
         } else {
-            client.relay(&line)?
+            client.relay(line)?
         };
         write!(out, "{reply}")?;
         out.flush()?;

@@ -1,0 +1,92 @@
+namespace monodrive
+
+/// How many plans a session keeps, and for how long.
+priv const PLANS_KEPT: u64 = 16
+priv const PLAN_LIFE_NS: u64 = 600_000_000_000
+
+/// What a dry run showed, kept for the confirm that runs exactly it.
+enum Kept {
+    Change { tool: str, request: owner.Request }
+    Command { name: str, paths: Vec<str> }
+}
+
+struct KeptPlan {
+    token: str
+    made: u64
+    kept: Kept
+    /// The request id that ran it, so a retry of that call reaches the owner,
+    /// which answers with what it did the first time.
+    ran: Option<str> = .None
+}
+
+fn McpSession.origin(session: McpSession) -> core.Origin { .Agent { client: session.client.clone() } }
+
+priv fn McpSession.forget_old(mut session: McpSession) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    session.plans.retain { plan => now - plan.made < PLAN_LIFE_NS }
+}
+
+/// Keeps a dry run's plan under a new token, for one confirm.
+fn McpSession.keep(mut session: McpSession, move kept: Kept) -> str needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    session.forget_old()
+    if session.plans.len() >= PLANS_KEPT { let _ = try session.plans.remove(0) }
+    let token = core.new_token()?
+    session.plans.push(KeptPlan { token: token.clone(), made: std.sys.Clock.now(), kept: move kept })
+    token
+}
+
+/// Keeps the change this request holds, which a dry run of `tool` showed.
+fn McpSession.keep_change(mut session: McpSession, tool: OwnTool, skip_problems: bool) -> str needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    session.keep(.Change { tool: std.Name.name(tool), request: core.take_held(skip_problems)? })?
+}
+
+/// The plan kept under `token`, until it runs. It stays kept when the owner
+/// refuses it whole, so it can be confirmed again, and a run's own request id
+/// may send it again.
+fn McpSession.kept(mut session: McpSession, token: str, request_id: Option<str>) -> Kept needs { std.sys.Clock } fails { ToolError } {
+    session.forget_old()
+    for plan in session.plans {
+        if plan.token == token && (plan.ran.is_none() || plan.ran == request_id) { return plan.kept.clone() }
+    }
+    fail ToolError.new(.ChangedSincePreview, "No plan with that token in this session. A plan runs once, within 10 minutes; dry run again.")
+}
+
+/// Marks the plan under `token` as run by `request_id`.
+fn McpSession.spend(mut session: McpSession, token: str, request_id: Option<str>) {
+    if request_id is .None { session.plans.retain { plan => plan.token != token }; return }
+    for plan in mut session.plans { if plan.token == token { plan.ran = request_id.clone() } }
+}
+
+fn another_tools_plan() -> ToolError { ToolError.new(.InvalidArgument, "That token is another tool's plan.") }
+
+/// Has the owner carry out `request` for this session's agent.
+fn McpSession.submit(session: McpSession, request: owner.Request, request_id: Option<str>) -> owner.Outcome needs { core.Core } fails { core.Failure } {
+    owner.send(request, session.origin(), request_id)?
+}
+
+/// Refuses `what` while agents may not change files, before anything is
+/// written.
+fn McpSession.check_may(session: McpSession, what: str) needs { core.Core } fails { ToolError } {
+    if !owner.agents_change_files(session.settings) {
+        fail ToolError.new(.AgentsDisabled, "Agents can't $what: Let agents change files is off in Monodrive's Agents settings.")
+    }
+}
+
+/// The code a service's message has. Services report errors as text; these
+/// phrases are theirs, so this is the one place a message turns into a code.
+fn code_of(message: str) -> ErrorCode {
+    let said = std.text.lower(message)
+    if said.starts_with("agents can't") { return .AgentsDisabled }
+    let phrases: Vec<(ErrorCode, Vec<str>)> = [
+        (.ChangedSincePreview, ["changed since"])
+        (.NameTaken, ["already exists"])
+        (.NotDownloaded, ["isn't downloaded", "not downloaded"])
+        (.NoTrashOnVolume, ["no trash", "can't be moved to the trash"])
+        (.PermissionDenied, ["permission denied", "not permitted"])
+        (.NotFound, ["no such file", "doesn't exist", "not found", "no job ", "no run "])
+        (.Busy, ["busy", "aren't reachable"])
+        (.InvalidArgument, ["absolute", "already used for another"])
+    ]
+    for one in phrases { if one.1.any({ phrase => said.contains(phrase) }) { return one.0 } }
+    .Failed
+}

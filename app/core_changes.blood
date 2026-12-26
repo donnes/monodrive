@@ -2,9 +2,9 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum ChangesAsk {
-    Submit { request: monodrive.owner.Request }
-    Jobs
-    Origins { paths: Vec<str> }
+    /// Sends the operation owner a line and answers with its own.
+    Owner { line: str }
+    RequestId
     CloudDownload { path: str }
     CloudProgress { paths: Vec<str> }
     CloudRemove { path: str }
@@ -56,17 +56,15 @@ pub enum CloudProgress {
     Failed(str)
 }
 
+/// What the operation owner says to `line`, started if none runs.
+pub fn owner_line(line: str) -> str needs { Core } fails { Failure } { read(.Changes { ask: .Owner { line: line.clone() } })? }
+
+/// An id no other request has, from any process.
+pub fn request_id() -> str needs { Core } fails { Failure } { read(.Changes { ask: .RequestId })? }
+
 /// Has the operation owner do what the window asks.
 pub fn submit_change(request: monodrive.owner.Request) -> monodrive.owner.Outcome needs { Core } fails { Failure } {
-    read(.Changes { ask: .Submit { request: request.clone() } })?
-}
-
-pub fn jobs() -> Vec<monodrive.owner.Job> needs { Core } fails { Failure } {
-    read(.Changes { ask: .Jobs })?
-}
-
-pub fn origins(paths: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } {
-    read(.Changes { ask: .Origins { paths: paths.clone() } })?
+    monodrive.owner.send(request, .Window, .None)?
 }
 
 pub fn cloud_download(path: str) -> CloudAsked needs { Core } fails { Failure } {

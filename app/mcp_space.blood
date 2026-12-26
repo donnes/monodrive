@@ -281,9 +281,9 @@ fn cleanup_duplicates_tool() -> ToolSpec {
     }
 }
 
-fn run_cleanup_duplicates(args: CleanupDuplicatesArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_cleanup_duplicates(mut session: McpSession, args: CleanupDuplicatesArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let tool = OwnTool.CleanupDuplicates
-    if args.confirm is .Some(token) { return tool.confirm(token, args.request_id)? }
+    if args.confirm is .Some(token) { return session.confirm(tool, token, args.request_id)? }
     if args.path is .Some(path) && args.dry_run {
         let named = core.items_at(tool.local(args.trash)?)?
         let folder = tool.local([path.clone()])?[0].clone()
@@ -298,7 +298,7 @@ fn run_cleanup_duplicates(args: CleanupDuplicatesArgs) -> ToolReply needs { core
             core.Failure.Cancelled => fail core.Failure.Cancelled
         }
         core.hold_cleanup(.None, plan)?
-        return tool.planned(cleanup_text(plan), cleanup_said(plan))?
+        return session.planned(tool, cleanup_text(plan), cleanup_said(plan))?
     }
     fail ToolError.new(.InvalidArgument, "Dry run first with path, trash and dry_run: true, then confirm its token.")
 }

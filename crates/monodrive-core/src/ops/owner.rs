@@ -8,6 +8,7 @@ use crate::disk::{Watch, lock, try_lock};
 use crate::os_ext::CommandExt as _;
 #[cfg(unix)]
 use crate::os_ext::{MetadataExt, PermissionsExt};
+#[cfg(feature = "rules")]
 use crate::user_commands::Run;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -369,10 +370,9 @@ impl Client {
         origin: Origin,
         request: Request,
     ) -> Result<Outcome, String> {
-        self.sent += 1;
         let id = match id {
             Some(id) => format!("agent-{id}"),
-            None => format!("{}-{}", self.prefix, self.sent),
+            None => self.next_id(),
         };
         let submission = Submission {
             id,
@@ -385,6 +385,7 @@ impl Client {
         self.ask(&Message::Submit(submission))
     }
 
+    #[cfg(feature = "rules")]
     /// Where each of these items in the Trash came from, if this history
     /// says: what Put Back would put them back to.
     pub fn origins(&mut self, paths: &[PathBuf]) -> Result<Vec<Option<PathBuf>>, String> {
@@ -398,6 +399,7 @@ impl Client {
         self.ask(&Message::Jobs)
     }
 
+    #[cfg(feature = "rules")]
     /// Runs the saved command `name` on `paths` and returns the run's id at
     /// once. Nothing it changes can be undone.
     pub fn run_command(
@@ -406,8 +408,7 @@ impl Client {
         name: &str,
         paths: Vec<PathBuf>,
     ) -> Result<u64, String> {
-        self.sent += 1;
-        let id = format!("{}-{}", self.prefix, self.sent);
+        let id = self.next_id();
         self.ask(&Message::RunCommand {
             id,
             origin,
@@ -416,11 +417,13 @@ impl Client {
         })
     }
 
+    #[cfg(feature = "rules")]
     /// Every command run going and the latest ended, newest first.
     pub fn runs(&mut self) -> Result<Vec<Run>, String> {
         self.ask(&Message::Runs)
     }
 
+    #[cfg(feature = "rules")]
     pub fn cancel_run(&mut self, run: u64) -> Result<(), String> {
         self.ask(&Message::CancelRun { run })
     }
@@ -450,23 +453,27 @@ impl Client {
 
     /// Sends `message`, again on a new connection if the first is lost.
     fn ask<T: for<'de> Deserialize<'de>>(&mut self, message: &Message) -> Result<T, String> {
-        let mut line = serde_json::to_string(message).map_err(|e| e.to_string())?;
-        line.push('\n');
-        let reply = self
-            .send(&line)
-            .or_else(|_| {
-                self.conn = None;
-                self.send(&line)
-            })
-            .map_err(|e| format!("Monodrive's file operations aren't reachable: {e}"))?;
+        let reply = self.relay(serde_json::to_string(message).map_err(|e| e.to_string())?)?;
         serde_json::from_str::<Result<T, String>>(&reply)
             .map_err(|e| format!("Monodrive's file operations replied oddly: {e}"))?
     }
 
-    /// Sends one line as it is and returns the owner's.
-    #[cfg(feature = "test-support")]
-    pub fn relay(&mut self, line: &str) -> io::Result<String> {
-        self.send(&format!("{line}\n"))
+    /// Sends one line as it is, again on a new connection if the first is lost,
+    /// and returns the owner's.
+    pub fn relay(&mut self, mut line: String) -> Result<String, String> {
+        line.push('\n');
+        self.send(&line)
+            .or_else(|_| {
+                self.conn = None;
+                self.send(&line)
+            })
+            .map_err(|e| format!("Monodrive's file operations aren't reachable: {e}"))
+    }
+
+    /// A request id no other client uses.
+    pub fn next_id(&mut self) -> String {
+        self.sent += 1;
+        format!("{}-{}", self.prefix, self.sent)
     }
 
     fn send(&mut self, line: &str) -> io::Result<String> {

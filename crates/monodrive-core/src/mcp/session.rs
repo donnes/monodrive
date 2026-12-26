@@ -6,19 +6,23 @@ use super::contract::{self, JobView, Method, Reply};
 use super::contract::{Code, Page, ToolError};
 #[cfg(feature = "rules")]
 use super::tools;
+#[cfg(feature = "rules")]
 use crate::Origin;
-use crate::disk::{FileId, Watch};
+use crate::disk::FileId;
 use crate::entries::{self, Entry};
 use crate::index::{self, Index, Status};
 #[cfg(feature = "rules")]
 use crate::localsend::{self, Device};
-use crate::ops::{self, Job, Request};
+use crate::ops;
+#[cfg(feature = "rules")]
+use crate::ops::{Job, Request};
 #[cfg(feature = "rules")]
 use crate::ops::{organize, rename};
 use crate::places;
 use crate::remote::{self, Connection, Connections, RemoteError, RemotePath};
 #[cfg(feature = "rules")]
 use crate::storage::Cleanup;
+#[cfg(feature = "rules")]
 use crate::user_commands::Run;
 #[cfg(feature = "rules")]
 use crate::volumes::{self, Volume};
@@ -26,32 +30,33 @@ use crate::volumes::{self, Volume};
 use crate::worktrees::Git;
 #[cfg(feature = "rules")]
 use serde_json::Value;
+#[cfg(feature = "rules")]
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
+#[cfg(feature = "rules")]
+use std::time::{Duration, Instant};
 
 /// How long a call may hold its reply for a job.
 #[cfg(feature = "rules")]
 const MOST_WAIT: u64 = 60;
 
+#[cfg(feature = "rules")]
 /// How many previews a session keeps, and for how long.
 const PREVIEWS_KEPT: usize = 16;
+#[cfg(feature = "rules")]
 const PREVIEW_LIFE: Duration = Duration::from_secs(600);
-
-struct JournalWatch {
-    _watch: Watch,
-    told: Receiver<()>,
-}
 
 pub struct Session {
     /// Started on the first tool that needs it, so connecting an agent
     /// never kicks off a disk crawl by itself.
     index: Option<Result<Index, String>>,
     /// Connects to the operation owner on the first change.
+    #[cfg(feature = "rules")]
     ops: ops::Client,
     /// The name the agent's MCP client gave, to attribute its changes.
+    #[cfg(feature = "rules")]
     pub(super) client: Option<String>,
     #[cfg(feature = "rules")]
     pub(super) places: places::Store,
@@ -68,6 +73,7 @@ pub struct Session {
     #[cfg(feature = "rules")]
     git: Option<Git>,
     /// What dry runs planned, oldest first, so a confirm runs only that.
+    #[cfg(feature = "rules")]
     previews: Vec<Kept>,
     /// Each opened on the first tool that needs it; each session its own.
     pub(super) remote: Connections,
@@ -78,8 +84,6 @@ pub struct Session {
     nearby: Vec<Device>,
     /// The folder `list_dir` last read whole, for the pages after its first.
     listed: Option<Listed>,
-    /// Watches the owner's journal so job waits wake on events, never a clock.
-    journal: Option<JournalWatch>,
 }
 
 /// A folder as `list_dir` read it, and how, when it was the item `id` and its
@@ -93,6 +97,7 @@ struct Listed {
     entries: Vec<Entry>,
 }
 
+#[cfg(feature = "rules")]
 struct Kept {
     token: String,
     made: Instant,
@@ -103,37 +108,33 @@ struct Kept {
 }
 
 /// A plan a dry run showed, kept for the confirm that runs exactly it.
+#[cfg(feature = "rules")]
 #[derive(Clone)]
 pub(super) enum Preview {
-    #[cfg(feature = "rules")]
     Rename {
         paths: Vec<PathBuf>,
         rule: rename::Rule,
         fingerprint: rename::Fingerprint,
         skip_problems: bool,
     },
-    #[cfg(feature = "rules")]
     Cleanup(Cleanup),
-    #[cfg(feature = "rules")]
     Organize(Vec<organize::Group>),
-    /// What the dry run of `tool`, which Blood answers, would do.
-    Held {
-        tool: String,
-        request: Request,
-    },
     Command {
         name: String,
         paths: Vec<PathBuf>,
     },
-    #[cfg(feature = "rules")]
     Worktree(crate::ops::Request),
 }
 
 impl Session {
     pub fn new(ops: ops::Client, places: places::Store) -> Self {
+        #[cfg(not(feature = "rules"))]
+        drop(ops);
         Self {
             index: None,
+            #[cfg(feature = "rules")]
             ops,
+            #[cfg(feature = "rules")]
             client: None,
             remote: Connections::new(places.clone(), remote::ssh::connector()),
             #[cfg(feature = "rules")]
@@ -144,6 +145,7 @@ impl Session {
             home: std::env::var_os("HOME").map(Into::into).unwrap_or_default(),
             #[cfg(feature = "rules")]
             volumes: Box::new(volumes::list),
+            #[cfg(feature = "rules")]
             previews: Vec::new(),
             #[cfg(feature = "rules")]
             git: None,
@@ -151,11 +153,11 @@ impl Session {
             #[cfg(feature = "rules")]
             nearby: Vec::new(),
             listed: None,
-            journal: None,
         }
     }
 
     /// The name the agent's MCP client gave.
+    #[cfg(feature = "rules")]
     pub fn named(&mut self, client: Option<String>) {
         self.client = client;
     }
@@ -228,12 +230,14 @@ impl Session {
         Ok((rows, next))
     }
 
+    #[cfg(feature = "rules")]
     pub(super) fn origin(&self) -> Origin {
         Origin::Agent {
             client: self.client.clone(),
         }
     }
 
+    #[cfg(feature = "rules")]
     /// Runs a change through the operation owner.
     pub fn submit(
         &mut self,
@@ -242,41 +246,6 @@ impl Session {
     ) -> Result<ops::Outcome, ToolError> {
         let origin = self.origin();
         Ok(self.ops.submit_as(request_id, origin, request)?)
-    }
-
-    /// Arms a watcher on the owner's journal and drains stale events, before
-    /// reading jobs so no write between the two is missed.
-    pub fn watch_journal(&mut self) -> bool {
-        if self.journal.is_none() {
-            let (tell, told) = std::sync::mpsc::channel();
-            if let Ok(_watch) = self.ops.watch(move || {
-                let _ = tell.send(());
-            }) {
-                self.journal = Some(JournalWatch { _watch, told });
-            }
-        }
-        if let Some(journal) = &self.journal {
-            while journal.told.try_recv().is_ok() {}
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Waits for the owner's journal to change, up to `wait_ms` milliseconds.
-    pub fn wait_journal(&mut self, wait_ms: u64) -> bool {
-        let Some(journal) = &self.journal else {
-            return false;
-        };
-        if journal
-            .told
-            .recv_timeout(Duration::from_millis(wait_ms))
-            .is_err()
-        {
-            return false;
-        }
-        while journal.told.try_recv().is_ok() {}
-        true
     }
 
     /// A change the owner makes at once. The call fails only when no item
@@ -365,6 +334,7 @@ impl Session {
         self.may("change files")
     }
 
+    #[cfg(feature = "rules")]
     /// Refuses `what` when agents may not change files.
     pub fn may(&self, what: &str) -> Result<(), ToolError> {
         if self.ops.agents_change_files() {
@@ -379,6 +349,7 @@ impl Session {
         }
     }
 
+    #[cfg(feature = "rules")]
     /// Ejects the volume mounted at `mount` for this session's agent.
     pub fn eject(&mut self, mount: &Path) -> Result<String, ToolError> {
         let origin = self.origin();
@@ -421,6 +392,7 @@ impl Session {
         Ok(at.to_string())
     }
 
+    #[cfg(feature = "rules")]
     /// Starts the saved command `name` on `paths` for this session's agent.
     pub(super) fn run_command(
         &mut self,
@@ -431,14 +403,17 @@ impl Session {
         Ok(self.ops.run_command(origin, name, paths)?)
     }
 
+    #[cfg(feature = "rules")]
     pub fn jobs(&mut self) -> Result<Vec<Job>, ToolError> {
         Ok(self.ops.jobs()?)
     }
 
+    #[cfg(feature = "rules")]
     pub fn runs(&mut self) -> Result<Vec<Run>, ToolError> {
         Ok(self.ops.runs()?)
     }
 
+    #[cfg(feature = "rules")]
     pub fn cancel_run(&mut self, run: u64) -> Result<(), ToolError> {
         Ok(self.ops.cancel_run(run)?)
     }
@@ -487,6 +462,7 @@ impl Session {
         Ok((self.remote.connect(at.source())?, at))
     }
 
+    #[cfg(feature = "rules")]
     /// Keeps a dry run's plan under a new token, for one confirm.
     pub(super) fn keep(&mut self, preview: Preview) -> String {
         let token = format!(
@@ -507,6 +483,7 @@ impl Session {
         token
     }
 
+    #[cfg(feature = "rules")]
     /// The plan a dry run kept under `token`, until it runs. It stays kept
     /// when the owner refuses it whole, so it can be confirmed again, and a
     /// run's own request id may send it again.
@@ -529,6 +506,7 @@ impl Session {
             })
     }
 
+    #[cfg(feature = "rules")]
     /// Marks the plan under `token` as run by `request_id`.
     pub(super) fn spent(&mut self, token: &str, request_id: Option<&str>) {
         match request_id {
@@ -539,35 +517,6 @@ impl Session {
                 .for_each(|kept| kept.ran = Some(id.to_owned())),
             None => self.previews.retain(|kept| kept.token != token),
         }
-    }
-
-    /// Keeps what the dry run of `tool`, which Blood answers, would do, for
-    /// the one `confirm` that gives the token back.
-    pub fn hold(&mut self, tool: String, request: Request) -> String {
-        self.keep(Preview::Held { tool, request })
-    }
-
-    /// Submits what the dry run of `tool` held under `token`, without marking
-    /// it spent yet so a failed job doesn't spend the plan.
-    pub fn confirm_held(
-        &mut self,
-        tool: &str,
-        token: &str,
-        request_id: Option<&str>,
-    ) -> Result<ops::Outcome, ToolError> {
-        let request = match self.kept(token, request_id)? {
-            Preview::Held {
-                tool: held,
-                request,
-            } if held == tool => request,
-            _ => return Err(ToolError::invalid("That token is another tool's plan.")),
-        };
-        self.submit(request, request_id)
-    }
-
-    /// Marks the plan under `token` as run by `request_id`.
-    pub fn spend(&mut self, token: &str, request_id: Option<&str>) {
-        self.spent(token, request_id);
     }
 
     pub fn localsend(&mut self) -> Result<Arc<crate::localsend::Identity>, ToolError> {
@@ -601,40 +550,6 @@ impl Session {
             .into_iter()
             .map(|entry| (entry.name, entry.path.to_string_lossy().into_owned()))
             .collect())
-    }
-
-    pub fn keep_command(&mut self, name: String, paths: Vec<PathBuf>) -> String {
-        self.keep(Preview::Command { name, paths })
-    }
-
-    pub fn kept_command(&mut self, token: &str) -> Result<(String, Vec<String>), ToolError> {
-        let Preview::Command { name, paths } = self.kept(token, None)? else {
-            return Err(ToolError::invalid("That token is another tool's plan."));
-        };
-        Ok((
-            name,
-            paths
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-        ))
-    }
-
-    pub fn start_command(&mut self, name: &str, paths: Vec<PathBuf>) -> Result<Run, ToolError> {
-        let run = self.run_command(name, paths)?;
-        self.runs()?
-            .into_iter()
-            .find(|started| started.id == run)
-            .ok_or_else(|| ToolError::from(format!("No run {run}.")))
-    }
-
-    pub fn confirm_command(&mut self, token: &str) -> Result<Run, ToolError> {
-        let Preview::Command { name, paths } = self.kept(token, None)? else {
-            return Err(ToolError::invalid("That token is another tool's plan."));
-        };
-        let started = self.start_command(&name, paths)?;
-        self.spent(token, None);
-        Ok(started)
     }
 
     #[cfg(feature = "rules")]

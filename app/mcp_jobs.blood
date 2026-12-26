@@ -122,38 +122,36 @@ fn job_view_of_job(job: owner.Job, methods: Option<Vec<Option<CopyMethod>>>) -> 
     }
 }
 
-fn job_view_of_run(run: core.WireRun) -> JobViewOut {
+fn job_view_of_run(run: owner.Run) -> JobViewOut {
     let items: Vec<JobItemOut> = []
     let done = 0u64
-    for i in 0..run.invocations.len() {
+    for i in 0..run.plan.invocations.len() {
         let ended = if i < run.progress.len() {
-            let p = run.progress[i]
-            let how = match p.ended {
+            let went = run.progress[i]
+            if went.ended.is_some() { done += 1 }
+            let how = match went.ended {
                 .None => "running"
-                .Some(.Exited { code }) => { done += 1; "exit $code" }
-                .Some(.Signaled { signal }) => { done += 1; "killed by signal $signal" }
-                .Some(.TimedOut) => { done += 1; "timed out" }
-                .Some(.Cancelled) => { done += 1; "cancelled" }
-                .Some(.Failed { message }) => { done += 1; message.clone() }
+                .Some(.Exited(code)) => "exit $code"
+                .Some(.Signaled(signal)) => "killed by signal $signal"
+                .Some(.TimedOut) => "timed out"
+                .Some(.Cancelled) => "cancelled"
+                .Some(.Failed(why)) => why.clone()
             }
-            "$how after ${p.millis} ms"
+            "$how after ${went.millis} ms"
         } else {
             "not run"
         }
-        items.push(JobItemOut { source: std.json.encode(run.invocations[i]), ended: .Some(move ended) })
+        items.push(JobItemOut { source: std.json.encode(run.plan.invocations[i].argv.map { arg => arg.text.clone() }), ended: .Some(move ended) })
     }
-    let output: Option<str> = if run.total > 0 {
-        let text = run.head.clone()
-        let left_out = run.total.saturating_sub(run.kept)
-        if left_out > 0 { text.push("\n[$left_out bytes left out]\n") }
-        text.push(run.tail)
-        .Some(move text)
+    let printed = run.output
+    let output: Option<str> = if printed.total > 0 {
+        let left_out = printed.total.saturating_sub(printed.kept)
+        .Some("${printed.head}${if left_out > 0 { "\n[$left_out bytes left out]\n" } else { "" }}${printed.tail}")
     } else { .None }
-    let state: Option<JobStateOut> = std.FromName.from_name(run.state)
     JobViewOut {
-        id: "cmd-${run.id}", kind: .Command, state: state ?? .Running
+        id: "cmd-${run.id}", kind: .Command, state: match run.state { .Running => .Running, .Completed => .Completed, .Failed => .Failed, .Cancelled => .Cancelled }
         into: .None, done, total: items.len(), items: move items
-        bytes: 0, total_bytes: 0, undoable: false, by: run.by.clone(), output: move output
+        bytes: 0, total_bytes: 0, undoable: false, by: origin_by(run.origin), output: move output
     }
 }
 
@@ -186,7 +184,7 @@ fn JobViewOut.text(view: JobViewOut) -> str {
 }
 
 priv fn find_job(id: u64) -> owner.Job needs { core.Core } fails { ToolError, core.Failure } {
-    for job in core.settled(core.session_jobs()?)? {
+    for job in owner.all_jobs()? {
         if job.id == id { return job.clone() }
     }
     fail ToolError.new(.NotFound, "No job $id.")
@@ -245,8 +243,8 @@ fn job_view_waited(id: u64, wait_seconds: u64) -> JobViewOut needs { core.Core, 
     job_view_of_job(job, .Some(move methods))
 }
 
-fn queue_job(request: owner.Request, request_id: Option<str>, wait_seconds: u64) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
-    let outcome = core.settled(core.session_submit(request, request_id)?)?
+fn McpSession.queue_job(session: McpSession, request: owner.Request, request_id: Option<str>, wait_seconds: u64) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+    let outcome = session.submit(request, request_id)?
     let view = job_view_waited(outcome.op, wait_seconds)?
     ToolReply.new(view.text(), view)
 }
@@ -289,7 +287,7 @@ fn run_job_status(args: JobStatusArgs) -> ToolReply needs { core.Core, std.sys.C
                 return ToolReply.new(view.text(), JobsOut { jobs: [move view] })
             }
             .Run(id) => {
-                let found: Option<core.WireRun> = for run in core.settled(core.session_runs()?)? {
+                let found: Option<owner.Run> = for run in owner.command_runs()? {
                     if run.id == id { break .Some(run.clone()) }
                 } else { .None }
                 let .Some(run) = found else { fail ToolError.new(.NotFound, "No job cmd-$id.") }
@@ -299,8 +297,8 @@ fn run_job_status(args: JobStatusArgs) -> ToolReply needs { core.Core, std.sys.C
         }
     }
     let jobs: Vec<JobViewOut> = []
-    for job in core.settled(core.session_jobs()?)? { jobs.push(job_view_of_job(job, .None)) }
-    for run in core.settled(core.session_runs()?)? { jobs.push(job_view_of_run(run)) }
+    for job in owner.all_jobs()? { jobs.push(job_view_of_job(job, .None)) }
+    for run in owner.command_runs()? { jobs.push(job_view_of_run(run)) }
     let text = ""
     for job in jobs { text.push(job.summary()); text.push("\n") }
     ToolReply.new(text, JobsOut { jobs: move jobs })
@@ -320,14 +318,14 @@ fn cancel_job_tool() -> ToolSpec {
     }
 }
 
-fn run_cancel_job(args: CancelJobArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_cancel_job(session: McpSession, args: CancelJobArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let text = match parse_job_id(args.job)? {
         .Job(id) => {
-            let _ = core.settled(core.session_submit(.Cancel { job: id }, .None)?)?
+            let _ = session.submit(.Cancel { job: id }, .None)?
             "Cancelling job $id; it keeps the items it finished.\n"
         }
         .Run(id) => {
-            let _ = core.settled(core.session_cancel_run(id)?)?
+            owner.cancel_command(id)?
             "Cancelling job ${args.job}. Commands aren't undoable: what it changed stays.\n"
         }
     }
@@ -351,11 +349,11 @@ fn continue_job_tool() -> ToolSpec {
     }
 }
 
-fn run_continue_job(args: ContinueJobArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
+fn run_continue_job(session: McpSession, args: ContinueJobArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let .Job(id) = parse_job_id(args.job)? else {
         fail ToolError.new(.UnsupportedOnSource, "A command's run can't be continued; run_command starts it again.")
     }
-    let _ = core.settled(core.session_submit(.Retry { job: id, conflict: args.conflict }, args.request_id)?)?
+    let _ = session.submit(.Retry { job: id, conflict: args.conflict }, args.request_id)?
     let view = job_view_waited(id, args.wait_seconds)?
     ToolReply.new(view.text(), view)
 }

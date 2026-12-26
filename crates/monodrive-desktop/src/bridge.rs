@@ -26,6 +26,7 @@ use crate::{
     service::{Event, PagesEvent, Pending, Sender},
 };
 use monodrive_core::{
+    disk::Watch,
     entries::Entry,
     mcp::Session,
     ops,
@@ -41,6 +42,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
 };
 
@@ -101,6 +103,9 @@ pub(crate) struct Desk {
     servers: browse::Servers,
     /// Found on the first Git call, and again until one is found.
     git: Mutex<Option<monodrive_core::worktrees::Git>>,
+    /// The owner's journal, once a wait for a job watches it, and what tells of
+    /// its changes.
+    journal: Mutex<Option<(Watch, mpsc::Receiver<()>)>>,
     /// An agent's session, for a desk that serves MCP instead of windows.
     session: Mutex<Option<Session>>,
     /// The operation owner, for a desk that serves its clients.
@@ -195,6 +200,7 @@ impl Desk {
             scans: Mutex::default(),
             servers: browse::Servers::default(),
             git: Mutex::default(),
+            journal: Mutex::default(),
             session: Mutex::default(),
             owner: owner::State::default(),
         }

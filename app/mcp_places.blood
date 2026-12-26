@@ -292,15 +292,15 @@ fn run_unpin(args: UnpinArgs) -> ToolReply needs { core.Core } fails { ToolError
     ToolReply.new("Unpinned $path; the folder is untouched.\n", DoneSaid { name: path })
 }
 
-fn run_eject(args: EjectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_eject(session: McpSession, args: EjectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let path = OwnTool.Eject.local([args.path.clone()])?[0].clone()
-    let done = core.settled(core.session_eject(path)?)?
+    let done = core.eject_volume(path, session.origin())?
     ToolReply.new("$done\n", DoneSaid { name: path })
 }
 
-fn run_connect(args: ConnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_connect(session: McpSession, args: ConnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let typed = core.parse_server(args.address)?
-    check_may("connect to servers")?
+    session.check_may("connect to servers")?
     let env = core.env()?
     match typed {
         .Smb(address) => {
@@ -323,7 +323,7 @@ priv fn is_ssh_server(store: core.Store, name: str) -> bool needs { core.Core } 
     false
 }
 
-fn run_disconnect(args: DisconnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_disconnect(session: McpSession, args: DisconnectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let env = core.env()?
     if is_ssh_server(env.store, args.server)? {
         let text = if core.session_disconnect_sftp(args.server)? {
@@ -338,12 +338,12 @@ fn run_disconnect(args: DisconnectArgs) -> ToolReply needs { core.Core } fails {
     let .Some(volume) = core.mounted_share(address, volumes) else {
         fail ToolError.new(.NotFound, "$address isn't connected.")
     }
-    let done = core.settled(core.session_eject(volume.mount)?)?
+    let done = core.eject_volume(volume.mount, session.origin())?
     ToolReply.new("$done\n", DoneSaid { name: address })
 }
 
-fn run_add_server(args: AddServerArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
-    check_may("change files")?
+fn run_add_server(session: McpSession, args: AddServerArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+    session.check_may("change files")?
     let env = core.env()?
     let source = core.add_remote(env.store, args.host, args.id, args.path)?
     let start = source.start ?? "the server's default folder"
