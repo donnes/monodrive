@@ -61,7 +61,15 @@ fn Turn.cancelled(t: Turn, engine: std.sync.Mutex<Engine>) -> bool {
 /// Works through a job's items until it's done, stopped or cancelled.
 fn run_job(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Core, std.sys.Clock } {
     weigh(engine, op)
-    while next_item(engine, op) {}
+    let begun: Option<Turn> = engine.with { mut e =>
+        if e.job_at(op) is .Some(i) { .Some(Turn { op, index: 0, spec: e.jobs[i].spec.clone(), work: Work { source: "" }, home: e.paths.home.clone() }) } else { .None }
+    }
+    let turn = begun ?? return
+    loop {
+        let over: Option<monodrive.core.JobState> = engine.with { mut e => e.pick(mut turn) }
+        let ended = if over.is_some() { over } else { turn.take(engine) }
+        if ended is .Some(state) { return finish_job(engine, op, state) }
+    }
 }
 
 /// The totals, for progress; read from the disk, so outside the lock.
@@ -106,38 +114,30 @@ priv fn total_bytes(paths: Vec<str>) -> u64 needs { monodrive.core.Core } {
 /// The volume a job's items go to, which its folder may link to.
 priv fn into_volume(into: str) -> Option<u64> needs { monodrive.core.Core } { known(.Volume { path: into.clone(), real: true }, .None) }
 
-/// The next item to work on, or how the job ended when none is left or it was
-/// cancelled.
-priv enum Pick { Item(Turn), Over(monodrive.core.JobState) }
-
-priv fn Engine.pick(e: Engine, op: u64) -> Option<Pick> {
-    let i = e.job_at(op) ?? { return .None }
-    let failures = false
-    for index in 0..e.jobs[i].work.len() {
-        let done = e.jobs[i].work[index].done.clone()
-        if done is .Some(.Failed(_)) { failures = true }
-        if done is .None && !e.jobs[i].cancelled {
-            return .Some(.Item(Turn { op, index, spec: e.jobs[i].spec.clone(), work: e.jobs[i].work[index].clone(), home: e.paths.home.clone() }))
+/// Gives `t` the next item to work on, or says how the job ended when none is
+/// left or it was cancelled. Items are taken in order, so those before the last
+/// are done.
+priv fn Engine.pick(e: Engine, mut t: Turn) -> Option<monodrive.core.JobState> {
+    let i = e.job_at(t.op) ?? { return .Some(.Cancelled) }
+    if e.jobs[i].cancelled { return .Some(.Cancelled) }
+    for index in t.index..e.jobs[i].work.len() {
+        if e.jobs[i].work[index].done is .None {
+            t.index = index
+            t.work = e.jobs[i].work[index].clone()
+            return .None
         }
     }
-    .Some(.Over(if e.jobs[i].cancelled { .Cancelled } else if failures { .Failed } else { .Completed }))
+    .Some(if e.jobs[i].work.any({ work => work.done is .Some(.Failed(_)) }) { .Failed } else { .Completed })
 }
 
-/// Runs the job's next item. False once the job has ended.
-priv fn next_item(engine: std.sync.Mutex<Engine>, op: u64) -> bool needs { monodrive.core.Core, std.sys.Clock } {
-    let pick: Option<Pick> = engine.with { mut e => e.pick(op) }
-    let turn = match move pick {
-        .None => return false
-        .Some(.Over(state)) => { finish_job(engine, op, state); return false }
-        .Some(.Item(turn)) => move turn
-    }
-    ask_only(.BeginItem { job: op })
-    let next = turn.go(engine)
-    let state: Option<monodrive.core.JobState> = match next { .Done(_) => .None, .Stop(_) => .Some(.Waiting), .Interrupt(_) => .Some(.Interrupted) }
-    turn.work.done = .Some(match move next { .Done(done) => move done, .Stop(why) => .Failed(move why), .Interrupt(why) => .Failed(move why) })
-    let _ = try { turn.note(engine, if turn.spec.kind is .Download | .Upload { .Now } else { .Later })?; true } catch { Refused { .. } => false }
-    if state is .Some(ended) { finish_job(engine, op, ended); return false }
-    true
+/// Works on the item, and says how the job ended if that stops it.
+priv fn Turn.take(mut t: Turn, engine: std.sync.Mutex<Engine>) -> Option<monodrive.core.JobState> needs { monodrive.core.Core, std.sys.Clock } {
+    ask_only(.BeginItem { job: t.op })
+    let next = t.go(engine)
+    let ended: Option<monodrive.core.JobState> = match next { .Done(_) => .None, .Stop(_) => .Some(.Waiting), .Interrupt(_) => .Some(.Interrupted) }
+    t.work.done = .Some(match move next { .Done(done) => move done, .Stop(why) => .Failed(move why), .Interrupt(why) => .Failed(move why) })
+    let _ = try { t.note(engine, if t.spec.kind is .Download | .Upload { .Now } else { .Later })?; true } catch { Refused { .. } => false }
+    ended
 }
 
 /// Ends the job's run. What core kept for it goes before anything can queue it
