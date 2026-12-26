@@ -13,9 +13,9 @@ test "a lane answers in order beside the window, tells every window what they al
         let ls_ch = std.sync.Channel.unbounded<LocalSendActorMsg>()
         let replies = std.sync.Channel.unbounded<Reply>()
         let lanes = Lanes {
-            desk, analysis: requests.sink(), scans: waiting.sink(), names: waiting.sink(), plans: waiting.sink(), folders: waiting.sink()
+            desk, analysis: requests.sink(), scans: waiting.sink(), names: waiting.sink(), plans: waiting.sink(), folders: requests.sink()
             shares: waiting.sink(), places: waiting.sink(), searches: waiting.sink(), servers: requests.sink(), clouds: waiting.sink()
-            saves: requests.sink(), changes: waiting.sink(), previews: waiting.sink(), updates: requests.sink(), launcher: waiting.sink()
+            saves: requests.sink(), changes: waiting.sink(), previews: waiting.sink(), sizes: waiting.sink(), updates: requests.sink(), launcher: waiting.sink()
             localsend: ls_ch.sink()
             edits: waiting.sink(), edit_renders: waiting.sink(), media: waiting.sink()
         }
@@ -26,10 +26,11 @@ test "a lane answers in order beside the window, tells every window what they al
             for id in 7u64..10 {
                 assert lanes.send(Request { id, task: .Pages { task: .WorktreeStatus { path: "$dir/$id" } } })
             }
-            assert lanes.send(Request { id: 10, task: .Resolve { path: dir.clone(), tab: false } })
+            assert lanes.send(Request { id: 10, task: .Picture { path: dir.clone(), edge: 0 } })
             assert lanes.send(Request { id: 11, task: .Onboarding { task: .IndexStatus } })
             assert lanes.send(Request { id: 12, task: .Updates { task: .Check { channel: "stable" } } })
             assert lanes.send(Request { id: 13, task: .Disconnect { source: "box" } })
+            assert lanes.send(Request { id: 14, task: .Resolve { path: dir.clone(), tab: false } })
             for id in 7u64..10 {
                 let reply = replies.recv() ?? Reply { id: 0, event: .Done }
                 assert reply.id == id
@@ -39,11 +40,13 @@ test "a lane answers in order beside the window, tells every window what they al
             assert index.id == 11 && index.event is .Onboarding { event: .IndexStatus { status: .None } }
             let updates = replies.recv() ?? Reply { id: 0, event: .Done }
             assert updates.id == 12 && updates.event is .Updates { event: .Checked { can_update: false, error: .None, .. } }
-            let told = replies.recv() ?? Reply { id: 13, event: .Done }
+            let told = replies.recv() ?? Reply { id: 0, event: .Done }
             assert told.id == 0 && told.event is .Disconnected { source } && source == "box"
             let done = replies.recv() ?? Reply { id: 0, event: .Done }
             assert done.id == 13 && done.event is .Done
-            assert receive(mut d, true) is .Some(reply) && reply.id == 10 && reply.event is .Resolved { .. }
+            let resolved = replies.recv() ?? Reply { id: 0, event: .Done }
+            assert resolved.id == 14 && resolved.event is .Resolved { kind: .Folder, .. }
+            assert receive(mut d, true) is .Some(reply) && reply.id == 10 && reply.event is .Picture { .. }
             lanes.close()
             analysis.join_ok()
         }
@@ -71,7 +74,7 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
         let lanes = Lanes {
             desk, analysis: stuck.sink(), scans: stuck.sink(), names: stuck.sink(), plans: stuck.sink(), folders: folders.sink()
             shares: stuck.sink(), places: stuck.sink(), searches: stuck.sink(), servers: stuck.sink(), clouds: stuck.sink()
-            saves: stuck.sink(), changes: stuck.sink(), previews: stuck.sink(), updates: stuck.sink(), launcher: stuck.sink()
+            saves: stuck.sink(), changes: stuck.sink(), previews: stuck.sink(), sizes: stuck.sink(), updates: stuck.sink(), launcher: stuck.sink()
             localsend: ls_ch.sink()
             edits: stuck.sink(), edit_renders: stuck.sink(), media: stuck.sink()
         }
@@ -99,5 +102,40 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
         std.sync.Channel.release(move stuck)
         std.sync.Channel.release(move ls_ch)
         std.sync.Channel.release(move replies)
+    }
+}
+
+test "moved desktop tasks answer Resolve, Device, Go, Complete, MeasureFolder and OpenUrl on Blood lanes" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-host-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        std.sys.write_text("$dir/note.txt", "hello")?
+        std.sys.write_text("$dir/pack.tar.gz", "fake")?
+        let d = Desktop.open()
+        defer d.close()
+
+        assert lane_reply(d.desk, Request { id: 1, task: .Resolve { path: "$dir/sub", tab: true } }).event is .Resolved { kind: .Folder, tab: true, .. }
+        assert lane_reply(d.desk, Request { id: 2, task: .Resolve { path: "$dir/pack.tar.gz", tab: false } }).event is .Resolved { kind: .Archive, .. }
+        assert lane_reply(d.desk, Request { id: 3, task: .Resolve { path: "$dir/note.txt", tab: false } }).event is .Resolved { kind: .File, .. }
+
+        let dev = lane_reply(d.desk, Request { id: 4, task: .Device { paths: ["$dir/note.txt", "$dir/sub"] } }).event
+        assert dev is .Device { device: .Some(_) }
+        let empty_dev = lane_reply(d.desk, Request { id: 5, task: .Device { paths: [] } }).event
+        assert empty_dev is .Device { device: .None }
+
+        let dest = lane_reply(d.desk, Request { id: 6, task: .Go { input: "$dir/note.txt", base: dir.clone() } }).event
+        assert dest is .Destination { path, select } && path == dir && select == .Some("$dir/note.txt")
+
+        let comps = lane_reply(d.desk, Request { id: 7, task: .Complete { input: "$dir/s", hidden: false } }).event
+        assert comps is .Completions { paths } && paths.len() == 1 && paths[0] == "$dir/sub/"
+
+        let sized = lane_reply(d.desk, Request { id: 8, task: .MeasureFolder { path: dir.clone() } }).event
+        assert sized is .FolderSize { size } && size.files == 2 && size.bytes == 9
+        assert lane_reply(d.desk, Request { id: 9, task: .ForgetSizes }).event is .Done
+
+        let bad_url = lane_reply(d.desk, Request { id: 10, task: .OpenUrl { url: "file:///etc/passwd" } }).event
+        assert bad_url is .Failed { error } && error == "Only web links can be opened here."
     }
 }

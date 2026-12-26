@@ -8,6 +8,7 @@ mod changes;
 mod disk;
 pub(crate) mod edits;
 mod files;
+mod host;
 mod localsend;
 mod markdown;
 mod mcp;
@@ -24,7 +25,6 @@ mod sharing;
 mod space;
 
 use crate::{
-    changes as ops_client,
     onboarding::IndexGate,
     platform,
     service::{Event, PagesEvent, Pending, Sender},
@@ -59,6 +59,7 @@ enum Ask {
     Edits { ask: edits::Ask },
     Files { ask: files::Ask },
     LocalSend { ask: localsend::Ask },
+    Host { ask: host::Ask },
     Markdown { ask: markdown::Ask },
     Mcp { ask: mcp::Ask },
     Media { ask: media::Ask },
@@ -122,6 +123,8 @@ pub(crate) struct Desk {
     edits: edits::State,
     /// Live media players for Blood's media lane.
     media: media::State,
+    /// Single-instance handle, OS watches and Linux portal dialogs.
+    host: host::Host,
 }
 
 /// What a `Dismiss` stops a request's calls with. A mount takes its own.
@@ -181,7 +184,10 @@ impl Run<'_> {
         let mut guard = lock(&self.desk.client);
         let client = match guard.as_mut() {
             Some(client) => client,
-            None => guard.insert(ops_client::client()?),
+            None => {
+                let paths = ops::Paths::user().ok_or("Couldn’t locate the operation journal.")?;
+                guard.insert(ops::Client::new(paths, monodrive_core::current_exe().ok()))
+            }
         };
         run(client)
     }
@@ -214,7 +220,16 @@ impl Desk {
             remote: remote::State::default(),
             edits: edits::State::default(),
             media: media::State::default(),
+            host: host::Host::default(),
         }
+    }
+
+    pub(crate) fn dismiss(&self, token: u64) {
+        self.replies.take(token);
+    }
+
+    pub(crate) fn post_done(&self, id: u64) {
+        self.replies.post(id, Event::Done);
     }
 
     pub(crate) fn cancel(&self, run: u64) {
@@ -282,6 +297,7 @@ impl Desk {
                 Ask::Edits { ask } => ask.answer(&run),
                 Ask::Files { ask } => ask.answer(&run),
                 Ask::LocalSend { ask } => ask.answer(&run),
+                Ask::Host { ask } => ask.answer(&run),
                 Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Mcp { ask } => ask.answer(&run),
                 Ask::Media { ask } => ask.answer(&run),
@@ -333,6 +349,7 @@ pub(crate) fn close(id: u64) {
         for scan in lock(&desk.scans).values() {
             scan.cancel();
         }
+        desk.host.shutdown();
     }
 }
 

@@ -74,8 +74,8 @@ test "Organize names a few files for each folder and moves nothing until it's co
             assert group.items == ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf", "f.pdf"]
         }
         assert std.sys.Fs.exists("$dir/a.pdf")? && !std.sys.Fs.exists("$dir/Documents")?
-        assert submit(Request { id: 8, task: .Confirm { token: 7, folders: [] } })
-        assert receive(mut d, true) is .Some(reply) && reply.event is .Failed { error } && error == "Select at least one folder to organize."
+        let reply = lane_reply(d.desk, Request { id: 8, task: .Confirm { token: 7, folders: [] } })
+        assert reply.event is .Failed { error } && error == "Select at least one folder to organize."
     }
 }
 

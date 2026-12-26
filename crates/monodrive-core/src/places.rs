@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// How many recently opened files are kept.
+#[cfg(feature = "rules")]
 pub const RECENTS: usize = 50;
 /// How many recent searches are kept.
 #[cfg(feature = "rules")]
@@ -694,6 +695,7 @@ impl Store {
 
     /// Files opened through Monodrive, newest first. A file that doesn't
     /// read is an error, so `opened` never replaces it.
+    #[cfg(feature = "rules")]
     pub fn recents(&self) -> Result<Vec<PathBuf>, String> {
         match std::fs::read(&self.recents) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -705,6 +707,7 @@ impl Store {
 
     /// Records that the file at `path` was opened, keeping the newest
     /// `RECENTS`.
+    #[cfg(feature = "rules")]
     pub fn opened(&self, path: &Path) -> Result<(), String> {
         locked(&self.recents, || {
             let mut recents = self.recents()?;
@@ -796,6 +799,7 @@ fn defaults() -> Vec<Favorite> {
         .collect()
 }
 
+#[cfg(feature = "rules")]
 /// Runs a read, change and write of `file` holding its lock file, which
 /// the window and every MCP server share, so no change is lost to another.
 fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -803,6 +807,7 @@ fn locked<T>(file: &Path, change: impl FnOnce() -> Result<T, String>) -> Result<
     change()
 }
 
+#[cfg(feature = "rules")]
 /// Replaces the file at `path` with `value` as JSON.
 fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;

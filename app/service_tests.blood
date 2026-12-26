@@ -163,8 +163,7 @@ test "an external create refreshes the open folder through the native watch" {
         let listing = lane_reply(d.desk, b.outbox.pop()?)
         b.reply(listing.id, listing.event)
         assert b.tabs[0].panes[0].listing.folder == dir
-        assert submit(Request { id: 0, task: .Observe { folders: [dir.clone()] } })
-        assert receive(mut d, true).get()?.event is .Done
+        assert lane_reply(d.desk, Request { id: 0, task: .Observe { folders: [dir.clone()] } }).event is .Done
         std.sys.write_text(std.path.join(dir, "notes.md"), "notes")?
         let change = receive(mut d, true).get()?
         assert change.event is .FolderChanged { .. }
@@ -193,8 +192,7 @@ test "opening a directory link stays in the browser" {
         b.action(.Open)
         let request = b.outbox.pop()?
         assert !(request.task is .Open { .. })
-        assert submit(request)
-        let result = receive(mut d, true).get()?
+        let result = lane_reply(d.desk, request)
         b.reply(result.id, result.event)
         assert b.tabs[0].panes[0].history.here.path == link
         assert b.outbox.pop()?.task is .List { .. }

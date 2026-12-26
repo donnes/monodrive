@@ -12,18 +12,104 @@ struct StorageFound {
 
 struct StorageNotice { kind: NotifyKind, tag: str, body: str }
 
+@derive(std.Json)
+priv struct NotifyPrefsJson {
+    notifications: bool = true
+    notify_localsend_offers: bool = true
+    notify_localsend_ended: bool = true
+    notify_low_disk: bool = true
+    notify_worktrees: bool = true
+    notify_worktrees_over: u64 = 20
+}
+
+priv fn notify_available() -> bool { std.os.target() is .MacOs }
+
+priv fn load_notify_prefs() -> NotifyPrefsJson needs { core.Core } {
+    let support = try { core.support_dir()? } catch { core.Failure.Said(_) => return NotifyPrefsJson {}, core.Failure.Cancelled => return NotifyPrefsJson {} }
+    let loaded = try { core.saved_settings<NotifyPrefsJson>(support)? } catch {
+        core.Failure.Said(_) => NotifyPrefsJson {}
+        core.Failure.Cancelled => NotifyPrefsJson {}
+    }
+    let over = std.num.min(std.num.max(loaded.notify_worktrees_over, 5), 100)
+    NotifyPrefsJson { notify_worktrees_over: over, ..loaded }
+}
+
+priv fn notify_wanted(prefs: NotifyPrefsJson, kind: NotifyKind, unattended: bool) -> bool {
+    if unattended || !prefs.notifications { return false }
+    match kind {
+        .LocalSendOffer => prefs.notify_localsend_offers
+        .LocalSendEnded => prefs.notify_localsend_ended
+        .LowDisk => prefs.notify_low_disk
+        .Worktrees => prefs.notify_worktrees
+    }
+}
+
+priv fn notify_title(kind: NotifyKind) -> str {
+    match kind {
+        .LocalSendOffer | .LocalSendEnded => "LocalSend"
+        .LowDisk | .Worktrees => "Monodrive"
+    }
+}
+
+priv fn read_said() -> core.Said needs { core.Core } {
+    let support = try { core.support_dir()? } catch { core.Failure.Said(_) => return core.Said {}, core.Failure.Cancelled => return core.Said {} }
+    let path = std.path.join(support, "notified.json")
+    let raw = try { core.read_strict(path)? } catch { core.Failure.Said(_) => return core.Said {}, core.Failure.Cancelled => return core.Said {} }
+    match raw {
+        .Some(text) => std.json.decode<core.Said>(text) ?? core.Said {}
+        .None => core.Said {}
+    }
+}
+
+priv fn save_said(said: core.Said) needs { core.Core } {
+    let support = try { core.support_dir()? } catch { core.Failure.Said(_) => return, core.Failure.Cancelled => return }
+    let path = std.path.join(support, "notified.json")
+    let _ = try { core.write_in_place(path, std.json.encode(said))? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () }
+}
+
+priv fn read_watched() -> Option<core.Watched> needs { core.Core } fails { core.Failure } {
+    if !notify_available() { return .None }
+    let unattended = core.notify_unattended()?
+    let prefs = load_notify_prefs()
+    let low_disk = notify_wanted(prefs, .LowDisk, unattended)
+    let worktrees = notify_wanted(prefs, .Worktrees, unattended)
+    if !low_disk && !worktrees { return .None }
+    .Some(core.Watched {
+        low_disk
+        worktrees
+        worktrees_over: prefs.notify_worktrees_over
+        said: read_said()
+    })
+}
+
+fn run_notify(task: NotifyTask) -> Event needs { core.Core, std.sys.Clock } fails { core.Failure } {
+    match task {
+        .Status => .Notify { event: .Status { available: notify_available() } }
+        .OpenSettings => { core.notify_open_settings()?; .Done }
+        .Dismiss { tag } => { core.notify_dismiss(tag)?; .Done }
+        .Post { kind, tag, body, actions } => {
+            if notify_available() && notify_wanted(load_notify_prefs(), kind, core.notify_unattended()?) {
+                let _ = core.notify_show(tag, notify_title(kind), body, actions, false)?
+            }
+            .Done
+        }
+        .CheckStorage => { check_storage()?; .Done }
+    }
+}
+
 /// Looks for a low startup disk and clean worktrees past the size Settings
 /// picks, and says what's new about each.
 fn check_storage() needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    let .Some(watched) = core.watched()? else { return }
+    let .Some(watched) = read_watched()? else { return }
     let found = look_at_storage(watched)?
     let now = seconds_now()
     let said = watched.said
     for notice in storage_notices(found, watched.worktrees_over, said, now) {
-        if !core.say(notice.kind, notice.tag, notice.body)? { continue }
+        if !notify_wanted(load_notify_prefs(), notice.kind, core.notify_unattended()?) { continue }
+        if !core.notify_show(notice.tag, notify_title(notice.kind), notice.body, [], true)? { continue }
         if notice.kind == .LowDisk { said.low_disk = .Some(now) } else { said.worktrees = .Some(now) }
     }
-    if said != watched.said { core.keep_said(said)? }
+    if said != watched.said { save_said(said) }
 }
 
 priv fn look_at_storage(watched: core.Watched) -> StorageFound needs { core.Core, std.sys.Clock } fails { core.Failure } {

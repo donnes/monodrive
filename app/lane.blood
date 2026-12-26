@@ -1,11 +1,12 @@
 namespace monodrive
 
 /// The lanes' threads, LocalSend's actor + event pump, and the window's.
-const THREADS: u64 = 21
+const THREADS: u64 = 22
 
-/// Where requests go. Blood answers some itself, away from the window's
-/// thread: a lane takes one at a time, in order, so what waits on the same
-/// thing shares a lane. The native service answers the rest.
+/// Where requests go. Blood answers them away from the window's thread: a lane
+/// takes one at a time, in order, so what waits on the same thing shares a
+/// lane. The native service answers only pixel-frame decoding, media playback,
+/// picture/video editing, LocalSend, and request cancellation (`Dismiss`).
 linear struct Lanes {
     desk: u64
     analysis: std.sync.Sink<Request>
@@ -23,11 +24,13 @@ linear struct Lanes {
     searches: std.sync.Sink<Request>
     servers: std.sync.Sink<Request>
     clouds: std.sync.Sink<Request>
-    /// Saves, which quitting waits for, so nothing slow goes here.
+    /// Saves, startup and portal dialog answers, which quitting waits for.
     saves: std.sync.Sink<Request>
     /// Changes to files, which quitting waits for too.
     changes: std.sync.Sink<Request>
     previews: std.sync.Sink<Request>
+    /// Recursive folder size measurements for Get Info.
+    sizes: std.sync.Sink<Request>
     updates: std.sync.Sink<Request>
     /// What opens another app or a dialog.
     launcher: std.sync.Sink<Request>
@@ -42,7 +45,7 @@ linear struct Lanes {
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, updates, launcher, localsend, edits, edit_renders, media } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, sizes, updates, launcher, localsend, edits, edit_renders, media } = move lanes
     std.sync.Sink.release(move analysis)
     std.sync.Sink.release(move scans)
     std.sync.Sink.release(move names)
@@ -56,6 +59,7 @@ fn Lanes.close(move lanes: Lanes) {
     std.sync.Sink.release(move saves)
     std.sync.Sink.release(move changes)
     std.sync.Sink.release(move previews)
+    std.sync.Sink.release(move sizes)
     std.sync.Sink.release(move updates)
     std.sync.Sink.release(move launcher)
     std.sync.Sink.release(move localsend)
@@ -79,7 +83,8 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
             core.Calls.stop(lanes.desk, token)
             true
         }
-        .Pin { .. } | .PinAt { .. } | .EditSidebar { .. } | .SearchHistory { .. } | .SaveSearch { .. } | .ForgetSearch { .. }
+        .Start { .. } | .Pick { .. } | .CancelPicker { .. }
+        | .Pin { .. } | .PinAt { .. } | .EditSidebar { .. } | .SearchHistory { .. } | .SaveSearch { .. } | .ForgetSearch { .. }
         | .ClearRecents | .AddRemote { .. } | .Settings { .. } | .Remember { .. } | .Usage { .. } | .Agents | .ConfigureAgent { .. }
         | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy }
         | .Onboarding { task: .CheckAccess | .ReleaseGate { .. } | .IndexStatus } =>
@@ -88,25 +93,32 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
             queue(lanes.desk, lanes.updates, request)
         .SettingsOp { op: .ChooseBackground }
         | .Onboarding { task: .OpenPrivacySettings | .Relaunch }
-        | .Updates { task: .Restart | .OpenUrl { .. } } =>
+        | .Updates { task: .Restart | .OpenUrl { .. } }
+        | .Handlers { .. } | .OpenWith { .. } | .MakeDefault { .. } | .Open { .. } | .OpenUrl { .. }
+        | .Reveal { .. } | .Terminal { .. } | .Finder { .. } | .Feedback { .. } | .QuickLook { .. }
+        | .Notify { .. }
+        | .Share { .. } | .Pages { task: .CloudDownload { .. } | .CloudProgress { .. } | .CloudRemove { .. } | .OverviewRemoveDownload { .. } } =>
             queue(lanes.desk, lanes.launcher, request)
         .List { browse } if browse.network => queue(lanes.desk, lanes.shares, request)
-        .List { .. } => queue(lanes.desk, lanes.folders, request)
+        .List { .. } | .Observe { .. } | .Device { .. } | .Resolve { .. } | .Go { .. } | .Complete { .. } =>
+            queue(lanes.desk, lanes.folders, request)
         .Sidebar | .PaletteRecents => queue(lanes.desk, lanes.places, request)
         .Search { .. } | .PaletteFiles { .. } => queue(lanes.desk, lanes.searches, request)
         .Connect { .. } | .Remote { .. } | .Disconnect { .. } | .ForgetServer { .. } | .OpenRemote { .. } | .NewRemoteFolder { .. }
         | .RenameRemote { .. } => queue(lanes.desk, lanes.servers, request)
         .CloudSpace => queue(lanes.desk, lanes.clouds, request)
-        .Change { .. } | .Jobs | .Restorable { .. } | .Pages { task: .OverviewClean { .. } | .OverviewTrashRow { .. } } => queue(lanes.desk, lanes.changes, request)
+        .Change { .. } | .Jobs | .Restorable { .. } | .Confirm { .. } | .Eject { .. }
+        | .Pages { task: .OverviewClean { .. } | .OverviewTrashRow { .. } } =>
+            queue(lanes.desk, lanes.changes, request)
         .Details { .. } => queue(lanes.desk, lanes.previews, request)
         .Edit { task: .Render { .. } | .FreezeFrame { .. } | .Filmstrip { .. } } => queue(lanes.desk, lanes.edit_renders, request)
         .Edit { .. } => queue(lanes.desk, lanes.edits, request)
         .Media { .. } => queue(lanes.desk, lanes.media, request)
-        .Share { .. } | .Pages { task: .CloudDownload { .. } | .CloudProgress { .. } | .CloudRemove { .. } | .OverviewRemoveDownload { .. } }
-        | .LocalSend { task: .ChooseFiles { .. } | .ChooseFolder | .ReadPicture { .. } } =>
+        .LocalSend { task: .ChooseFiles { .. } | .ChooseFolder | .ReadPicture { .. } } =>
             queue(lanes.desk, lanes.launcher, request)
         .LocalSend { task } =>
             lanes.localsend.try_send(.Task { reply_id: request.id, task: task.clone() }) is .Ok(_)
+        .MeasureFolder { .. } | .ForgetSizes => queue(lanes.desk, lanes.sizes, request)
         _ => submit(request)
     }
 }
@@ -231,7 +243,7 @@ priv fn post(desk: u64, replies: std.sync.Channel<Reply>, id: u64, move event: E
 
 /// Whether every window follows what this says, whoever's request said it.
 priv fn Event.for_all(event: Event) -> bool {
-    event is .Link { .. } | .Disconnected { .. } | .CloudSpace { .. } | .PlacesChanged | .FolderChanged { .. }
+    event is .Link { .. } | .Disconnected { .. } | .CloudSpace { .. } | .PlacesChanged | .FolderChanged { .. } | .Onboarding { .. }
 }
 
 /// Answers one request, with `say` for what it has to show before it's done.
@@ -247,6 +259,32 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
 fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
     try {
         match task {
+            .Start { folder, chooser } => start_desktop(folder, chooser, say)?
+            .Pick { picker, filter, paths, name, replace } => pick_files(picker, filter, paths, name, replace)?
+            .CancelPicker { picker } => cancel_picker(picker)?
+            .Observe { folders } => { core.observe_folders(folders)?; .Done }
+            .Device { paths } => device_of(paths)?
+            .Resolve { path, tab } => resolve_path(path, tab)?
+            .Go { input, base } => {
+                let dest = core.destination(input, base)?
+                .Destination { path: move dest.path, select: move dest.select }
+            }
+            .Complete { input, hidden } => .Completions { paths: core.completions(input, hidden)? }
+            .MeasureFolder { path } => measure_folder_task(path)?
+            .ForgetSizes => { core.forget_sizes()?; .Done }
+            .Confirm { token, folders, skip_problems } => confirm_plan(token, folders, skip_problems)?
+            .Eject { mount } => eject_mount(mount, say)?
+            .Handlers { paths } => .Handlers { handlers: core.list_handlers(paths)? }
+            .Open { path } => open_path(path)?
+            .OpenWith { paths, app } => open_with(paths, app)?
+            .MakeDefault { path, app } => make_default(path, app)?
+            .Reveal { path } => { core.reveal_path(path)?; .Done }
+            .Terminal { path, terminal } => { core.open_terminal(path, terminal)?; .Done }
+            .OpenUrl { url } => open_web_url(url)?
+            .Finder { task: f } => .Finder { event: .Status { status: core.run_finder(f)? } }
+            .Feedback { task: fb } => { core.run_feedback(fb)?; .Done }
+            .QuickLook { task: ql } => { core.run_quick_look(ql)?; .Done }
+            .Notify { task: n } => run_notify(n)?
             .Pages { task: page } => match page {
                 .Overview { measure: false } => .Pages { event: .Overview { data: read_overview()? } }
                 .Overview { .. } => {
@@ -274,7 +312,6 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core
                 .CloudRemove { path } => run_cloud_remove(path, say)?
                 _ => .Failed { error: "The desktop service is unavailable." }
             }
-            .Notify { task: .CheckStorage } => { check_storage()?; .Done }
             .Register { path } => { let _ = core.register_repo(core.env()?.store, path)?; .Done }
             .ForgetRepo { path } => { let _ = core.forget_repo(core.env()?.store, path)?; .Done }
             .Settings { settings } => { save_settings(settings)?; .Done }

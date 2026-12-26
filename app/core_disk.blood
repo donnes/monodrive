@@ -31,6 +31,7 @@ pub enum DiskAsk {
     OverwriteShared { path: str, text: str }
     WriteBytes { path: str, append: bool }
     TomlHave { texts: Vec<str>, table: str, key: str }
+    Volumes { paths: Vec<str> }
 }
 
 /// What a path leads to.
@@ -239,6 +240,10 @@ pub fn write_bytes(path: str, move bytes: Vec<u8>, append: bool) needs { Core } 
 /// Whether each TOML text has `key` in `table`. One that doesn't read has nothing.
 pub fn toml_have(texts: Vec<str>, table: str, key: str) -> Vec<bool> needs { Core } fails { Failure } {
     disk(.TomlHave { texts: texts.clone(), table: table.clone(), key: key.clone() })?
+}
+
+pub fn volumes_of(paths: Vec<str>) -> Vec<Option<u64>> needs { Core } fails { Failure } {
+    disk(.Volumes { paths: paths.clone() })?
 }
 
 /// Whether `path` is `folder` or in it.

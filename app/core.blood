@@ -36,6 +36,7 @@ pub enum Ask {
     Edits { ask: EditsAsk }
     Files { ask: FilesAsk }
     LocalSend { ask: LocalSendAsk }
+    Host { ask: HostAsk }
     Markdown { ask: MarkdownAsk }
     Mcp { ask: McpAsk }
     Media { ask: MediaAsk }

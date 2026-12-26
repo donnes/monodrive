@@ -83,6 +83,8 @@ pub(super) enum Ask {
         table: String,
         key: String,
     },
+    /// Volume / device identifier for each path, if readable.
+    Volumes { paths: Vec<PathBuf> },
 }
 
 #[derive(Serialize)]
@@ -427,6 +429,12 @@ impl Ask {
                 &texts
                     .iter()
                     .map(|text| agents::toml_has(text, &table, &key))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::Volumes { paths } => json(
+                &paths
+                    .iter()
+                    .map(|path| disk::volume(path).ok())
                     .collect::<Vec<_>>(),
             ),
         }

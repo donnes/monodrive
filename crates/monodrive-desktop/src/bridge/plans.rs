@@ -1,6 +1,7 @@
 use super::{Answer, Run, json};
+use crate::service::Pending;
 use monodrive_core::{
-    disk,
+    Origin, disk,
     ops::{
         self, Request,
         rename::{Fingerprint, Rule},
@@ -31,6 +32,14 @@ pub(super) enum Ask {
         path: PathBuf,
         confirmed: worktrees::Risk,
         with_folder: bool,
+    },
+    /// Takes the held reviewed request for `token`, settles choices, and submits it.
+    Confirm {
+        token: u64,
+        #[serde(default)]
+        folders: Vec<PathBuf>,
+        #[serde(default)]
+        skip_problems: bool,
     },
 }
 
@@ -73,6 +82,17 @@ impl Ask {
                     with_folder,
                 });
                 json(&true)
+            }
+            Self::Confirm {
+                token,
+                folders,
+                skip_problems,
+            } => {
+                let Some(Pending::Operation(mut request)) = run.desk.replies.take(token) else {
+                    return Err("This review has expired.".into());
+                };
+                settle(&mut request, &folders, skip_problems)?;
+                json(&run.with_client(|c| c.submit(Origin::Window, request))?)
             }
         }
     }

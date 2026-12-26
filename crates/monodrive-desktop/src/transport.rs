@@ -1,14 +1,14 @@
 use crate::bridge::{self, Desk};
-use crate::service::{Event, Request, Sender, Shared, Task, Worker};
+use crate::onboarding::IndexGate;
+use crate::service::{Event, Request, Sender, Task, draw};
 use serde::Serialize;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -53,45 +53,28 @@ fn encode(id: u64, event: Event) -> Vec<u8> {
 
 struct Queue {
     submit: mpsc::Sender<Request>,
-    thread: thread::JoinHandle<()>,
 }
 
 impl Queue {
-    fn open(name: &str, replies: Sender, shared: &Shared) -> io::Result<Self> {
+    fn open(name: &str, replies: Sender) -> io::Result<Self> {
         let (submit, requests) = mpsc::channel::<Request>();
-        let shared = shared.clone();
-        let thread = thread::Builder::new().name(name.into()).spawn(move || {
-            let mut worker = Worker::new(&shared);
+        thread::Builder::new().name(name.into()).spawn(move || {
             for request in requests {
-                let event = catch_unwind(AssertUnwindSafe(|| worker.run(request.task, &replies)))
+                let event = catch_unwind(AssertUnwindSafe(|| draw(request.task)))
                     .unwrap_or_else(|_| Err("The desktop service failed.".into()))
                     .unwrap_or_else(|error| Event::Failed { error });
                 replies.post(request.id, event);
             }
         })?;
-        Ok(Self { submit, thread })
-    }
-}
-
-fn cancel_request(request: &Weak<AtomicBool>) {
-    if let Some(flag) = request.upgrade() {
-        flag.store(true, Ordering::Relaxed);
+        Ok(Self { submit })
     }
 }
 
 struct Desktop {
-    browse: Queue,
-    search: Queue,
     pictures: Queue,
-    sizes: Queue,
     icons: Queue,
-    operations: Queue,
-    network: Queue,
-    launcher: Queue,
-    analysis: Queue,
     replies: mpsc::Receiver<Vec<u8>>,
     pending: Option<Vec<u8>>,
-    running: HashMap<u64, Weak<AtomicBool>>,
     window: Arc<AtomicU64>,
     core: Arc<Desk>,
     desk: u64,
@@ -109,26 +92,17 @@ impl Desktop {
             crate::platform::wake(wake.load(Ordering::Acquire));
         });
         crate::drag::listen(Some(sender.clone()));
-        let shared = Shared::default();
         let core = Arc::new(Desk::new(
             sender.clone(),
-            Arc::clone(&shared.gate),
-            Arc::clone(&shared.sizes),
+            IndexGate::system(),
+            Arc::default(),
             window.clone(),
         ));
         Ok(Self {
-            browse: Queue::open("folders", sender.clone(), &shared)?,
-            search: Queue::open("search", sender.clone(), &shared)?,
-            pictures: Queue::open("pictures", sender.clone(), &shared)?,
-            icons: Queue::open("icons", sender.clone(), &shared)?,
-            sizes: Queue::open("sizes", sender.clone(), &shared)?,
-            operations: Queue::open("operations", sender.clone(), &shared)?,
-            analysis: Queue::open("analysis", sender.clone(), &shared)?,
-            launcher: Queue::open("launch", sender.clone(), &shared)?,
-            network: Queue::open("servers", sender, &shared)?,
+            pictures: Queue::open("pictures", sender.clone())?,
+            icons: Queue::open("icons", sender)?,
             replies,
             pending: None,
-            running: HashMap::new(),
             window,
             desk: bridge::open(Arc::clone(&core)),
             core,
@@ -138,32 +112,13 @@ impl Desktop {
     fn send(&mut self, request: Request) -> bool {
         if let Task::Dismiss { token } = &request.task {
             self.core.cancel(*token);
-            if let Some(request) = self.running.remove(token) {
-                cancel_request(&request);
-            }
+            self.core.dismiss(*token);
+            self.core.post_done(request.id);
+            return true;
         }
         let queue = match &request.task {
-            Task::Observe { .. }
-            | Task::Device { .. }
-            | Task::Resolve { .. }
-            | Task::Go { .. }
-            | Task::Complete { .. } => &self.browse,
-            Task::Handlers { .. }
-            | Task::OpenWith { .. }
-            | Task::MakeDefault { .. }
-            | Task::Open { .. }
-            | Task::OpenUrl { .. }
-            | Task::Reveal { .. }
-            | Task::Terminal { .. }
-            | Task::Finder { .. }
-            | Task::Feedback { .. }
-            | Task::QuickLook { .. }
-            | Task::Notify { .. } => &self.launcher,
-            Task::SettingsOp { .. } | Task::Picture { .. } | Task::PdfPage { .. } => &self.pictures,
             Task::Icon { .. } => &self.icons,
-            Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
-            Task::Dismiss { .. } => &self.analysis,
-            _ => &self.operations,
+            _ => &self.pictures,
         };
         queue.submit.send(request).is_ok()
     }
@@ -190,15 +145,8 @@ impl Desktop {
 
     fn close(self) {
         bridge::close(self.desk);
-        for request in self.running.values() {
-            cancel_request(request);
-        }
         crate::drag::listen(None);
         self.window.store(0, Ordering::Release);
-        for queue in [self.operations, self.search, self.network, self.launcher] {
-            drop(queue.submit);
-            let _ = queue.thread.join();
-        }
     }
 }
 

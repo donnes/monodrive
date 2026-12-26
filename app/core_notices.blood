@@ -2,9 +2,16 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum NoticesAsk {
-    Watched
-    Say { kind: monodrive.NotifyKind, tag: str, body: str }
-    Keep { said: Said }
+    Unattended
+    Show {
+        tag: str
+        title: str
+        body: str
+        actions: Vec<monodrive.NotifyAction> = []
+        check_allowed: bool = false
+    }
+    Dismiss { tag: str }
+    OpenSettings
 }
 
 /// When each storage notice was last said, in seconds since 1970.
@@ -21,12 +28,18 @@ pub struct Watched {
     said: Said
 }
 
-/// `None` when nothing it found would be said.
-pub fn watched() -> Option<Watched> needs { Core } fails { Failure } { read(.Notices { ask: .Watched })? }
-
-/// Shows a system notification. False when it wasn't shown.
-pub fn say(kind: monodrive.NotifyKind, tag: str, body: str) -> bool needs { Core } fails { Failure } {
-    read(.Notices { ask: .Say { kind, tag: tag.clone(), body: body.clone() } })?
+pub fn notify_unattended() -> bool needs { Core } fails { Failure } {
+    read(.Notices { ask: .Unattended })?
 }
 
-pub fn keep_said(said: Said) needs { Core } fails { Failure } { let _ = Core.ask(.Notices { ask: .Keep { said } })? }
+pub fn notify_show(tag: str, title: str, body: str, actions: Vec<monodrive.NotifyAction>, check_allowed: bool) -> bool needs { Core } fails { Failure } {
+    read(.Notices { ask: .Show { tag: tag.clone(), title: title.clone(), body: body.clone(), actions: actions.clone(), check_allowed } })?
+}
+
+pub fn notify_dismiss(tag: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Notices { ask: .Dismiss { tag: tag.clone() } })?
+}
+
+pub fn notify_open_settings() needs { Core } fails { Failure } {
+    let _: bool = read(.Notices { ask: .OpenSettings })?
+}

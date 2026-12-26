@@ -1,0 +1,131 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub struct HostDestination {
+    path: str
+    select: Option<str> = .None
+}
+
+@derive(std.Json)
+pub enum HostAsk {
+    SeedDevSupport
+    ResolveStartFolder { folder: str }
+    RegisterInstance { folder: Option<str>, chooser: bool }
+    StartWatches
+    ReduceMotion
+    Observe { folders: Vec<str> }
+    Destination { input: str, base: str }
+    Completions { input: str, hidden: bool }
+    IsPackage { path: str }
+    MeasureFolder { path: str }
+    ForgetSizes
+    Handlers { paths: Vec<str> }
+    Open { path: str }
+    OpenWith { paths: Vec<str>, app: str }
+    SetDefault { path: str, app: str }
+    Reveal { path: str }
+    Terminal { path: str, terminal: Option<str> }
+    Finder { task: monodrive.FinderTask }
+    Feedback { task: monodrive.FeedbackTask }
+    QuickLook { task: monodrive.QuickLookTask }
+    PickerPending { picker: u64 }
+    SaveFilesTargets { picker: u64, folder: str }
+    AnswerPicker { picker: u64, paths: Vec<str>, filter: u64 }
+    CancelPicker { picker: u64 }
+}
+
+pub fn seed_dev_support() -> str needs { Core } fails { Failure } {
+    read(.Host { ask: .SeedDevSupport })?
+}
+
+pub fn resolve_start_folder(folder: str) -> str needs { Core } fails { Failure } {
+    read(.Host { ask: .ResolveStartFolder { folder: folder.clone() } })?
+}
+
+pub fn register_instance(folder: Option<str>, chooser: bool) -> bool needs { Core } fails { Failure } {
+    read(.Host { ask: .RegisterInstance { folder: folder.clone(), chooser } })?
+}
+
+pub fn start_watches() needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .StartWatches })?
+}
+
+pub fn reduce_motion() -> bool needs { Core } fails { Failure } {
+    read(.Host { ask: .ReduceMotion })?
+}
+
+pub fn observe_folders(folders: Vec<str>) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .Observe { folders: folders.clone() } })?
+}
+
+pub fn destination(input: str, base: str) -> HostDestination needs { Core } fails { Failure } {
+    read(.Host { ask: .Destination { input: input.clone(), base: base.clone() } })?
+}
+
+pub fn completions(input: str, hidden: bool) -> Vec<str> needs { Core } fails { Failure } {
+    read(.Host { ask: .Completions { input: input.clone(), hidden } })?
+}
+
+pub fn is_package(path: str) -> bool needs { Core } fails { Failure } {
+    read(.Host { ask: .IsPackage { path: path.clone() } })?
+}
+
+pub fn measure_folder_size(path: str) -> Option<monodrive.FolderSizeDto> needs { Core } fails { Failure } {
+    read(.Host { ask: .MeasureFolder { path: path.clone() } })?
+}
+
+pub fn forget_sizes() needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .ForgetSizes })?
+}
+
+pub fn list_handlers(paths: Vec<str>) -> monodrive.Handlers needs { Core } fails { Failure } {
+    read(.Host { ask: .Handlers { paths: paths.clone() } })?
+}
+
+pub fn host_open(path: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .Open { path: path.clone() } })?
+}
+
+pub fn open_with_app(paths: Vec<str>, app: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .OpenWith { paths: paths.clone(), app: app.clone() } })?
+}
+
+pub fn set_default_app(path: str, app: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .SetDefault { path: path.clone(), app: app.clone() } })?
+}
+
+pub fn reveal_path(path: str) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .Reveal { path: path.clone() } })?
+}
+
+pub fn open_terminal(path: str, terminal: Option<str>) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .Terminal { path: path.clone(), terminal: terminal.clone() } })?
+}
+
+pub fn run_finder(task: monodrive.FinderTask) -> monodrive.FinderStatus needs { Core } fails { Failure } {
+    read(.Host { ask: .Finder { task: task.clone() } })?
+}
+
+pub fn run_feedback(task: monodrive.FeedbackTask) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .Feedback { task } })?
+}
+
+pub fn run_quick_look(task: monodrive.QuickLookTask) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .QuickLook { task: task.clone() } })?
+}
+
+pub fn picker_pending(picker: u64) -> bool needs { Core } fails { Failure } {
+    read(.Host { ask: .PickerPending { picker } })?
+}
+
+pub fn save_files_targets(picker: u64, folder: str) -> Option<Vec<str>> needs { Core } fails { Failure } {
+    read(.Host { ask: .SaveFilesTargets { picker, folder: folder.clone() } })?
+}
+
+pub fn answer_picker(picker: u64, paths: Vec<str>, filter: u64) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .AnswerPicker { picker, paths: paths.clone(), filter } })?
+}
+
+pub fn cancel_picker(picker: u64) needs { Core } fails { Failure } {
+    let _: bool = read(.Host { ask: .CancelPicker { picker } })?
+}

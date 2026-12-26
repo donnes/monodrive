@@ -49,10 +49,12 @@ test "a real repository crosses from Git to the page and the removal card" {
             let unreg_scan = last_answer(.Pages { task: .WorktreesScan { suggested: [] } })
             assert unreg_scan is .Pages { event: .Worktrees { data: unreg_data } } && unreg_data.repositories.is_empty()
         }
-        for (id, task) in [(8u64, Task.Confirm { token: 9, folders: [] }), (10u64, Task.Dismiss { token: 7 }), (11u64, Task.Confirm { token: 7, folders: [] })] {
-            assert submit(Request { id, task: task.clone() })
-            assert receive(mut d, true) is .Some(reply) && reply.id == id && (reply.event is .Failed { .. }) == (task is .Confirm { .. })
-        }
+        let bad = lane_reply(d.desk, Request { id: 8, task: .Confirm { token: 9, folders: [] } })
+        assert bad.id == 8 && bad.event is .Failed { .. }
+        assert submit(Request { id: 10, task: .Dismiss { token: 7 } })
+        assert receive(mut d, true) is .Some(reply) && reply.id == 10 && reply.event is .Done
+        let gone = lane_reply(d.desk, Request { id: 11, task: .Confirm { token: 7, folders: [] } })
+        assert gone.id == 11 && gone.event is .Failed { .. }
         assert std.sys.Fs.exists("$linked/b.txt")?
     }
 }

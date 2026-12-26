@@ -5,6 +5,7 @@ pub enum PlansAsk {
     Rename { paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<monodrive.owner.Planned> }
     EmptyTrash
     HoldRemoval { repo: str, path: str, confirmed: Risk, with_folder: bool }
+    Confirm { token: u64, folders: Vec<str>, skip_problems: bool }
 }
 
 @derive(std.Json, Copy)
@@ -22,4 +23,9 @@ pub fn count_trash() -> Trashed needs { Core } fails { Failure } { read(.Plans {
 /// Holds a reviewed worktree removal under this request's id for `Confirm`.
 pub fn hold_removal(repo: str, path: str, confirmed: Risk, with_folder: bool) needs { Core } fails { Failure } {
     let _: bool = read(.Plans { ask: .HoldRemoval { repo: repo.clone(), path: path.clone(), confirmed: confirmed.clone(), with_folder } })?
+}
+
+/// Settles and submits the reviewed operation held under `token`.
+pub fn confirm_review(token: u64, folders: Vec<str>, skip_problems: bool) -> monodrive.owner.Outcome needs { Core } fails { Failure } {
+    read(.Plans { ask: .Confirm { token, folders: folders.clone(), skip_problems } })?
 }

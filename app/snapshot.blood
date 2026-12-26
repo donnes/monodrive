@@ -11,13 +11,13 @@ priv fn settle(mut b: Browser, mut desktop: Desktop, host: u64) -> bool needs { 
         let pending = 0u64
         for req in work {
             match req.task {
-                .List { .. } | .Details { .. } | .Agents | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy } => {
+                .List { .. } | .Details { .. } | .Agents | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy }
+                | .MeasureFolder { .. } | .ForgetSizes | .Finder { .. } => {
                     let reply = lane_reply(desktop.desk, req)
                     if !(reply.event is .Done) { b.reply(reply.id, reply.event) }
                     continue
                 }
-                .Picture { .. } | .MeasureFolder { .. }
-                | .ForgetSizes | .SettingsOp { .. } | .Finder { .. } | .Icon { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
+                .Picture { .. } | .SettingsOp { .. } | .Icon { .. } | .PdfPage { .. } | .Edit { .. } | .Dismiss { .. } => {}
                 _ => return false
             }
             if !submit(req) { return false }

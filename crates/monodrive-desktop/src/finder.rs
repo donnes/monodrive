@@ -60,11 +60,6 @@ pub(crate) struct StatusView {
     pub(crate) dialogs: bool,
 }
 
-#[derive(Serialize)]
-pub(crate) enum Event {
-    Status { status: StatusView },
-}
-
 impl Status {
     pub(crate) fn into_view(self) -> StatusView {
         let summary = self.summary();
@@ -84,18 +79,6 @@ impl Status {
             failed: self.failed,
             dialogs,
         }
-    }
-}
-
-pub(crate) fn run(task: Task) -> crate::service::Event {
-    let status = match task {
-        Task::Status => status(),
-        Task::Set { on } => set(on),
-    };
-    crate::service::Event::Finder {
-        event: Event::Status {
-            status: status.into_view(),
-        },
     }
 }
 

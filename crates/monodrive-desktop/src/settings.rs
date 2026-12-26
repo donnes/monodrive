@@ -1,21 +1,16 @@
-//! settings.json shared with GPUI, plus sidebar art, agent icons, app icons and
-//! background image rendering.
+//! Sidebar art, agent icons, app icons and background image rendering.
+//! Reading, merging and saving settings.json live in `app/core_settings.blood`.
 
 use crate::details::Picture;
 use image::{ImageReader, RgbaImage, imageops};
-use monodrive_core::support_dir;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::Deserialize;
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Cursor},
+    io::Cursor,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(transparent)]
-pub(crate) struct Settings(pub(crate) serde_json::Map<String, serde_json::Value>);
 
 #[derive(Deserialize)]
 pub(crate) enum PictureTask {
@@ -68,39 +63,6 @@ pub(crate) fn run_picture(task: PictureTask) -> crate::service::Event {
         }
         PictureTask::AppIconPreview { icon, size } => Event::Picture(render_app_icon(&icon, size)),
     }
-}
-
-impl Settings {
-    pub(crate) fn get<T: DeserializeOwned + Default>(&self, name: &str) -> T {
-        self.0
-            .get(name)
-            .and_then(|value| T::deserialize(value).ok())
-            .unwrap_or_default()
-    }
-}
-
-pub(crate) const NO_SUPPORT: &str = "Couldn’t locate the Monodrive support folder.";
-
-fn file(name: &str) -> Result<PathBuf, String> {
-    Ok(support_dir().ok_or(NO_SUPPORT)?.join(name))
-}
-
-pub(crate) fn read(path: &Path) -> Result<Settings, String> {
-    match fs::read(path) {
-        Ok(json) => {
-            serde_json::from_slice(&json).map_err(|err| format!("{}: {err}", path.display()))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-pub(crate) fn load() -> Result<Settings, String> {
-    read(&file("settings.json")?)
-}
-
-pub(crate) fn session() -> Option<String> {
-    fs::read_to_string(file("blood-windows.json").ok()?).ok()
 }
 
 // --- SVG & Sidebar Art rendering ---

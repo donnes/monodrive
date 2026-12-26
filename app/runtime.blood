@@ -904,7 +904,7 @@ fn flush(mut app: App, mut r: ui.app.Runner<u64, Msg>, lanes: Lanes) needs { Nat
     let ob_requests = std.mem.take(mut app.onboarding.outbox)
     for req in ob_requests { let _ = lanes.send(req) }
     let folders = app.watched_folders()
-    if app.observed != folders && submit(Request { id: 0, task: .Observe { folders: folders.clone() } }) {
+    if app.observed != folders && lanes.send(Request { id: 0, task: .Observe { folders: folders.clone() } }) {
         app.observed = move folders
     }
     if !app.windows.is_empty() {
@@ -995,6 +995,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let for_saves = std.sync.Channel.unbounded<Request>()
     let for_changes = std.sync.Channel.unbounded<Request>()
     let for_previews = std.sync.Channel.unbounded<Request>()
+    let for_sizes = std.sync.Channel.unbounded<Request>()
     let for_updates = std.sync.Channel.unbounded<Request>()
     let for_launcher = std.sync.Channel.unbounded<Request>()
     let for_localsend = std.sync.Channel.unbounded<LocalSendActorMsg>()
@@ -1004,7 +1005,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let lanes = Lanes {
         desk, analysis: for_analysis.sink(), scans: for_scans.sink(), names: for_names.sink(), plans: for_plans.sink(), folders: for_folders.sink()
         shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink(), clouds: for_clouds.sink()
-        saves: for_saves.sink(), changes: for_changes.sink(), previews: for_previews.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
+        saves: for_saves.sink(), changes: for_changes.sink(), previews: for_previews.sink(), sizes: for_sizes.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
         localsend: for_localsend.sink()
         edits: for_edits.sink(), edit_renders: for_edit_renders.sink(), media: for_media.sink()
     }
@@ -1023,6 +1024,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         let saves = fork { work_lane_ls(desk, memory, for_saves, replies, move for_localsend.sink()) }
         let changes = fork { work_lane(desk, memory, for_changes, replies) }
         let previews = fork { work_lane(desk, memory, for_previews, replies) }
+        let sizes = fork { work_lane(desk, memory, for_sizes, replies) }
         let updates = fork { work_lane(desk, memory, for_updates, replies) }
         let launcher = fork { work_lane_ls(desk, memory, for_launcher, replies, move for_localsend.sink()) }
         let ls_actor = fork { run_localsend_actor(desk, for_localsend, replies) }
@@ -1052,6 +1054,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         servers.join_ok()
         clouds.join_ok()
         previews.join_ok()
+        sizes.join_ok()
         updates.join_ok()
         launcher.join_ok()
         edits.join_ok()
@@ -1071,6 +1074,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     std.sync.Channel.release(move for_saves)
     std.sync.Channel.release(move for_changes)
     std.sync.Channel.release(move for_previews)
+    std.sync.Channel.release(move for_sizes)
     std.sync.Channel.release(move for_updates)
     std.sync.Channel.release(move for_launcher)
     std.sync.Channel.release(move for_localsend)
@@ -1082,12 +1086,18 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
 }
 
 priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: Lanes, replies: std.sync.Channel<Reply>) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio } {
-    if desktop.desk == 0 || !submit(Request { id: 0, task: .Start { folder: folder.clone(), chooser } }) {
+    if desktop.desk == 0 || !lanes.send(Request { id: 0, task: .Start { folder: folder.clone(), chooser } }) {
         std.sys.Stdio.eprintln("monodrive: couldn’t start desktop services")
         return 1
     }
     let app = App { windows: [browser(1, "/", "/", Settings {})], waiting: chooser }
-    while !app.started || app.waiting {
+    while !app.started {
+        let reply = replies.recv() ?? { return 1 }
+        if reply.event is .Failed { error } { std.sys.Stdio.eprintln(error); return 1 }
+        app.apply(move reply)
+        if app.quit { return 0 }
+    }
+    while app.waiting {
         let reply = receive(mut desktop, true).get() ?? { return 1 }
         if reply.event is .Failed { error } { std.sys.Stdio.eprintln(error); return 1 }
         app.apply(move reply)

@@ -108,17 +108,15 @@ test "dev build update, finder, onboarding and notify roundtrips through the des
             }
             _ => assert false
         }
-        assert submit(Request { id: 11, task: .Finder { task: .Status } })
-        match receive(mut d, true) {
-            .Some(Reply { id, event: .Finder { event: .Status { status } } }) => {
+        match lane_reply(d.desk, Request { id: 11, task: .Finder { task: .Status } }) {
+            Reply { id, event: .Finder { event: .Status { status } } } => {
                 assert id == 11
                 assert status.available && !status.can_switch
             }
             _ => assert false
         }
-        assert submit(Request { id: 12, task: .Notify { task: .Status } })
-        match receive(mut d, true) {
-            .Some(Reply { id, event: .Notify { event: .Status { available } } }) => {
+        match lane_reply(d.desk, Request { id: 12, task: .Notify { task: .Status } }) {
+            Reply { id, event: .Notify { event: .Status { available } } } => {
                 assert id == 12
                 assert available == (std.os.target() is .MacOs)
             }

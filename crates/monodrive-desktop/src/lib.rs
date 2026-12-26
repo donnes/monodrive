@@ -3,7 +3,6 @@
 mod app_icon;
 mod bridge;
 mod browse;
-mod changes;
 #[cfg(target_os = "linux")]
 pub mod chooser;
 mod clipboard_picture;

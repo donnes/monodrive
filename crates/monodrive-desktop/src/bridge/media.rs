@@ -21,10 +21,6 @@ pub(crate) struct VideoFrame {
     pub(crate) rgba: Vec<u8>,
 }
 
-pub(crate) fn available() -> bool {
-    platform::available()
-}
-
 #[derive(Default)]
 pub(super) struct State {
     next: AtomicU64,

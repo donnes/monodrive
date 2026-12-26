@@ -259,6 +259,16 @@ pub fn apply_app_icon(icon: Option<str>, startup: bool) needs { Core } fails { F
     let _: bool = read(.Settings { ask: .ApplyAppIcon { icon: icon.clone(), startup } })?
 }
 
+/// Applies the user's chosen (or build-default) app icon at macOS startup.
+pub fn apply_startup_icon(support: str) needs { Core } fails { Failure } {
+    if !(std.os.target() is .MacOs) { return }
+    let path = std.path.join(support, "settings.json")
+    let raw = try { shared_strict(path)? ?? "{}" } catch { Failure.Said(_) => return, Failure.Cancelled => fail Failure.Cancelled }
+    let .Some(obj) = parse_json_object(.Some(raw)) else { return }
+    let info = build_info()?
+    apply_app_icon(chosen_icon(obj, info.version, info.dev), true)?
+}
+
 pub fn remember(support: str, session: str) needs { Core } fails { Failure } {
     if !support.starts_with("/") { fail .Said("$support: paths must be absolute.") }
     overwrite_shared(std.path.join(support, "blood-windows.json"), session)?
