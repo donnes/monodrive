@@ -1,0 +1,477 @@
+namespace monodrive.owner
+
+/// One thing a test does to a made-up folder. `@` in what it says is that
+/// folder.
+enum Act {
+    /// A request, as JSON.
+    Ask(str)
+    /// As an agent does.
+    Agent(str)
+    /// The same request id as the act before.
+    Again(str)
+    /// Something else changing the files.
+    Shell(str)
+    /// Trashes copies as a scan verified them.
+    Spare { keep: Vec<str>, trash: Vec<str> }
+    /// Sorts files into a folder, as a review saw them.
+    Sort { folder: str, items: Vec<str> }
+    /// Saves a prepared edit of a file.
+    Save { source: str, prepared: str, save: str }
+    /// Empties the Trash of what's in it.
+    Empty
+    /// Renames as a preview showed.
+    Previewed { paths: Vec<str>, rule: str }
+    /// Acts between the look that made the request and the request.
+    Meanwhile { script: str, act: Vec<Act> }
+}
+
+/// Core over a made-up folder with a Trash of its own, which stops changing
+/// anything after `left` changes, as an owner that crashed.
+layer Scratch(desk: u64, dir: str, trash: str, move left: std.sync.Shared<std.sync.Atomic<i64>>): monodrive.core.Core needs { monodrive.core.Calls } {
+    fn ask(ask: monodrive.core.Ask) -> Vec<u8> fails { monodrive.core.Failure } {
+        let ask = if ask is .Owner { ask: own } { own.clone() } else { return monodrive.core.native(desk, 1, ask)? }
+        if ask is .Shift { .. } | .Rename { .. } | .Make { .. } | .Copy { .. } | .Erase { .. } | .Append { .. } | .CutJournal { .. } | .WriteJournal { .. } | .CreateArchive { .. } | .ExtractEntry { .. } {
+            if left.with({ left => left.fetch_add(-1, .SeqCst) }) <= 0 { fail .Said("stopped") }
+        }
+        match ask {
+            .Shift { from, to: .None, stamp, from_trash } => {
+                let named = join(trash, name_of(from))
+                let free: Option<str> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Numbered { path: named.clone() } })?)?
+                let there: Vec<Try<FileId>> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Ids { paths: [named.clone()] } })?)?
+                let to = if there[0] is .Ok(_) { free } else { Option.Some(named) }
+                monodrive.core.native(desk, 1, .Owner { ask: .Shift { from: from.clone(), to, stamp, from_trash } })?
+            }
+            .FindTrashed { id, original: _, taken } => {
+                let paths = monodrive.core.native(desk, 1, .Worktrees { ask: .DirEntries { dir: trash.clone() } })?
+                let paths: Vec<str> = scratch_answer(paths)?
+                let ids: Vec<Try<FileId>> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Ids { paths: paths.clone() } })?)?
+                let found: Option<str> = .None
+                for i in 0..paths.len() { if ids[i] is .Ok(there) && there == id && !taken.contains(paths[i]) { found = .Some(paths[i].clone()); break } }
+                std.bytes.of_str(std.json.encode(found))
+            }
+            .InVolumeTrash { path } => std.bytes.of_str(std.json.encode(path == trash))
+            _ => monodrive.core.native(desk, 1, .Owner { ask })?
+        }
+    }
+}
+
+priv fn scratch_answer<T: std.Json>(bytes: Vec<u8>) -> T fails { monodrive.core.Failure } {
+    try { std.json.decode_bytes<T>(bytes.view_of())? } catch { std.json.Bad { .. } => fail monodrive.core.Failure.Said("unreadable") }
+}
+
+/// A made-up folder and what's in it before anything is asked.
+struct Scene { files: str, acts: Vec<Act> }
+
+/// What one owner said, wrote and left.
+struct Told { said: Vec<str>, journal: str, tree: str }
+
+priv fn shell(dir: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sh = std.sys.command("sh")
+    for arg in ["-ec", "cd \"$$0\"; ${script.replace("@", dir)}", dir.clone()] { std.sys.arg(mut sh, arg) }
+    std.sys.Process.run(sh)?.stdout
+}
+
+/// The line an act sends, or `None` when it only changes files.
+priv fn Act.request_line(act: Act, dir: str, trash: str, id: u64) -> Option<str> needs { monodrive.core.Core, std.sys.Process } fails { Refused, std.sys.IoError, std.sys.Nonzero } {
+    let (origin, request): (str, str) = match act {
+        .Shell(script) => { let _ = shell(dir, script)?; return .None }
+        .Meanwhile { script, act } => {
+            let line = act[0].request_line(dir, trash, id)?
+            let _ = shell(dir, script)?
+            return line
+        }
+        .Ask(request) => ("{\"type\":\"window\"}", request.replace("@", dir))
+        .Again(request) => return .Some("{\"submit\":{\"id\":\"r${id - 1}\",\"origin\":{\"type\":\"window\"},\"request\":${request.replace("@", dir)}}}")
+        .Agent(request) => ("{\"type\":\"agent\",\"client\":\"parity\"}", request.replace("@", dir))
+        .Spare { keep, trash: copies } => {
+            let (kept, going): (Vec<Seen>, Vec<Seen>) = ([], [])
+            for path in keep { kept.push(Seen { path: join(dir, path), found: existing(join(dir, path))? }) }
+            for path in copies { going.push(Seen { path: join(dir, path), found: existing(join(dir, path))? }) }
+            ("{\"type\":\"window\"}", std.json.encode(Request.TrashDuplicates { groups: [Copies { keep: kept, trash: going }] }))
+        }
+        .Sort { folder, items } => {
+            let members: Vec<Member> = []
+            for path in items {
+                let found = existing(join(dir, path))?
+                members.push(Member { path: join(dir, path), id: found.id, stamp: found.stamp })
+            }
+            ("{\"type\":\"window\"}", std.json.encode(Request.Organize { groups: [Group { folder: join(dir, folder), reason: "by a test", items: members }] }))
+        }
+        .Save { source, prepared, save } => {
+            let found = existing(join(dir, source))?
+            let to: SaveTo = std.json.decode(save.replace("@", dir)) ?? SaveTo.Copy
+            ("{\"type\":\"window\"}", std.json.encode(Request.SaveEdit { source: Opened { path: join(dir, source), id: found.id, stamp: found.stamp }, prepared: join(dir, prepared), save: to }))
+        }
+        .Empty => {
+            let items: Vec<TrashItem> = []
+            for name in shell(trash, "ls -A | sort")?.lines() {
+                if name != "" && id_at(join(trash, name)) is .Some(id) { items.push(TrashItem { path: join(trash, name), id }) }
+            }
+            ("{\"type\":\"window\"}", std.json.encode(Request.EmptyTrash { items }))
+        }
+        .Previewed { paths, rule } => {
+            let full: Vec<str> = []
+            for path in paths { full.push(join(dir, path)) }
+            let rule: Rule = std.json.decode(rule) ?? Rule.Names { names: [] }
+            let preview = fingerprint(name_plan(full, rule)?)
+            ("{\"type\":\"window\"}", std.json.encode(Request.RenameMany { paths: full, rule, preview: .Some(preview), skip_problems: false }))
+        }
+    }
+    .Some("{\"submit\":{\"id\":\"r$id\",\"origin\":$origin,\"request\":$request}}")
+}
+
+priv struct Stage { dir: str, trash: str, paths: Paths }
+
+priv fn Scene.stage(s: Scene, root: str, name: str) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = "$root/$name"
+    std.sys.Fs.make_dir_all("$dir/files")?
+    std.sys.Fs.make_dir_all("$dir/state")?
+    let trash = "$dir/.Trashes/${shell(dir, "id -u")?.trim()}"
+    std.sys.Fs.make_dir_all(trash)?
+    let _ = shell("$dir/files", s.files)?
+    Stage { dir: "$dir/files", trash: trash.clone(), paths: Paths { state: "$dir/state", settings: "$dir/settings.json", trash, home: std.sys.Env.var("HOME") ?? "" } }
+}
+
+/// Numbers that differ between two runs of the same thing, made the same: items
+/// by the order they're met in, and no times or digests.
+priv fn settled_text(text: str, stage: Stage) -> str {
+    let text = text.replace(std.path.parent(stage.dir) ?? stage.dir, "@")
+    let out = std.text.Builder.new()
+    let seen: Map<str, u64> = Map.new()
+    let at = 0u64
+    while at < text.len() {
+        let key = ""
+        for name in ["\"dev\":", "\"ino\":", "\"digest\":", "\"at\":", "\"started\":"] { if text[at..].starts_with(name) { key = name.clone() } }
+        if key == "" {
+            let next = at + 1
+            while next < text.len() && text.byte(next) != '"' { next += 1 }
+            out.push_str(text[at..next])
+            at = next
+            continue
+        }
+        let end = at + key.len()
+        while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+        let number = text[at + key.len()..end].clone()
+        out.push_str(key)
+        if key == "\"ino\":" {
+            let known = seen.lookup(number) ?? seen.len()
+            seen.insert(number, known)
+            out.push_str("$known")
+        } else { out.push_str("0") }
+        at = end
+    }
+    std.text.Builder.finish(move out)
+}
+
+/// Every item under the made-up folder, with what it says.
+priv fn Stage.tree(s: Stage) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let top = std.path.parent(s.dir) ?? s.dir
+    shell(top, "find files .Trashes | LC_ALL=C sort | while IFS= read -r f; do if [ -L \"$$f\" ]; then echo \"$$f -> $$(readlink \"$$f\")\"; elif [ -d \"$$f\" ]; then echo \"$$f/\"; else echo \"$$f: $$(cksum < \"$$f\")\"; fi; done")?
+}
+
+priv fn Stage.told(s: Stage, said: Vec<str>) -> Told needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let same: Vec<str> = []
+    for line in said { same.push(settled_text(line, s)) }
+    Told { said: same, journal: settled_text(std.sys.Fs.read_text(s.paths.journal())?, s), tree: s.tree()? }
+}
+
+/// Runs the scene through the Rust owner.
+priv fn Scene.rust(s: Scene, root: str, name: str) -> Told needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let stage = s.stage(root, name)?
+    let owner = rust_owner(stage)?
+    defer std.sys.IoChild.close(move owner)?
+    let said: Vec<str> = []
+    let desk = monodrive.core.Calls.open()
+    defer monodrive.core.Calls.close(desk)
+    monodrive.core.Calls.begin(desk, 1)
+    provide { monodrive.core.Native(desk, 1) } {
+        for i in 0..s.acts.len() {
+            let line = s.acts[i].request_line(stage.dir, stage.trash, i)? ?? { continue }
+            said.push(hear(mut owner, line)?)
+            said.push(hear(mut owner, "wait")?)
+        }
+    }
+    stage.told(said)?
+}
+
+priv fn rust_owner(stage: Stage) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let owner = std.sys.command(std.sys.Env.var("MONODRIVE_OWNER_OVER") ?? "owner_over")
+    std.sys.arg(mut owner, std.path.parent(stage.dir) ?? stage.dir)
+    std.sys.spawn_io(owner, std.sys.SpawnOptions.piped())?
+}
+
+priv fn hear(mut owner: std.sys.IoChild, line: str) -> str fails { std.sys.IoError, std.Malformed } {
+    std.sys.IoChild.write_all(mut owner, std.bytes.of_str("$line\n").view_of())?
+    let said = std.bytes.Bytes.new()
+    while said.is_empty() || said.byte(said.len() - 1) != '\n' { if std.sys.IoChild.read_stdout_some(mut owner, mut said)? == 0 { break } }
+    said.to_str()?.trim()
+}
+
+/// Runs jobs to their end on this thread, in the order they start.
+priv fn work_all(engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core, std.sys.Clock } {
+    loop {
+        let next: Option<u64> = engine.with { mut e => e.begin_next() }
+        run_job(engine, next ?? return)
+    }
+}
+
+/// Runs the scene through Blood's owner, which stops for good after `most`
+/// changes. Says how many it made.
+priv fn Scene.blood(s: Scene, stage: Stage, most: i64, mut said: Vec<str>) -> i64 needs { monodrive.core.Calls, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero } {
+    let desk = monodrive.core.Calls.open()
+    defer monodrive.core.Calls.close(desk)
+    monodrive.core.Calls.begin(desk, 1)
+    let left = std.sync.Shared.new_atomic<i64>(most)
+    defer std.sync.Shared.release_atomic(move left)
+    let counted = left.share()
+    provide { Scratch(desk, stage.dir, stage.trash, move counted) } {
+        let engine = std.sync.Mutex.new(Engine.open(stage.paths)?)
+        defer { let _ = std.sync.Mutex.into_inner(move engine) }
+        for i in 0..s.acts.len() {
+            if left.with({ left => left.load(.SeqCst) }) < 0 { break }
+            let line = try { s.acts[i].request_line(stage.dir, stage.trash, i)? } catch { Refused { .. } => .None, _ => .None }
+            let line = line ?? { continue }
+            said.push(reply(engine, line, stage.paths))
+            work_all(engine)
+            said.push(reply(engine, "\"jobs\"", stage.paths))
+        }
+    }
+    most - left.with { left => left.load(.SeqCst) }
+}
+
+/// The first line two texts differ at.
+priv fn apart(what: str, rust: str, blood: str) -> str {
+    if rust == blood { return "" }
+    let (a, b) = (rust.lines(), blood.lines())
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let (x, y) = (if i < a.len() { a[i].clone() } else { "nothing" }, if i < b.len() { b[i].clone() } else { "nothing" })
+        if x != y { return "$what, line ${i + 1}\nrust:  $x\nblood: $y\n" }
+    }
+    "$what differs\n"
+}
+
+priv fn Told.apart(rust: Told, blood: Told) -> str {
+    for i in 0..std.num.min(rust.said.len(), blood.said.len()) {
+        if rust.said[i] != blood.said[i] { return apart("reply $i", rust.said[i], blood.said[i]) }
+    }
+    if rust.said.len() != blood.said.len() { return "${rust.said.len()} replies, and Blood gave ${blood.said.len()}" }
+    "${apart("the files", rust.tree, blood.tree)}${apart("the journal", rust.journal, blood.journal)}"
+}
+
+/// Where the two owners part over the scene, or "".
+fn Scene.compare(s: Scene, root: str) -> (str, Told) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let rust = s.rust(root, "rust")?
+    let stage = s.stage(root, "blood")?
+    let said: Vec<str> = []
+    let _ = s.blood(stage, 1_000_000, mut said)?
+    let blood = stage.told(said)?
+    (rust.apart(blood), blood)
+}
+
+test "both owners rename, make, trash, put back, undo and redo the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let scene = Scene {
+            files: "echo a > a.txt; echo c > c.txt; echo d > d; ln a.txt link.txt; ln -s d soft; mkdir -p dir/sub; echo x > dir/sub/x; mkdir two; echo y > two/y"
+            acts: [
+                .Ask("{\"type\":\"rename\",\"path\":\"@/a.txt\",\"name\":\"c.txt\"}"), .Ask("{\"type\":\"rename\",\"path\":\"@/a.txt\",\"name\":\"x/y\"}"), .Ask("{\"type\":\"rename\",\"path\":\"@/a.txt\",\"name\":\"link.txt\"}")
+                .Ask("{\"type\":\"rename\",\"path\":\"@/a.txt\",\"name\":\"a.txt\"}"), .Ask("{\"type\":\"rename\",\"path\":\"@/none\",\"name\":\"b\"}"), .Ask("{\"type\":\"rename\",\"path\":\"a.txt\",\"name\":\"b\"}")
+                .Ask("{\"type\":\"rename\",\"path\":\"@/a.txt\",\"name\":\"b.txt\"}"), .Again("{\"type\":\"rename\",\"path\":\"@/a.txt\",\"name\":\"b.txt\"}")
+                .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}"), .Ask("{\"type\":\"redo\"}"), .Ask("{\"type\":\"undo_of\",\"op\":1}"), .Ask("{\"type\":\"undo_of\",\"op\":99}")
+                .Ask("{\"type\":\"rename\",\"path\":\"@/dir/\",\"name\":\"Dir\"}"), .Shell("echo more >> dir/sub/x 2>/dev/null || echo more >> Dir/sub/x"), .Ask("{\"type\":\"undo\"}")
+                .Ask("{\"type\":\"new_folder\",\"path\":\"@/made\"}"), .Ask("{\"type\":\"new_folder\",\"path\":\"@/made\"}"), .Ask("{\"type\":\"new_file\",\"path\":\"@/none/f\"}"), .Ask("{\"type\":\"new_file\",\"path\":\"@/made/f\"}")
+                .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}"), .Ask("{\"type\":\"redo\"}")
+                .Ask("{\"type\":\"trash\",\"paths\":[\"@/d\",\"@/none\",\"@/two\",\"@/soft\",\"/\"]}"), .Ask("{\"type\":\"trash\",\"paths\":[\"@/none\",\"rel\"]}"), .Ask("{\"type\":\"put_back\",\"paths\":[\"@/d\"]}")
+                .Shell("echo new > d"), .Ask("{\"type\":\"undo\"}"), .Shell("mv d other"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")
+                .Ask("{\"type\":\"new_folder_with\",\"path\":\"@/with\",\"items\":[\"@/c.txt\",\"@/other\"]}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}"), .Ask("{\"type\":\"new_folder_with\",\"path\":\"@/with2\",\"items\":[\"@/none\",\"@/b.txt\"]}")
+                .Ask("{\"type\":\"new_folder_with\",\"path\":\"@/made/in\",\"items\":[\"@/made\"]}"), .Ask("{\"type\":\"duplicate\",\"paths\":[\"@/b.txt\",\"@/with\",\"@/none\"]}"), .Ask("{\"type\":\"duplicate\",\"paths\":[\"@/b copy.txt\",\"@/b.txt\"]}")
+                .Shell("echo edit >> 'b copy.txt'"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"retry\",\"job\":4}")
+            ]
+        }
+        let (differ, said) = scene.compare(tmp.path())?
+        assert differ == ""
+        assert said.said[12].contains("b.txt") && said.journal.contains("new_folder_with")
+    }
+}
+
+/// What an owner says of what a crashed one left: its jobs, then each undo.
+priv const AFTER: [str; 2] = ["{\"type\":\"undo\"}", "{\"type\":\"redo\"}"]
+
+priv fn after_lines() -> Vec<str> {
+    let lines: Vec<str> = []
+    for i in 0..8u64 { lines.push("{\"submit\":{\"id\":\"after$i\",\"origin\":{\"type\":\"window\"},\"request\":${if i < 6 { AFTER[0] } else { AFTER[1] }}}}") }
+    lines
+}
+
+/// The checksums of the files in a tree.
+priv fn contents_of(tree: str) -> Vec<str> {
+    let sums: Vec<str> = []
+    for line in tree.lines() { if line.split(": ").len() == 2 { sums.push(line.split(": ")[1].clone()) } }
+    sums
+}
+
+/// Stops Blood's owner after every `step`th change it makes over the scene, then has
+/// Rust's settle one folder left so and Blood's its twin. Says where the two
+/// part, or which contents either lost.
+fn Scene.crash(s: Scene, root: str, step: i64, keeps_all: bool) -> str needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let whole = s.stage(root, "whole")?
+    let before = contents_of(whole.tree()?)
+    let ignored: Vec<str> = []
+    let changes = s.blood(whole, 1_000_000, mut ignored)?
+    let most = 0i64
+    while most < changes {
+        defer { most += step }
+        let name = "at$most"
+        let (a, b) = (s.stage(root, "$name-r")?, s.stage(root, "$name-b")?)
+        let (said_a, said_b): (Vec<str>, Vec<str>) = ([], [])
+        let _ = s.blood(a, most, mut said_a)?
+        let _ = s.blood(b, most, mut said_b)?
+        let rust = a.after_rust()?
+        let blood = b.after_blood()?
+        let differ = rust.apart(blood)
+        if differ != "" { return "stopped after $most of $changes changes: $differ" }
+        if keeps_all {
+            let left = contents_of(blood.tree)
+            for sum in before { if !left.contains(sum) { return "stopped after $most of $changes changes: lost a file, $sum\n${blood.tree}" } }
+        }
+        let _ = shell(root, "rm -rf '$name-r' '$name-b'")?
+    }
+    if changes < 3 { return "only $changes changes" }
+    ""
+}
+
+priv fn Stage.after_rust(s: Stage) -> Told needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let owner = rust_owner(s)?
+    defer std.sys.IoChild.close(move owner)?
+    let said: Vec<str> = [hear(mut owner, "wait")?]
+    for line in after_lines() { said.push(hear(mut owner, line)?) }
+    s.told(said)?
+}
+
+priv fn Stage.after_blood(s: Stage) -> Told needs { monodrive.core.Calls, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let desk = monodrive.core.Calls.open()
+    defer monodrive.core.Calls.close(desk)
+    monodrive.core.Calls.begin(desk, 1)
+    let left = std.sync.Shared.new_atomic<i64>(1_000_000)
+    let said: Vec<str> = []
+    provide { Scratch(desk, s.dir, s.trash, move left) } {
+        let engine = std.sync.Mutex.new(Engine.open(s.paths)?)
+        defer { let _ = std.sync.Mutex.into_inner(move engine) }
+        said.push(reply(engine, "\"jobs\"", s.paths))
+        for line in after_lines() { said.push(reply(engine, line, s.paths)) }
+    }
+    s.told(said)?
+}
+
+/// Compares the owners over the scene and, every `step` changes, over what a
+/// crash there leaves; 0 never stops one.
+priv fn both(scene: Scene, step: i64, keeps_all: bool) -> Told needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.test.Asserts } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
+    defer std.r#test.TempDir.close(move tmp)?
+    let root = std.sys.Fs.resolve(tmp.path())?
+    let (differ, told) = scene.compare(root)?
+    if differ != "" { std.r#test.fail_msg(differ) }
+    if step > 0 {
+        let differ = scene.crash(root, step, keeps_all)?
+        if differ != "" { std.r#test.fail_msg(differ) }
+    }
+    told
+}
+
+test "an owner stopped at any change leaves what both owners settle the same way, with every file" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let _ = both(Scene {
+            files: "echo a > a; echo b > b; mkdir dir; echo x > dir/x; echo c > c; echo e > e"
+            acts: [
+                .Ask("{\"type\":\"rename\",\"path\":\"@/a\",\"name\":\"a2\"}"), .Ask("{\"type\":\"trash\",\"paths\":[\"@/b\",\"@/dir\"]}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")
+                .Ask("{\"type\":\"new_folder_with\",\"path\":\"@/new\",\"items\":[\"@/a2\",\"@/c\"]}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"new_file\",\"path\":\"@/f\"}"), .Ask("{\"type\":\"duplicate\",\"paths\":[\"@/e\"]}")
+            ]
+        }, 1, true)?
+    }
+}
+
+test "both owners copy and move under each conflict choice, and settle any of it the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let files = "mkdir into from; echo one > from/a; echo two > from/b; mkdir -p from/dir/deep; echo x > from/dir/deep/x; ln -s ../a from/dir/link; echo taken > into/a; mkdir into/dir; echo old > into/dir/old; ln -s into to-into"
+        let all = "\"paths\":[\"@/from/a\",\"@/from/dir\",\"@/from/b\"]"
+        for choice in ["keep_both", "replace", "skip", "stop"] {
+            let _ = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"copy\",$all,\"into\":\"@/into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")] }, 1, true)?
+            let _ = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"move\",$all,\"into\":\"@/to-into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, 1, true)?
+        }
+        let told = both(Scene { files: files.clone(), acts: [
+            .Ask("{\"type\":\"copy\",$all,\"into\":\"@/into\"}"), .Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"skip\"}"), .Ask("{\"type\":\"retry\",\"job\":1}"), .Ask("{\"type\":\"undo\"}")
+            .Ask("{\"type\":\"move\",$all,\"into\":\"@/into\"}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":40}"), .Ask("{\"type\":\"retry\",\"job\":4,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"undo\"}")
+            .Ask("{\"type\":\"copy\",\"paths\":[\"@/from\"],\"into\":\"@/from/dir\"}"), .Ask("{\"type\":\"move\",\"paths\":[\"@/from/a\"],\"into\":\"@/from\"}"), .Ask("{\"type\":\"copy\",\"paths\":[\"@/from/a\"],\"into\":\"@/from\",\"conflict\":\"replace\"}")
+            .Ask("{\"type\":\"copy\",\"paths\":[\"@/from/dir/deep/x\"],\"into\":\"@/none\"}"), .Ask("{\"type\":\"copy\",\"paths\":[],\"into\":\"@/into\"}"), .Ask("{\"type\":\"copy\",\"paths\":[\"@/none\"],\"into\":\"@/into\"}"), .Ask("{\"type\":\"move\",\"paths\":[\"from\"],\"into\":\"@/into\"}")
+            .Agent("{\"type\":\"copy\",\"paths\":[\"@/from/b\"],\"into\":\"@/into\"}"), .Shell("echo '{\"agents_change_files\":false}' > ../settings.json"), .Agent("{\"type\":\"undo\"}"), .Agent("{\"type\":\"cancel\",\"job\":1}"), .Ask("{\"type\":\"undo\"}")
+        ] }, 1, true)?
+        assert told.journal.contains("\"continue\"")
+    }
+}
+
+test "both owners compress and extract the same way, and settle any of it so" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let files = "mkdir site into; echo index > site/index; mkdir site/img; printf 'png' > site/img/p.png; echo a > a; echo b > b"
+        for make in ["zip", "7z", "tar.zst"] {
+            let archive = "site.$make"
+            let _ = both(Scene { files: files.clone(), acts: [
+                .Ask("{\"type\":\"compress\",\"paths\":[\"@/site\"],\"make\":\"$make\"}"), .Ask("{\"type\":\"extract\",\"archive\":\"@/$archive\",\"into\":\"@/into\"}"), .Ask("{\"type\":\"extract\",\"archive\":\"@/$archive\",\"entries\":[\"site/img\",\"site/index\"],\"into\":\"@/into\",\"conflict\":\"keep_both\"}")
+            ] }, if make == "zip" { 1 } else { 0 }, true)?
+        }
+        let _ = both(Scene { files: files.clone(), acts: [
+            .Ask("{\"type\":\"compress\",\"paths\":[\"@/a\",\"@/b\"]}"), .Ask("{\"type\":\"compress\",\"paths\":[\"@/a\",\"@/b\"]}"), .Ask("{\"type\":\"compress\",\"paths\":[\"@/a\",\"@/site/index\"]}"), .Ask("{\"type\":\"compress\",\"paths\":[]}")
+            .Ask("{\"type\":\"extract\",\"archive\":\"@/Archive.zip\",\"into\":\"@/into\"}"), .Ask("{\"type\":\"extract\",\"archive\":\"@/Archive.zip\",\"entries\":[\"a\"],\"into\":\"@\"}"), .Ask("{\"type\":\"retry\",\"job\":5,\"conflict\":\"replace\"}")
+            .Ask("{\"type\":\"extract\",\"archive\":\"@/a\",\"into\":\"@/into\"}"), .Ask("{\"type\":\"extract\",\"archive\":\"@/Archive.zip\",\"entries\":[\"zz\"],\"into\":\"@/into\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"undo\"}")
+        ] }, 0, true)?
+    }
+}
+
+test "both owners rename a batch through swaps and cycles, and settle any of it the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let three = "\"paths\":[\"@/a\",\"@/b\",\"@/c\"]"
+        let _ = both(Scene { files: "echo 1 > a; echo 2 > b; echo 3 > c; echo 4 > d", acts: [
+            .Ask("{\"type\":\"rename_many\",$three,\"rule\":{\"type\":\"names\",\"names\":[\"b\",\"c\",\"a\"]}}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")
+            .Ask("{\"type\":\"rename_many\",$three,\"rule\":{\"type\":\"names\",\"names\":[\"A\",\"e\",\"b\"]}}")
+        ] }, 1, true)?
+        let _ = both(Scene { files: "echo 1 > 'draft 1.txt'; echo 2 > 'Draft 2.TXT'; echo 3 > 'final 2.TXT'; mkdir v1.0 pack.d; echo 4 > v1.0/in; ln 'draft 1.txt' hard.txt; echo 5 > 'ΣΑΣ.md'; echo x > .hid", acts: [
+            .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/draft 1.txt\",\"@/Draft 2.TXT\"],\"rule\":{\"type\":\"replace\",\"find\":\"draft\",\"with\":\"final\"}}")
+            .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/draft 1.txt\",\"@/Draft 2.TXT\"],\"rule\":{\"type\":\"replace\",\"find\":\"draft\",\"with\":\"final\"},\"skip_problems\":true}"), .Ask("{\"type\":\"undo\"}")
+            .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/draft 1.txt\",\"@/Draft 2.TXT\"],\"rule\":{\"type\":\"replace\",\"find\":\"draft\",\"with\":\"x\",\"case_sensitive\":true}}"), .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/Draft 2.TXT\"],\"rule\":{\"type\":\"replace\",\"find\":\".t\",\"with\":\".q\",\"extension\":true}}")
+            .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/v1.0\",\"@/pack.d\",\"@/.hid\",\"@/none\",\"@/v1.0/in\"],\"rule\":{\"type\":\"format\",\"name\":\"T\",\"start\":9,\"digits\":3,\"place\":\"before\"},\"skip_problems\":true}")
+            .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/ΣΑΣ.md\"],\"rule\":{\"type\":\"replace\",\"find\":\"σ\",\"with\":\"s\"}}"), .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/draft 1.txt\",\"@/hard.txt\",\"@/draft 1.txt\",\"rel\"],\"rule\":{\"type\":\"format\",\"digits\":2}}")
+            .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/final 2.TXT\"],\"rule\":{\"type\":\"names\",\"names\":[\"a\",\"b\"]}}"), .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/final 2.TXT\"],\"rule\":{\"type\":\"names\",\"names\":[\"\"]}}"), .Ask("{\"type\":\"rename_many\",\"paths\":[\"@/final 2.TXT\",\"@/pack.d\"],\"rule\":{\"type\":\"names\",\"names\":[\"é\",\"e\u{301}\"]}}")
+            .Previewed { paths: ["final 2.TXT"], rule: "{\"type\":\"names\",\"names\":[\"seen\"]}" }
+            .Meanwhile { script: "echo more >> seen", act: [.Previewed { paths: ["seen"], rule: "{\"type\":\"names\",\"names\":[\"late\"]}" }] }
+            .Meanwhile { script: "echo in > late", act: [.Previewed { paths: ["seen"], rule: "{\"type\":\"names\",\"names\":[\"late\"]}" }] }
+        ] }, 0, false)?
+    }
+}
+
+test "both owners clean up, sort, save edits, empty the Trash and settle any of it the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let files = "for f in a b c; do echo same > $$f; done; echo photo > photo.jpg; echo edited > .monodrive-edit-1.jpg; echo edited > .monodrive-edit-2.png; mkdir there; echo t > there/c; echo 1 > one; echo 2 > two"
+        let _ = both(Scene { files: files.clone(), acts: [.Spare { keep: ["a"], trash: ["b", "c"] }, .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}"), .Sort { folder: "sorted", items: ["one", "two"] }, .Save { source: "photo.jpg", prepared: ".monodrive-edit-1.jpg", save: "{\"type\":\"replace\"}" }] }, 1, true)?
+        let _ = both(Scene { files: files.clone(), acts: [
+            .Meanwhile { script: "echo x >> c", act: [.Spare { keep: ["a"], trash: ["b", "c"] }] }, .Ask("{\"type\":\"undo\"}"), .Meanwhile { script: "echo x >> a", act: [.Spare { keep: ["a"], trash: ["b"] }] }, .Spare { keep: [], trash: ["b"] }, .Spare { keep: ["b"], trash: ["b"] }
+            .Sort { folder: "there", items: ["c"] }, .Sort { folder: "one", items: ["c"] }, .Sort { folder: "there/deep", items: ["c"] }, .Meanwhile { script: "echo x >> one", act: [.Sort { folder: "new", items: ["one", "two"] }] }, .Sort { folder: "there", items: ["one"] }
+            .Save { source: "photo.jpg", prepared: ".monodrive-edit-2.png", save: "{\"type\":\"replace\"}" }, .Save { source: "photo.jpg", prepared: ".monodrive-edit-2.png", save: "{\"type\":\"copy\"}" }, .Ask("{\"type\":\"undo\"}"), .Save { source: "photo.jpg", prepared: ".monodrive-edit-1.jpg", save: "{\"type\":\"as\",\"path\":\"@/two\"}" }
+            .Save { source: "photo.jpg", prepared: ".monodrive-edit-1.jpg", save: "{\"type\":\"as\",\"path\":\"@/there/x.jpg\"}" }, .Save { source: "photo.jpg", prepared: "two", save: "{\"type\":\"copy\"}" }, .Save { source: "photo.jpg", prepared: ".monodrive-edit-1.jpg", save: "{\"type\":\"as\",\"path\":\"@/x.jpg\"}" }
+        ] }, 0, false)?
+        let _ = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"trash\",\"paths\":[\"@/one\",\"@/there\",\"@/two\"]}"), .Empty, .Ask("{\"type\":\"undo\"}")] }, 1, false)?
+        let _ = both(Scene { files: files.clone(), acts: [
+            .Empty, .Ask("{\"type\":\"trash\",\"paths\":[\"@/one\",\"@/there\",\"@/two\"]}"), .Meanwhile { script: "t=../.Trashes/*; rm $$t/one; rm $$t/two; echo other > $$(echo $$t)/two", act: [.Empty] }, .Agent("{\"type\":\"empty_trash\",\"items\":[]}"), .Agent("{\"type\":\"retry\",\"job\":2}")
+            .Ask("{\"type\":\"empty_trash\",\"items\":[{\"path\":\"@/a\",\"id\":{\"dev\":1,\"ino\":1}}]}")
+        ] }, 0, false)?
+    }
+}
+
+test "both owners send many items to the Trash as a job, and settle any of it the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let paths: Vec<str> = []
+        for i in 0..102 { paths.push("\"@/f$i\"") }
+        paths.push("\"@/none\"")
+        paths.push("\"@/f1\"")
+        let _ = both(Scene { files: "for i in $$(seq 0 101); do echo $$i > f$$i; done; rm f7; ln f8 f7", acts: [.Ask("{\"type\":\"trash\",\"paths\":[${std.text.join(paths, ",")}]}"), .Ask("{\"type\":\"undo\"}")] }, 23, true)?
+    }
+}

@@ -179,7 +179,7 @@ fn trash_info(landed: &Path) -> Option<PathBuf> {
 
 /// Removes the `.trashinfo` of an item that left the Trash at `landed`:
 /// erased, put back or undone.
-pub(crate) fn forget_trashed(landed: &Path) {
+pub fn forget_trashed(landed: &Path) {
     if let Some(info) = trash_info(landed) {
         remove_record(&info);
     }
@@ -661,7 +661,7 @@ impl Drop for Watch {
 
 /// Makes what was written to `file` reach the disk before anything written
 /// after this does. Linux has no barrier alone, so this waits for the data.
-pub(crate) fn barrier(file: &File) -> io::Result<()> {
+pub fn barrier(file: &File) -> io::Result<()> {
     file.sync_data()
 }
 

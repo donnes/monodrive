@@ -1,0 +1,259 @@
+namespace monodrive.owner
+
+/// How many numbered names Keep Both tries on a server, each a round trip.
+priv const MOST_NUMBERED: u64 = 1000
+
+@derive(std.Json, Copy, Eq)
+enum LostKind { Cancelled, Connection, Missing, Other }
+
+/// Why something with a server failed, and whether the connection did.
+@derive(std.Json)
+struct Lost { kind: LostKind, why: str }
+
+@derive(std.Json, Copy)
+priv struct Walked { bytes: u64, left_out: u64 }
+
+/// What a server said to `ask`.
+priv enum Heard<T> { Ok(T), Err(Lost) }
+
+impl<T: std.Json> std.Json for Heard<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Ok(value) => put_named("Ok", value, mut out, mut at)
+            .Err(lost) => put_named("Err", lost, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Heard<T> fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Heard<T> fails { std.json.Bad } {
+        let name = open_named(bytes, mut at, depth)?
+        let x: Heard<T> = if name == "Ok" { .Ok(std.Json.from_json_at(bytes, mut at, depth + 1)?) } else { .Err(std.Json.from_json_at(bytes, mut at, depth + 1)?) }
+        expect_byte(bytes, mut at, '}')?
+        x
+    }
+    fn absent() -> Heard<T> fails { std.json.Bad } { missing()? }
+}
+
+fn remote<T: std.Json>(move ask: Ask) -> T needs { monodrive.core.Core } fails { Refused, Lost } {
+    let heard: Heard<T> = answer(move ask)?
+    match move heard {
+        .Ok(value) => move value
+        .Err(lost) => fail move lost
+    }
+}
+
+/// Asks a server to do something.
+fn done(move ask: Ask) needs { monodrive.core.Core } fails { Refused, Lost } { let _: Option<bool> = remote(move ask)? }
+
+/// How a server's error ends the item, or with a lost connection, the job for
+/// now.
+priv fn ended(lost: Lost, source: str) -> Halt {
+    match lost.kind {
+        .Cancelled => failed("$source: cancelled partway.")
+        .Connection => .Now(.Interrupt("$source: ${lost.why}"))
+        .Missing | .Other => failed(lost.why)
+    }
+}
+
+/// Connects the item to the server its paths name.
+priv fn Turn.connect(t: Turn, engine: std.sync.Mutex<Engine>, source: str) needs { monodrive.core.Core } fails { Refused, Lost } {
+    let store = engine.with { mut e => e.paths.store() }
+    done(.Connect { job: t.op, store, source: source.clone() })?
+}
+
+priv fn seen_remote(entry: monodrive.core.ServerEntry) -> SeenRemote {
+    // Every file in a folder is copied and checked again anyway.
+    if entry.kind == .Dir { SeenRemote { size: 0, modified: 0 } } else { SeenRemote { size: entry.size, modified: entry.modified } }
+}
+
+priv fn changed(source: str) -> str {
+    "$source: changed since the job started, so nothing was copied. Copy it again to take it as it is now."
+}
+
+/// The note for items a folder held that a copy can't carry.
+priv fn left_out(to: str, count: u64) -> str {
+    "Copied to $to, but left out $count items: only files, folders and links with UTF-8 names copy."
+}
+
+/// Copies an item from a server, the way any copy here is made, so its
+/// conflicts, Trash and undo are the same.
+fn Turn.download(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt } {
+    let label = t.work.source.clone()
+    defer { try { let _ = call(.Disconnect { job: t.op })? } catch { Refused { .. } => {} } }
+    try { t.fetch(engine)? } catch {
+        Lost { kind, why } => fail ended(Lost { kind, why }, label)
+        Halt.Now(next) => fail Halt.Now(next)
+        Refused { why } => fail Refused { why }
+    }
+}
+
+priv fn Turn.fetch(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+    let label = t.work.source.clone()
+    let into = t.spec.into.clone()
+    if t.index >= t.spec.remote.len() { fail Refused { why: "$label: isn't a remote item." } }
+    let from = t.spec.remote[t.index].clone()
+    if !is_folder(into) { fail Refused { why: "$into: not a folder." } }
+    let name = name_of(from.path)
+    if name == "" { fail Refused { why: "${from.label()}: has no name to copy." } }
+    try { check_name(name)? } catch { Refused { why } => fail Refused { why: "${from.label()}: $why" } }
+    t.connect(engine, from.source)?
+    let entry: monodrive.core.ServerEntry = remote(.RemoteLook { job: t.op, at: from.clone(), follow: false })?
+    let seen = seen_remote(entry)
+    if t.work.seen is .Some(was) && was != seen { fail Refused { why: changed(label) } }
+    t.work.seen = .Some(seen)
+    let (to, replacing) = t.claim(join(into, name), label, .None)?
+    let tree: Walked = remote(.WalkRemote { job: t.op, at: from })?
+    t.work.to = .Some(to.clone())
+    t.work.bytes = tree.bytes
+    if known<Option<u64>>(.Free { path: into.clone() }, .None) is .Some(free) && tree.bytes > free {
+        fail Refused { why: "$label: needs ${tree.bytes} bytes, more than the $free free in $into." }
+    }
+    try { t.make_here(engine, to, replacing, .Fetch)? } catch {
+        Lost { kind, why } => fail if kind == .Connection { Halt.Now(.Interrupt(why)) } else { failed(why) }
+        Refused { why } => fail Refused { why }
+    }
+    if tree.left_out > 0 { fail Refused { why: left_out(to, tree.left_out) } }
+    to
+}
+
+/// Copies an item to a server, under a hidden name of its own that's renamed
+/// into place. Nothing is resumed: continuing a job checks the source and
+/// destination again and starts the item over.
+fn Turn.upload(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt } {
+    let source = t.work.source.clone()
+    defer { try { let _ = call(.Disconnect { job: t.op })? } catch { Refused { .. } => {} } }
+    try { t.send(engine)? } catch {
+        Lost { kind, why } => fail ended(Lost { kind, why }, source)
+        Halt.Now(next) => fail Halt.Now(next)
+        Refused { why } => fail Refused { why }
+    }
+}
+
+priv fn Turn.send(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core, std.sys.Clock } fails { Refused, Halt, Lost } {
+    let source = t.work.source.clone()
+    if t.spec.remote.is_empty() { fail Refused { why: "$source: no remote folder to copy to." } }
+    let into = t.spec.remote[0].clone()
+    if t.work.left is .Some(_) && !t.work.made {
+        // Said once. The next attempt takes a name of its own.
+        let note = t.work.left_note() ?? ""
+        t.work.left = .None
+        fail Refused { why: "$source: nothing was copied. $note" }
+    }
+    t.connect(engine, into.source)?
+    if t.work.left.clone() is .Some(left) {
+        try { done(.Discard { job: t.op, at: left.clone() })? } catch {
+            Lost { kind, why } => {
+                let said = "$source: couldn't remove this job's unfinished copy at ${left.label()}: $why"
+                fail if kind == .Connection { Halt.Now(.Interrupt(said)) } else { failed(said) }
+            }
+            Refused { why } => fail Refused { why }
+        }
+        t.work.left = .None
+        t.work.made = false
+        t.record(engine)?
+    }
+    let id = looked_up(source)?
+    if t.work.id is .Some(accepted) && accepted != id { fail Refused { why: swapped(source) } }
+    let _ = call(.Placeholders { path: source.clone() })?
+    let (is_file, seen) = seen_local(source)?
+    if t.work.seen is .Some(was) && was != seen { fail Refused { why: changed(source) } }
+    t.work.seen = .Some(seen)
+    let name = name_of(source)
+    if name == "" || !monodrive.core.whole(name) { fail Refused { why: "$source: has no UTF-8 name to copy it under." } }
+    let folder: monodrive.core.ServerEntry = remote(.RemoteLook { job: t.op, at: into.clone(), follow: true })?
+    if folder.kind != .Dir { fail Refused { why: "${into.label()}: not a folder." } }
+    let (to, replacing) = t.claim_remote(into, name, is_file)?
+    let tree: Walked = remote(.WalkLocal { job: t.op, path: source.clone() })?
+    t.work.bytes = tree.bytes
+    let temp: RemotePath = try { remote(.TempIn { job: t.op, into, tag: "${t.op}-${t.index}-${unique()}" })? } catch {
+        Lost { why, .. } => fail Refused { why }
+        Refused { why } => fail Refused { why }
+    }
+    // On record before it exists, but it's not the job's until the server says
+    // it made it: exclusive creation can fail on someone else's item.
+    t.work.left = .Some(temp.clone())
+    t.work.made = false
+    t.record(engine)?
+    let created = false
+    try {
+        done(.CreateRemote { job: t.op, from: source.clone(), to: temp.clone() })?
+        created = true
+        t.work.made = true
+        let refused: Option<str> = try { t.record(engine)?; .None } catch { Refused { why } => .Some(why) }
+        done(.Send { job: t.op, refused })?
+        if t.cancelled(engine) { fail Lost { kind: .Cancelled, why: "" } }
+        done(.PlaceRemote { job: t.op, from: temp.clone(), to: to.clone(), replacing })?
+    } catch {
+        Refused { why } => fail Refused { why }
+        Lost { kind, why } => {
+            if kind == .Connection { fail Halt.Now(.Interrupt("$source: $why ${t.work.left_note() ?? ""}")) }
+            // It never made the temp, so what's there isn't the job's to touch.
+            if !created {
+                t.work.left = .None
+                fail Refused { why: "$source: $why Nothing on the server changed." }
+            }
+            let said = if kind == .Cancelled { "$source: cancelled partway." } else { why }
+            try {
+                done(.Discard { job: t.op, at: temp.clone() })?
+                t.work.left = .None
+                t.work.made = false
+                said.push(" The unfinished copy was removed from the server.")
+            } catch {
+                Lost { why, .. } => said.push(" The unfinished copy is still on the server at ${temp.label()}: $why")
+                Refused { why } => said.push(" The unfinished copy is still on the server at ${temp.label()}: $why")
+            }
+            fail Refused { why: said }
+        }
+    }
+    t.work.left = .None
+    t.work.made = false
+    if tree.left_out > 0 { fail Refused { why: left_out(to.label(), tree.left_out) } }
+    to.label()
+}
+
+/// A name no other attempt takes.
+priv fn unique() -> str needs { std.sys.Clock } { "${std.num.max(std.sys.Clock.wall().ns, 0)}" }
+
+/// Whether the item at `path` is a file, and its size and time; a folder has
+/// neither.
+priv fn seen_local(path: str) -> (bool, SeenRemote) needs { monodrive.core.Core } fails { Refused } {
+    let seen: monodrive.core.Pair<bool, SeenRemote> = answer(.Sized { path: path.clone() })?
+    (seen.a, seen.b)
+}
+
+/// Where an item goes on the server under the job's conflict choice, and how the
+/// file it replaces was. A replace is for good, so only a file takes a file's
+/// place, and never a link's or a folder's.
+priv fn Turn.claim_remote(t: Turn, into: RemotePath, name: str, is_file: bool) -> (RemotePath, Option<SeenRemote>) needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+    let source = t.work.source
+    let to = RemotePath { source: into.source.clone(), path: join(into.path, name) }
+    let there = t.remote_entry(to)? ?? { return (to, .None) }
+    let shown = to.label()
+    match t.spec.conflict {
+        .Skip => fail Halt.Now(.Done(.Skipped("$shown already exists, so $source was skipped.")))
+        .Stop => fail Halt.Now(.Stop("$shown already exists. Continue the job with keep_both, replace or skip."))
+        .KeepBoth => {
+            let (stem, ext) = split_name(name)
+            for n in 2..MOST_NUMBERED {
+                let free = RemotePath { source: into.source.clone(), path: join(into.path, "$stem $n$ext") }
+                if t.remote_entry(free)? is .None { return (free, .None) }
+            }
+            fail Refused { why: "$shown: no free name for it." }
+        }
+        .Replace => {
+            if !is_file || there.kind != .File {
+                fail Refused { why: "$shown: only a file can replace a file on a remote source, since what's replaced can't be brought back." }
+            }
+            if !answer<bool>(.CanReplace { job: t.op })? {
+                fail Refused { why: "$shown: this server can't replace a file in one step, so it wasn't touched. Use keep_both." }
+            }
+            (to, .Some(SeenRemote { size: there.size, modified: there.modified }))
+        }
+    }
+}
+
+priv fn Turn.remote_entry(t: Turn, at: RemotePath) -> Option<monodrive.core.ServerEntry> needs { monodrive.core.Core } fails { Refused, Lost } {
+    try { .Some(remote<monodrive.core.ServerEntry>(.RemoteLook { job: t.op, at: at.clone(), follow: false })?) } catch {
+        Lost { kind, why } => if kind == .Missing { .None } else { fail Lost { kind, why } }
+        Refused { why } => fail Refused { why }
+    }
+}

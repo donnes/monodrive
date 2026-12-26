@@ -635,7 +635,7 @@ impl Connections {
 
     /// Ends every connection nothing else holds, so an owner keeps none open
     /// once its jobs are done.
-    pub(crate) fn release_idle(&self) {
+    pub fn release_idle(&self) {
         let slots: Vec<Slot> = locked(&self.open).values().cloned().collect();
         for slot in slots {
             // One that's busy connecting is about to be used.
@@ -835,18 +835,18 @@ impl Connection {
     }
 
     /// Whether a file can be put over another: see `place`.
-    pub(crate) fn can_replace(&self) -> bool {
+    pub fn can_replace(&self) -> bool {
         self.sftp.can_replace()
     }
 
     /// The unused name beside `to` for this copy's unfinished item.
-    pub(crate) fn temp_in(&self, into: &RemotePath, tag: &str) -> Result<RemotePath, RemoteError> {
+    pub fn temp_in(&self, into: &RemotePath, tag: &str) -> Result<RemotePath, RemoteError> {
         into.join(&format!("{TEMP_PREFIX}{tag}"))
     }
 
     /// Everything under the folder or at the file `from`, without following
     /// links. Bounded, so a server can't fill memory with its listing.
-    pub(crate) fn walk(&self, from: &RemoteEntry, stop: &AtomicBool) -> Result<Tree, RemoteError> {
+    pub fn walk(&self, from: &RemoteEntry, stop: &AtomicBool) -> Result<Tree, RemoteError> {
         let mut tree = Tree {
             bytes: if from.kind == Kind::File {
                 from.size
@@ -905,7 +905,7 @@ impl Connection {
     /// Copies the item `from` to the new local path `to`, verifying each
     /// file's size. Links stay links. Leaves what it made if it fails: the
     /// job sends that to the Trash.
-    pub(crate) fn fetch(
+    pub fn fetch(
         &self,
         from: &RemoteEntry,
         tree: &Tree,
@@ -1061,7 +1061,7 @@ impl Connection {
     /// each file's size. `tree` is what `walk_local` found there. `created` is
     /// called as soon as the server has confirmed it made `to`, which can only
     /// be for this call. Without that call, what's at `to` isn't this copy's.
-    pub(crate) fn put(
+    pub fn put(
         &self,
         from: &Path,
         tree: &Tree,
@@ -1182,7 +1182,7 @@ impl Connection {
     /// Puts the finished `temp` at `to`. Without `replacing`, never over
     /// anything. With it, only over the file that's still as `replacing` says,
     /// in one step, for good: there's no Trash to put the old one in.
-    pub(crate) fn place(
+    pub fn place(
         &self,
         temp: &RemotePath,
         to: &RemotePath,
@@ -1210,7 +1210,7 @@ impl Connection {
     /// it, which is only ever what the copy put there. The one way Monodrive
     /// removes anything from a server, and it refuses a name that isn't a
     /// temp's. Fine if it's gone.
-    pub(crate) fn discard(&self, temp: &RemotePath) -> Result<(), RemoteError> {
+    pub fn discard(&self, temp: &RemotePath) -> Result<(), RemoteError> {
         if !temp
             .name()
             .is_some_and(|name| name.starts_with(TEMP_PREFIX))
@@ -1297,16 +1297,16 @@ fn make_dir(path: &Path, mode: Option<u32>) -> Result<(), RemoteError> {
 /// What's inside a folder being copied, by path relative to it, each folder
 /// before what it holds.
 #[derive(Debug, Default)]
-pub(crate) struct Tree {
-    pub(crate) items: Vec<(String, Node)>,
-    pub(crate) bytes: u64,
+pub struct Tree {
+    pub items: Vec<(String, Node)>,
+    pub bytes: u64,
     /// Items that can't be copied: sockets, pipes and devices, and names
     /// Monodrive can't address.
-    pub(crate) left_out: u64,
+    pub left_out: u64,
 }
 
 #[derive(Debug)]
-pub(crate) enum Node {
+pub enum Node {
     Dir(u32),
     File,
     Link,
@@ -1314,7 +1314,7 @@ pub(crate) enum Node {
 
 /// Everything under the local item at `from`, as `Connection::walk` does on a
 /// server.
-pub(crate) fn walk_local(from: &Path, stop: &AtomicBool) -> Result<Tree, RemoteError> {
+pub fn walk_local(from: &Path, stop: &AtomicBool) -> Result<Tree, RemoteError> {
     let meta = std::fs::symlink_metadata(from).map_err(|e| local_error(from, &e))?;
     let mut tree = Tree::default();
     if !meta.is_dir() {

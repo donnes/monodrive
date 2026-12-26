@@ -13,7 +13,6 @@ pub extern service Native {
     fn detach() = "monodrive_detach"
     fn send(bytes: [u8]) -> u8 = "monodrive_send"
     fn receive(mut bytes: [u8], wait: u8, window: u64) -> u64 = "monodrive_receive"
-    fn owner() -> i32 = "monodrive_owner"
     fn version() = "monodrive_version"
     fn set_font(bytes: [u8]) = "monodrive_set_font"
 }
@@ -51,7 +50,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, core.Calls, ui.WindowHost } {
         match launch(std.os.args()) {
             .Mcp(profile) => run_mcp(profile)
-            .Owner => Native.owner().to_u8()
+            .Owner => owner.run()
             .Version => { Native.version(); 0 }
             .Usage => {
                 std.sys.Stdio.eprintln("usage: monodrive [folder] | monodrive mcp [--profile core|all] | monodrive --version")

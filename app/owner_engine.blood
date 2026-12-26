@@ -1,0 +1,596 @@
+namespace monodrive.owner
+
+/// Where the owner keeps its state, and the settings it obeys.
+struct Paths {
+    /// The journal, lock and socket, in a folder only this user can open.
+    state: str
+    /// The app's settings.json, read for the Agents setting.
+    settings: str
+    /// The Trash that Empty Trash erases.
+    trash: str
+    home: str
+}
+
+/// The lists saved beside settings.json.
+fn Paths.store(p: Paths) -> monodrive.core.Store {
+    monodrive.core.Store { places: beside(p.settings, "places.json"), recents: beside(p.settings, "recents.json") }
+}
+
+fn Paths.journal(p: Paths) -> str { join(p.state, "journal.jsonl") }
+
+/// One line of the journal.
+@derive(std.Json)
+@std.Json(tag: "record", rename_all: "snake_case")
+enum Record {
+    /// Written and synced before anything on disk changes. `steps` are the
+    /// items about to move (for undo and redo, all of `target`'s), `creates`
+    /// the paths about to be created or copied, and `temps` where steps may
+    /// wait on the way.
+    Begin {
+        op: u64
+        submission: Submission
+        target: Option<u64>
+        steps: Vec<Step>
+        creates: Vec<str>
+        @std.Json(omit_empty: true) temps: Vec<Temp> = []
+        /// When, in seconds since 1970; 0 in journals from before.
+        at: u64 = 0
+    }
+    /// How it ended: the items it moved, or for undo and redo all of the
+    /// target's items as they are now.
+    End { op: u64, outcome: Outcome, steps: Vec<Step> }
+    /// A job, accepted and queued.
+    Job { op: u64, submission: Submission, spec: Spec, at: u64 = 0 }
+    /// A stopped job queued again under its own id. Its next changes join the
+    /// history as operation `op`.
+    Continue { op: u64, submission: Submission, job: u64, conflict: Conflict, at: u64 = 0 }
+    /// One of a job's items as it stands: written before each change it makes
+    /// and after.
+    Work { op: u64, index: u64, work: Work }
+    /// A job stopped; its changes join the undo history.
+    Finish { op: u64, state: monodrive.core.JobState }
+}
+
+priv fn Record.op(r: Record) -> u64 {
+    match r {
+        .Begin { op, .. } | .End { op, .. } | .Job { op, .. } | .Continue { op, .. } | .Work { op, .. } | .Finish { op, .. } => op
+    }
+}
+
+/// An operation started but not known to have ended.
+struct Begun { submission: Submission, target: Option<u64>, steps: Vec<Step>, creates: Vec<str>, temps: Vec<Temp> }
+
+/// An operation undo can reach.
+struct Undoable { op: u64, title: str, steps: Vec<Step> }
+
+priv struct Finished { request: Request, outcome: Outcome }
+
+/// A Move to Trash of this many items runs as a job, with progress and Cancel.
+/// Fewer take well under a tenth of a second, so they answer at once.
+priv const TRASH_JOB_AT: u64 = 100
+/// Past this many finished operations, opening the journal trims it to the most
+/// recent `KEEP`. Undo reaches back that far at most.
+priv const TRIM_AT: u64 = 1000
+priv const KEEP: u64 = 500
+
+/// Runs requests against the disk and the journal. Only the owner has one.
+struct Engine {
+    paths: Paths
+    next: u64 = 1
+    begun: Map<u64, Begun> = Map.new()
+    /// Finished operations by request id, with what they asked.
+    finished: Map<str, Finished> = Map.new()
+    /// Oldest first.
+    history: Vec<Undoable> = []
+    /// How many at the end of `history` are undone, for redo.
+    undone: u64 = 0
+    /// Oldest first.
+    jobs: Vec<Entry> = []
+}
+
+/// Reads the journal, settles what a crash left unfinished, and trims it once
+/// it's long.
+fn Engine.open(paths: Paths) -> Engine needs { monodrive.core.Core } fails { Refused } {
+    let at = paths.journal()
+    let records = read_journal(at)?
+    let _ = call(.OpenJournal { path: at.clone() })?
+    let engine = Engine { paths: paths.clone() }
+    for record in records { engine.fold(record.clone()) }
+    let unfinished = engine.begun.keys()
+    unfinished.sort()
+    let settled: Vec<Record> = []
+    for op in unfinished { if engine.begun.lookup(op) is .Some(begun) { settled.push(engine.settle(op, begun)) } }
+    for i in 0..engine.jobs.len() { if engine.jobs[i].is_active() { settled.append_cloned(engine.jobs[i].settle()) } }
+    for record in settled {
+        engine.write(record)?
+        engine.fold(record.clone())
+        records.push(record.clone())
+    }
+    if engine.finished.len() <= TRIM_AT { return move engine }
+    // The last to end, in the order they ended rather than by id: a job ends
+    // after operations that started long after it, and its records all carry
+    // its first id.
+    let ends: Vec<u64> = []
+    for record in records { if record is .End { .. } | .Finish { .. } { ends.push(record.op()) } }
+    let keep: Set<u64> = Set.new()
+    for i in std.u64.saturating_sub(ends.len(), KEEP)..ends.len() { keep.insert(ends[i]) }
+    let text = ""
+    let trimmed = Engine { paths: paths.clone() }
+    for record in move records {
+        if !keep.contains(if record is .Continue { job, .. } { job } else { record.op() }) { continue }
+        text.push(std.json.encode(record))
+        text.push("\n")
+        trimmed.fold(move record)
+    }
+    let _ = call(.WriteJournal { path: at.clone(), text: move text })?
+    let _ = call(.OpenJournal { path: at })?
+    trimmed
+}
+
+/// Every record in the journal at `at`. A crash mid-append leaves a last line
+/// without its newline; that's cut off before anything is appended after it. An
+/// append cut short while the owner runs, by a full disk say, leaves the start
+/// of a record that the next one joins on its line; that start is dropped. Any
+/// other line that doesn't read is an error, not skipped.
+priv fn read_journal(at: str) -> Vec<Record> needs { monodrive.core.Core } fails { Refused } {
+    let bytes = call(.ReadJournal { path: at.clone() })?
+    let view = bytes.view_of()
+    let whole = view.len
+    while whole > 0 && view[whole - 1] != '\n' { whole -= 1 }
+    if whole < view.len { let _ = call(.CutJournal { path: at.clone(), length: whole })? }
+    let records: Vec<Record> = []
+    let (from, number) = (0u64, 0u64)
+    while from < whole {
+        let to = std.bytes.find_byte(view, from, whole, '\n')
+        if to > from {
+            number += 1
+            let line = view[from..to]
+            records.push(try { read_record(line)? } catch {
+                std.json.Bad { .. } => fail Refused { why: "$at line $number: Monodrive can't read this record." }
+            })
+        }
+        from = to + 1
+    }
+    records
+}
+
+priv fn read_record(line: [u8]) -> Record fails { std.json.Bad } {
+    try { std.json.decode_bytes<Record>(line)? } catch {
+        std.json.Bad { at, expected, found } => {
+            let start: [u8] = "{\"record\":"
+            let joined = std.u64.saturating_sub(line.len, start.len)
+            while joined > 0 && line[joined..joined + start.len] != start { joined -= 1 }
+            if joined == 0 { fail std.json.Bad { at, expected, found } }
+            std.json.decode_bytes<Record>(line[joined..])?
+        }
+    }
+}
+
+/// Whether any step went from one of its places to the other.
+priv fn any_moved(old: Vec<Step>, new: Vec<Step>) -> bool {
+    for i in 0..std.num.min(old.len(), new.len()) { if old[i].applied != new[i].applied { return true } }
+    false
+}
+
+priv fn Engine.found(e: Engine, op: u64) -> Option<u64> {
+    for i in 0..e.history.len() { if e.history[i].op == op { return .Some(i) } }
+    .None
+}
+
+/// Adds an operation to the history, which ends the redo trail.
+priv fn Engine.remember(mut e: Engine, op: u64, title: str, move steps: Vec<Step>) {
+    if steps.is_empty() { return }
+    e.history.truncate(e.history.len() - e.undone)
+    e.undone = 0
+    e.history.push(Undoable { op, title: title.clone(), steps: move steps })
+}
+
+fn Engine.job_at(e: Engine, op: u64) -> Option<u64> {
+    for i in 0..e.jobs.len() { if e.jobs[i].id == op { return .Some(i) } }
+    .None
+}
+
+/// Applies one journal record to what's in memory.
+fn Engine.fold(mut e: Engine, move record: Record) {
+    match move record {
+        .Begin { op, submission, target, steps, creates, temps, at: _ } => {
+            e.next = std.num.max(e.next, op + 1)
+            e.begun.insert(op, Begun { submission: move submission, target, steps: move steps, creates: move creates, temps: move temps })
+        }
+        .End { op, outcome, steps } => {
+            let begun = e.begun.remove(op) ?? return
+            let Submission { id, request, .. } = move begun.submission
+            let target: Option<u64> = if begun.target is .Some(target) { e.found(target) } else { .None }
+            // An undo or redo that moved nothing leaves the operation where it
+            // was, so the next undo tries it again.
+            let undoes = request is .Undo | .UndoOf { .. }
+            if undoes || request is .Redo {
+                if target is .Some(at) {
+                    if any_moved(e.history[at].steps, steps) { e.undone = e.history.len() - at - if undoes { 0 } else { 1 } }
+                    e.history[at].steps = move steps
+                }
+            } else { e.remember(op, request.title(), move steps) }
+            e.finished.insert(id, Finished { request: move request, outcome: move outcome })
+        }
+        .Job { op, submission, spec, at } => {
+            e.next = std.num.max(e.next, op + 1)
+            let Submission { id, origin, request } = move submission
+            // Owners before Continue retried a job as a new one, which took over
+            // its remaining items. The old one is done with; its changes are
+            // already in the history.
+            if request is .Retry { job, .. } { e.jobs.retain { old => old.id != job } }
+            e.finished.insert(id, Finished { outcome: accepted(op, request), request: move request })
+            e.jobs.push(Entry.new(op, move origin, move spec, at))
+        }
+        .Continue { op, submission, job, conflict, at } => {
+            e.next = std.num.max(e.next, op + 1)
+            let Submission { id, request, .. } = move submission
+            e.finished.insert(id, Finished { outcome: accepted(job, request), request: move request })
+            if e.job_at(job) is .Some(i) { e.jobs[i].resume(op, conflict, at) }
+        }
+        .Work { op, index, work } => {
+            if e.job_at(op) is .Some(i) && index < e.jobs[i].work.len() { e.jobs[i].work[index] = move work }
+        }
+        .Finish { op, state } => {
+            let i = e.job_at(op) ?? return
+            // A waiting job's run already joined the history when it stopped;
+            // cancelling it adds nothing.
+            let ran = e.jobs[i].is_active()
+            e.jobs[i].state = state
+            if ran { e.remember(e.jobs[i].run, e.jobs[i].title(), e.jobs[i].run_steps()) }
+        }
+    }
+}
+
+fn accepted(op: u64, request: Request) -> Outcome { Outcome { op, title: request.title(), items: [], interrupted: false, job: true } }
+
+/// The `End` for an operation the owner didn't finish, worked out from where
+/// its items are. Nothing is redone.
+priv fn Engine.settle(e: Engine, op: u64, begun: Begun) -> Record needs { monodrive.core.Core } {
+    let found = begun.steps.clone()
+    let start: Vec<bool> = []
+    for step in found { start.push(step.applied) }
+    let stuck: Vec<str> = []
+    for temp in begun.temps { if !unpark(mut found, start, temp) { stuck.push(temp.path.clone()) } }
+    let items: Vec<Item> = []
+    let steps: Vec<Step> = []
+    for step in mut found {
+        let path = step.here() ?? ""
+        let before = step.applied
+        let result: Try<str> = try { .Ok(step.locate()?) } catch { Refused { why } => .Err(why) }
+        if result is .Ok(at) && stuck.contains(at) {
+            result = .Err("$at: Monodrive stopped partway and left this here; undo puts it back.")
+        }
+        if begun.target is .Some(_) || step.applied != before { steps.push(step.clone()) }
+        items.push(Item { path, result })
+    }
+    for path in begun.creates {
+        items.push(Item { path: path.clone(), result: .Err("$path: Monodrive stopped partway, so check whether this was created or copied.") })
+    }
+    let title = begun.submission.request.title()
+    if begun.target is .Some(target) {
+        let of = if e.found(target) is .Some(at) { e.history[at].title.clone() } else { "" }
+        title = "$title $of"
+    }
+    .End { op, outcome: Outcome { op, title, items, interrupted: true }, steps }
+}
+
+/// Appends a record and waits for it to reach the disk.
+fn Engine.write(e: Engine, record: Record) needs { monodrive.core.Core } fails { Refused } { e.append(record, .Now)? }
+
+fn Engine.append(_e: Engine, record: Record, sync: Sync) needs { monodrive.core.Core } fails { Refused } {
+    let _ = call(.Append { line: std.json.encode(record), sync: sync.clone() })?
+}
+
+/// Writes a record that must be on disk, then takes it in.
+fn Engine.commit(mut e: Engine, move record: Record) needs { monodrive.core.Core } fails { Refused } {
+    e.write(record)?
+    e.fold(move record)
+}
+
+fn Engine.submit(mut e: Engine, submission: Submission) -> Outcome needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    if e.finished.lookup(submission.id) is .Some(known) {
+        if known.request == submission.request { return known.outcome.clone() }
+        fail Refused { why: "Request ${submission.id} was already used for another operation." }
+    }
+    let request = submission.request.clone()
+    if submission.origin is .Agent { .. } {
+        // Stopping a job changes nothing, so agents may always.
+        if request is .Cancel { .. } {} else if !agents_change_files(e.paths.settings) {
+            fail Refused { why: "Agents can't change files: Let agents change files is off in Monodrive's Agents settings." }
+        }
+        let erases = request is .EmptyTrash { .. } || (request is .Retry { job, .. } && e.job_at(job) is .Some(i) && e.jobs[i].erases())
+        if erases { fail Refused { why: "Only a person can empty the Trash, from Monodrive's window." } }
+    }
+    match request {
+        .Undo => e.reverse(submission, false, .None)?
+        .UndoOf { op } => e.reverse(submission, false, .Some(op))?
+        .Redo => e.reverse(submission, true, .None)?
+        .Copy { .. } | .Move { .. } | .Compress { .. } | .Extract { .. } | .Download { .. } | .Upload { .. } | .EmptyTrash { .. } | .RemoveWorktree { .. } | .Retry { .. } =>
+            e.queue(submission)?
+        .Trash { paths } if paths.len() >= TRASH_JOB_AT => e.queue(submission)?
+        .Cancel { job } => e.cancel(job)?
+        .RenameMany { paths, rule, preview, skip_problems } => e.rename_many(submission, paths, rule, preview, skip_problems)?
+        _ => e.run(submission)?
+    }
+}
+
+/// The Agents setting, read for each request so a change applies at once. A
+/// missing or unreadable file means the default, on.
+fn agents_change_files(settings: str) -> bool needs { monodrive.core.Core } {
+    let texts = monodrive.core.texts([settings.clone()]) ?? []
+    if first(texts) is .Some(.Some(text)) {
+        let saved: AgentsSetting = std.json.decode(text) ?? AgentsSetting {}
+        saved.agents_change_files
+    } else { true }
+}
+
+@derive(std.Json, Copy)
+priv struct AgentsSetting { agents_change_files: bool = true }
+
+/// How an item of a request changes.
+enum Plan {
+    Move(Step)
+    /// Creates or copies the item's path.
+    Create(Making)
+}
+
+@derive(Copy, Eq)
+enum Making {
+    Folder
+    File
+    /// A copy of the path, beside it.
+    Copy
+}
+
+/// Makes it, never replacing anything, and returns its path.
+priv fn Making.run(make: Making, path: str) -> str needs { monodrive.core.Core } fails { Refused } {
+    let (to, ask) = if make == .Copy {
+        let _ = call(.Placeholders { path: path.clone() })?
+        let copy = copy_name(path) ?? { fail Refused { why: "$path: can't name a copy of this." } }
+        (copy.clone(), Ask.Copy { from: path.clone(), to: copy, job: .None })
+    } else { (path.clone(), Ask.Make { path: path.clone(), folder: make == .Folder }) }
+    try { let _ = call(move ask)? } catch { Refused { why } => fail Refused { why: "$path: $why" } }
+    to
+}
+
+/// Finder's name for a copy: "name copy.ext", then "name copy 2.ext" and on,
+/// never a name that's taken. A copy of a copy counts on from it.
+priv fn copy_name(path: str) -> Option<str> needs { monodrive.core.Core } {
+    let name = name_of(path)
+    if name == "" { return .None }
+    let (stem, ext) = split_name(name)
+    let base = std.text.strip_suffix(stem, " copy") ?? numbered_copy(stem) ?? stem
+    let n = 1u64
+    loop {
+        let copy = beside(path, if n == 1 { "$base copy$ext" } else { "$base copy $n$ext" })
+        if id_at(copy) is .None { return .Some(copy) }
+        n += 1
+    }
+}
+
+/// What "name copy 2" is a copy of.
+priv fn numbered_copy(stem: str) -> Option<str> {
+    let digits = stem.len()
+    while digits > 0 && stem.byte(digits - 1) >= '0' && stem.byte(digits - 1) <= '9' { digits -= 1 }
+    try { .Some(std.text.strip_suffix(stem[0..digits], " copy ")?) } catch { std.NotFound { .. } => .None }
+}
+
+/// An item of a request and what becomes of it, or why it stays.
+struct Checked { path: str, plan: Try<Plan> }
+
+fn refusal(path: str, why: str) -> Checked { Checked { path: path.clone(), plan: .Err(why.clone()) } }
+
+/// What a request asks of one item.
+enum Check {
+    Trash
+    /// Sends a copy to the Trash beside those its group keeps.
+    Spare { group: Copies, seen: Seen }
+    PutBack { from: Option<str> }
+    Rename { name: str }
+    New { make: Making }
+    Into { folder: str }
+    Sort { item: Member, folder: str }
+    Duplicate
+}
+
+/// Checks `path` against the disk now, for what's asked of it.
+fn check(path: str, how: Check, home: str) -> Checked needs { monodrive.core.Core } {
+    let plan: Try<Plan> = try {
+        .Ok(match how {
+            .Trash => .Move(trash_step(path, home)?)
+            .Spare { group, seen } => plan_spare(group, seen, home)?
+            .PutBack { from } => plan_put_back(path, from)?
+            .Rename { name } => plan_rename(path, name)?
+            .New { make } => plan_new(path, make)?
+            .Into { folder } => plan_into_new(path, folder)?
+            .Sort { item, folder } => plan_sort(item, folder)?
+            .Duplicate => {
+                absolute(path)?
+                let _ = looked_up(path)?
+                .Create(.Copy)
+            }
+        })
+    } catch { Refused { why } => .Err(why) }
+    Checked { path: path.clone(), plan }
+}
+
+/// Checks each item of a request against the disk now.
+priv fn Engine.plan(e: Engine, request: Request) -> Vec<Checked> needs { monodrive.core.Core } {
+    let home = e.paths.home
+    let plans: Vec<Checked> = []
+    match request {
+        .Trash { paths } => for path in paths { plans.push(check(path, .Trash, home)) }
+        .TrashDuplicates { groups } => for group in groups {
+            for seen in group.trash { plans.push(check(seen.path, .Spare { group: group.clone(), seen: seen.clone() }, home)) }
+        }
+        .PutBack { paths } => {
+            let origins = e.origins(paths)
+            for i in 0..paths.len() { plans.push(check(paths[i], .PutBack { from: origins[i].clone() }, home)) }
+        }
+        .Rename { path, name } => plans.push(check(path, .Rename { name: name.clone() }, home))
+        .NewFolder { path } => plans.push(check(path, .New { make: .Folder }, home))
+        .NewFile { path } => plans.push(check(path, .New { make: .File }, home))
+        .NewFolderWith { path, items } => {
+            plans.push(check(path, .New { make: .Folder }, home))
+            for item in items { plans.push(check(item, .Into { folder: path.clone() }, home)) }
+        }
+        .Organize { groups } => for group in groups { plans.append_cloned(plan_group(group, home)) }
+        .SaveEdit { source, prepared, save } => { plans = plan_save_edit(source, prepared, save, home) }
+        .Duplicate { paths } => for path in paths { plans.push(check(path, .Duplicate, home)) }
+        _ => {}
+    }
+    plans
+}
+
+priv fn Engine.run(mut e: Engine, submission: Submission) -> Outcome needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    let request = submission.request
+    let plans = e.plan(request)
+    // A folder made with items is all or nothing.
+    let whole = request is .NewFolderWith { .. } | .Organize { .. } | .SaveEdit { .. }
+    let refused: Vec<str> = []
+    let steps: Vec<Step> = []
+    let creates: Vec<str> = []
+    for one in plans {
+        match one.plan {
+            .Ok(.Move(step)) => steps.push(step.clone())
+            .Ok(.Create(_)) => creates.push(one.path.clone())
+            .Err(why) => refused.push(why.clone())
+        }
+    }
+    if refused.len() == plans.len() || (whole && !refused.is_empty()) { fail Refused { why: std.text.join(refused, "\n") } }
+    let op = e.begin(submission, .None, move steps, move creates, [])?
+    let items: Vec<Item> = []
+    let made: Vec<Step> = []
+    for one in plans {
+        let result: Try<str> = match one.plan {
+            .Err(why) => .Err(why.clone())
+            .Ok(plan) => try { .Ok(carry_out(plan, one.path, mut made)?) } catch { Refused { why } => .Err(why) }
+        }
+        items.push(Item { path: one.path.clone(), result })
+    }
+    let placed: Vec<str> = []
+    for step in made { if step.here() is .Some(here) { placed.push(here) } }
+    restamp_holders(mut made, placed)
+    e.end(op, request.title(), move items, move made)
+}
+
+priv fn carry_out(plan: Plan, path: str, mut made: Vec<Step>) -> str needs { monodrive.core.Core } fails { Refused } {
+    match plan {
+        .Move(planned) => {
+            let step = planned.clone()
+            let to = step.shift(true)?
+            // An edit in place is like anything else made: Undo sends it to the
+            // Trash, and leaves no hidden file behind. The journal already holds
+            // the hidden name, for a crash before this.
+            if step.undone is .Path(from) && is_prepared(from) { step.undone = .Trash(.None) }
+            made.push(step)
+            to
+        }
+        .Create(make) => {
+            let to = make.run(path)?
+            let found = existing(to)?
+            made.push(Step { id: found.id, undone: .Trash(.None), done: .Path(to.clone()), applied: true, stamp: found.stamp })
+            to
+        }
+    }
+}
+
+/// Where each item Monodrive's history left in the Trash was before, by its
+/// identity and where it is there, the latest move winning.
+priv fn Engine.trashed_from(e: Engine) -> Map<str, str> {
+    let from: Map<str, str> = Map.new()
+    for undoable in e.history {
+        for step in undoable.steps {
+            if step.spot(step.applied) is .Trash(.Some(trashed)) && step.spot(!step.applied) is .Path(original) {
+                from.insert(trashed_key(step.id, trashed), original)
+            }
+        }
+    }
+    from
+}
+
+priv fn trashed_key(id: FileId, path: str) -> str { "${id.dev} ${id.ino} ${plain(path)}" }
+
+/// Where each item in the Trash would go back to, reading only its identity.
+fn Engine.origins(e: Engine, paths: Vec<str>) -> Vec<Option<str>> needs { monodrive.core.Core } {
+    let from = e.trashed_from()
+    let ids: Vec<Try<FileId>> = known(.Ids { paths: paths.clone() }, [])
+    let origins: Vec<Option<str>> = []
+    for i in 0..paths.len() { origins.push(if i < ids.len() && ids[i] is .Ok(id) { from.lookup(trashed_key(id, paths[i])) } else { .None }) }
+    origins
+}
+
+/// Undoes or redoes the next operation in line, which must be `expected` when
+/// that's given.
+priv fn Engine.reverse(mut e: Engine, submission: Submission, redo: bool, expected: Option<u64>) -> Outcome needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    let verb = if redo { "redo" } else { "undo" }
+    if (if redo { e.undone == 0 } else { e.history.len() <= e.undone }) { fail Refused { why: "Nothing to $verb." } }
+    let at = e.history.len() - e.undone - if redo { 0 } else { 1 }
+    let target = e.history[at].clone()
+    if expected is .Some(op) && op != target.op { fail Refused { why: "Can't $verb: something else changed files since." } }
+    // Undo moves back what the operation moved, last change first; redo what
+    // undo did, in the order it first happened.
+    let moving: Vec<u64> = []
+    for i in 0..target.steps.len() { if target.steps[i].applied != redo { moving.push(i) } }
+    if !redo { moving.reverse() }
+    // A replaced item goes back where its replacement leaves first.
+    let leaving: Vec<FileId> = []
+    for i in moving { leaving.push(target.steps[i].id) }
+    let refused: Vec<str> = []
+    for i in moving { try { let _ = target.steps[i].ready(redo, leaving)? } catch { Refused { why } => refused.push(why) } }
+    if !refused.is_empty() { fail Refused { why: "Can't $verb ${target.title}: ${std.text.join(refused, " ")}" } }
+    let steps = target.steps.clone()
+    let (order, temps) = route(steps, moving, redo, e.next)
+    let op = e.begin(submission, .Some(target.op), steps.clone(), [], temps.clone())?
+    let items: Vec<Item> = []
+    for one in move shift_all(mut steps, order, temps, redo) { items.push(move one.item) }
+    e.end(op, "${submission.request.title()} ${target.title}", move items, move steps)
+}
+
+/// Works the plan out again and renames what it can, as one operation. Items
+/// are renamed one by one, so a failure partway keeps the rest; undo reverses
+/// those that were.
+priv fn Engine.rename_many(mut e: Engine, submission: Submission, paths: Vec<str>, rule: Rule, preview: Option<Vec<Planned>>, skip_problems: bool) -> Outcome needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    let rows = name_plan(paths, rule)?
+    if preview is .Some(seen) { refuse_stale(rows, seen)? }
+    let problems: Vec<str> = []
+    let steps: Vec<Step> = []
+    for row in rows {
+        if row.state is .Invalid(_) | .Collision(_) { problems.push(row.problem()) }
+        if row.state == .Fine && row.found is .Some(found) { steps.push(moving(row.path, found, .Path(beside(row.path, row.name)))) }
+    }
+    if !problems.is_empty() && !skip_problems { fail Refused { why: "Nothing was renamed:\n${std.text.join(problems, "\n")}" } }
+    if steps.is_empty() { fail Refused { why: "Nothing to rename: no item gets a new name." } }
+    let all: Vec<u64> = []
+    for i in 0..steps.len() { all.push(i) }
+    let (order, temps) = route(steps, all, true, e.next)
+    let op = e.begin(submission, .None, steps.clone(), [], temps.clone())?
+    let done = shift_all(mut steps, order, temps, true)
+    done.sort_by { (a: Shifted, b: Shifted) -> std.Ordering => a.step.cmp(b.step) }
+    let items: Vec<Item> = []
+    for one in move done { items.push(move one.item) }
+    steps.retain { step => step.applied }
+    e.end(op, submission.request.title(), move items, move steps)
+}
+
+/// Records what's about to change, before it does.
+priv fn Engine.begin(mut e: Engine, submission: Submission, target: Option<u64>, move steps: Vec<Step>, move creates: Vec<str>, move temps: Vec<Temp>) -> u64 needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    let op = e.next
+    e.commit(.Begin { op, submission: submission.clone(), target, steps: move steps, creates: move creates, temps: move temps, at: now() })?
+    op
+}
+
+/// Records how an operation ended. The disk has changed by now, so a journal
+/// that can't be written still returns the outcome; the next owner settles the
+/// operation from the disk.
+priv fn Engine.end(mut e: Engine, op: u64, title: str, move items: Vec<Item>, move steps: Vec<Step>) -> Outcome needs { monodrive.core.Core } {
+    let outcome = Outcome { op, title: title.clone(), items: move items, interrupted: false }
+    let record = Record.End { op, outcome: outcome.clone(), steps: move steps }
+    try { e.write(record)? } catch { Refused { .. } => {} }
+    e.fold(move record)
+    outcome
+}
+
+/// In seconds since 1970.
+fn now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000 }

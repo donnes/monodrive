@@ -1,0 +1,227 @@
+namespace monodrive.owner
+
+/// One system call each, which core makes for the owner.
+@derive(std.Json)
+pub enum Ask {
+    Look { paths: Vec<str> }
+    Ids { paths: Vec<str> }
+    Inspect { path: str }
+    Readable { seen: Vec<Seen> }
+    Respelled { from: str, to: str }
+    Shift { from: str, to: Option<str>, stamp: Stamp, from_trash: bool }
+    Rename { from: str, to: str }
+    FindTrashed { id: FileId, original: str, taken: Vec<str> }
+    InVolumeTrash { path: str }
+    Make { path: str, folder: bool }
+    Copy { from: str, to: str, job: Option<u64> }
+    Erase { path: str, listed: str }
+    Placeholders { path: str }
+    Volume { path: str, real: bool }
+    Free { path: str }
+    Bytes { path: str }
+    Sized { path: str }
+    IgnoresCase { path: str }
+    NameKeys { names: Vec<monodrive.core.Pair<str, bool>> }
+    Numbered { path: str }
+    Sockets { paths: Vec<str> }
+
+    ReadJournal { path: str }
+    CutJournal { path: str, length: u64 }
+    OpenJournal { path: str }
+    Append { line: str, sync: Sync }
+    WriteJournal { path: str, text: str }
+
+    BeginItem { job: u64 }
+    Copied { job: u64 }
+    StopJob { job: u64 }
+    EndJob { job: u64 }
+
+    PlanArchive { path: str, entries: Vec<str>, free: Option<u64> }
+    OpenArchive { job: u64, path: str }
+    ArchiveBytes { job: u64, entries: Vec<str> }
+    FolderName { path: str }
+    CreateArchive { job: u64, make: Make, items: Vec<str>, to: str }
+    ExtractEntry { job: u64, entry: str, to: str, ignores_case: bool }
+
+    Connect { job: u64, store: monodrive.core.Store, source: str }
+    Disconnect { job: u64 }
+    RemoteLook { job: u64, at: RemotePath, follow: bool }
+    WalkRemote { job: u64, at: RemotePath }
+    WalkLocal { job: u64, path: str }
+    Fetch { job: u64, to: str }
+    CreateRemote { job: u64, from: str, to: RemotePath }
+    Send { job: u64, refused: Option<str> }
+    PlaceRemote { job: u64, from: RemotePath, to: RemotePath, replacing: Option<SeenRemote> }
+    Discard { job: u64, at: RemotePath }
+    TempIn { job: u64, into: RemotePath, tag: str }
+    CanReplace { job: u64 }
+    ReleaseServers
+
+    Claim { state: str }
+    Listen
+    Next { busy: bool }
+    Reply { client: u64, line: str }
+    Wake
+    Close
+
+    StartRun { id: str, origin: monodrive.core.Origin, plan: Invoked }
+    Runs
+    CancelRun { run: u64 }
+    RunsBusy
+}
+
+/// When a journal line must reach the disk.
+@derive(std.Json)
+pub enum Sync {
+    /// The next one that waits takes it there. Only for one a crash may lose.
+    Later
+    Now
+    /// Before a change at this path does.
+    Before { path: str }
+}
+
+/// A remote item as size and modification time.
+@derive(Copy, Eq)
+pub struct SeenRemote { size: u64, modified: u64 }
+
+impl std.Json for SeenRemote {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(monodrive.core.Pair { a: x.size, b: x.modified }, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> SeenRemote fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SeenRemote fails { std.json.Bad } {
+        let pair: monodrive.core.Pair<u64, u64> = std.Json.from_json_at(bytes, mut at, depth)?
+        SeenRemote { size: pair.a, modified: pair.b }
+    }
+    fn absent() -> SeenRemote fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a pair", found: .Missing } }
+}
+
+@derive(std.Json)
+pub struct Looked { found: Try<Found>, folder: bool, package: bool }
+
+/// A command's run as core starts it.
+@derive(std.Json)
+pub struct Invoked { name: str, invocations: Vec<InvokedOne>, env: Map<str, str>, timeout_seconds: u64, output_limit: u64 }
+
+@derive(std.Json)
+pub struct InvokedOne { argv: Vec<str>, cwd: str }
+
+/// Why nothing changed, or why something couldn't, for the person to read.
+pub struct Refused { why: str }
+
+/// What core says to `ask`, its reason passed on as it is.
+fn call(move ask: Ask) -> Vec<u8> needs { monodrive.core.Core } fails { Refused } {
+    try { monodrive.core.Core.ask(.Owner { ask: move ask })? } catch {
+        monodrive.core.Failure.Said(why) => fail Refused { why }
+        monodrive.core.Failure.Cancelled => fail Refused { why: "Monodrive’s file operations stopped." }
+    }
+}
+
+fn answer<T: std.Json>(move ask: Ask) -> T needs { monodrive.core.Core } fails { Refused } {
+    let bytes = call(move ask)?
+    try { std.json.decode_bytes<T>(bytes.view_of())? } catch {
+        std.json.Bad { .. } => fail Refused { why: "Monodrive couldn’t read its own reply." }
+    }
+}
+
+/// Core's answer to a question that never fails, or `other` if it did.
+fn known<T: std.Json>(move ask: Ask, move other: T) -> T needs { monodrive.core.Core } { answer(move ask) ?? move other }
+
+fn first<T: std.Clone>(list: Vec<T>) -> Option<T> { if list.is_empty() { .None } else { .Some(list[0].clone()) } }
+
+/// The item at `path` itself, not what a link there points to.
+fn id_at(path: str) -> Option<FileId> needs { monodrive.core.Core } {
+    let found: Vec<Try<FileId>> = known(.Ids { paths: [path.clone()] }, [])
+    if first(found) is .Some(.Ok(id)) { .Some(id) } else { .None }
+}
+
+/// Like `id_at`, with the path and the system's reason when there's none.
+fn looked_up(path: str) -> FileId needs { monodrive.core.Core } fails { Refused } {
+    let found: Vec<Try<FileId>> = answer(.Ids { paths: [path.clone()] })?
+    match found[0] {
+        .Ok(id) => id
+        .Err(why) => fail Refused { why: "$path: $why" }
+    }
+}
+
+fn stamped(path: str) -> Option<Found> needs { monodrive.core.Core } {
+    let looked: Vec<Looked> = known(.Look { paths: [path.clone()] }, [])
+    if first(looked) is .Some(one) && one.found is .Ok(found) { .Some(found) } else { .None }
+}
+
+/// The item at `path` and how it is, or why there's none.
+fn existing(path: str) -> Found needs { monodrive.core.Core } fails { Refused } {
+    absolute(path)?
+    let looked: Vec<Looked> = answer(.Look { paths: [path.clone()] })?
+    match looked[0].found {
+        .Ok(found) => found
+        .Err(why) => fail Refused { why: "$path: $why" }
+    }
+}
+
+fn absolute(path: str) fails { Refused } {
+    if !path.starts_with("/") { fail Refused { why: "$path: paths must be absolute." } }
+}
+
+fn is_folder(path: str) -> bool needs { monodrive.core.Core } {
+    let kinds = monodrive.core.kinds([path.clone()]) ?? []
+    first(kinds) is .Some(.Some(.Folder))
+}
+
+/// A folder itself, not a link to one.
+fn is_real_folder(path: str) -> bool needs { monodrive.core.Core } {
+    let kinds = monodrive.core.symlink_kinds([path.clone()]) ?? []
+    first(kinds) is .Some(.Some(.Folder))
+}
+
+/// Refuses a name no item can have.
+fn check_name(name: str) needs { monodrive.core.Core } fails { Refused } {
+    let problems = monodrive.core.name_problems([name.clone()]) ?? []
+    if first(problems) is .Some(.Some(why)) { fail Refused { why: why.clone() } }
+}
+
+fn volume(path: str) -> Option<u64> needs { monodrive.core.Core } { known(.Volume { path: path.clone(), real: false }, .None) }
+
+/// The last part of a path, or "" for a disk's root and what ends in "..".
+fn name_of(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    let start = end
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    let name = path[start..end].clone()
+    if name == "/" || name == ".." { "" } else { name }
+}
+
+/// The folder holding a path, or `None` for the disk's root.
+fn folder_of(path: str) -> Option<str> {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    if end <= 1 { return .None }
+    while end > 0 && path.byte(end - 1) != '/' { end -= 1 }
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    .Some(path[0..end].clone())
+}
+
+/// `path` with its last part `name`.
+fn beside(path: str, name: str) -> str { join(folder_of(path) ?? "/", name) }
+
+fn join(folder: str, name: str) -> str { if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" } }
+
+/// `path` as its parts name it: no doubled or trailing slashes, and no `.`.
+fn plain(path: str) -> str {
+    if path != "/" && !path.contains("//") && !path.ends_with("/") && !path.contains("/.") { return path.clone() }
+    let out = ""
+    for part in path.split("/") { if part != "" && part != "." { out.push("/"); out.push(part) } }
+    if out == "" { "/" } else { out }
+}
+
+/// Whether two paths name the same place by their parts.
+fn same_path(a: str, b: str) -> bool { a == b || plain(a) == plain(b) }
+
+/// Whether `path` is `folder` or in it, by their parts.
+fn inside(path: str, folder: str) -> bool { monodrive.core.within(plain(path), plain(folder)) }
+
+/// `name` before its last dot, and the dot and what follows it.
+fn split_name(name: str) -> (str, str) {
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '.' { at -= 1 }
+    if at <= 1 { (name.clone(), "") } else { (name[0..at - 1].clone(), name[at - 1..].clone()) }
+}

@@ -1,0 +1,536 @@
+namespace monodrive.owner
+
+/// The engine as the serving loop and the jobs' threads share it. Disk work
+/// happens without the lock; only the journal and job state need it.
+struct Shared { engine: std.sync.Mutex<Engine> }
+
+/// How an item's turn came out.
+enum Next {
+    Done(Done)
+    /// A conflict under `Conflict.Stop`.
+    Stop(str)
+    /// The connection to a remote source went, or couldn't be made. The items
+    /// not done wait for the job to be continued.
+    Interrupt(str)
+}
+
+/// Ends an item early.
+enum Halt { Now(Next) }
+
+fn failed(why: str) -> Halt { .Now(.Done(.Failed(why.clone()))) }
+
+/// One item on its way.
+struct Turn { op: u64, index: u64, spec: Spec, work: Work, home: str }
+
+/// Journals an item before it changes something at `changing`.
+priv fn Turn.before(t: Turn, engine: std.sync.Mutex<Engine>, changing: str) needs { monodrive.core.Core } fails { Refused } {
+    let record = Record.Work { op: t.op, index: t.index, work: t.work.clone() }
+    engine.with { mut e =>
+        e.append(record, .Before { path: changing.clone() })?
+        e.fold(record.clone())
+    }
+}
+
+/// Journals an item and waits for the disk.
+fn Turn.record(t: Turn, engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core } fails { Refused } {
+    let record = Record.Work { op: t.op, index: t.index, work: t.work.clone() }
+    engine.with { mut e => e.commit(record.clone())? }
+}
+
+/// Journals an item after a change without waiting for the disk, which would
+/// take longer than the change. A crash may lose it: settling finds a moved
+/// item by its identity where it was going, a trashed one in the Trash, and
+/// continuing an Empty Trash finds an erased one gone and skips it. Kept in
+/// memory even if the journal can't take it, or the job would come back to an
+/// item that's gone.
+fn Turn.note(t: Turn, engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core } fails { Refused } {
+    let record = Record.Work { op: t.op, index: t.index, work: t.work.clone() }
+    let kept: Try<bool> = engine.with { mut e =>
+        let kept: Try<bool> = try { e.append(record, .Later)?; .Ok(true) } catch { Refused { why } => .Err(why) }
+        e.fold(record.clone())
+        kept
+    }
+    if kept is .Err(why) { fail Refused { why: why.clone() } }
+}
+
+/// Whether the job was asked to stop.
+fn Turn.cancelled(t: Turn, engine: std.sync.Mutex<Engine>) -> bool {
+    engine.with { mut e => e.job_at(t.op) is .Some(i) && e.jobs[i].cancelled }
+}
+
+/// Works through a job's items until it's done, stopped or cancelled.
+fn run_job(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Core, std.sys.Clock } {
+    weigh(engine, op)
+    while next_item(engine, op) {}
+}
+
+/// The totals, for progress; read from the disk, so outside the lock.
+priv fn weigh(engine: std.sync.Mutex<Engine>, op: u64) needs { monodrive.core.Core } {
+    let seen: Option<(Spec, Vec<(u64, str)>)> = engine.with { mut e =>
+        let i = e.job_at(op) ?? { return .None }
+        let left: Vec<(u64, str)> = []
+        for n in 0..e.jobs[i].work.len() { if e.jobs[i].work[n].done is .None { left.push((n, e.jobs[i].work[n].source.clone())) } }
+        .Some((e.jobs[i].spec.clone(), left))
+    }
+    let (spec, left) = seen ?? return
+    let into = into_volume(spec.into)
+    let bytes: Vec<u64> = []
+    match spec.kind {
+        // Only the server can say what a download weighs, so the item asks when
+        // it starts. Weighing what goes to or leaves the Trash would walk every
+        // file in it, and moving it is one rename.
+        .Download | .Trash | .Erase | .Worktree => return
+        .Extract => {
+            let entries: Vec<str> = []
+            for one in left { entries.push(spec.entry(one.1) ?? "") }
+            try {
+                let _ = call(.OpenArchive { job: op, path: spec.archive ?? "" })?
+                bytes = answer(.ArchiveBytes { job: op, entries })?
+            } catch { Refused { .. } => return }
+        }
+        .Compress => bytes.push(total_bytes(spec.sources))
+        .Copy | .Move | .Upload => for one in left {
+            // A move on one volume is a rename, with no bytes to count.
+            bytes.push(if spec.kind == .Move && volume(one.1) == into { 0 } else { total_bytes([one.1.clone()]) })
+        }
+    }
+    engine.with { mut e => if e.job_at(op) is .Some(i) { for n in 0..left.len() { e.jobs[i].work[left[n].0].bytes = bytes[n] } } }
+}
+
+priv fn total_bytes(paths: Vec<str>) -> u64 needs { monodrive.core.Core } {
+    let sum = 0u64
+    for path in paths { sum += known<u64>(.Bytes { path: path.clone() }, 0) }
+    sum
+}
+
+/// The volume a job's items go to, which its folder may link to.
+priv fn into_volume(into: str) -> Option<u64> needs { monodrive.core.Core } { known(.Volume { path: into.clone(), real: true }, .None) }
+
+/// The next item to work on, or how the job ended when none is left or it was
+/// cancelled.
+priv enum Pick { Item(Turn), Over(monodrive.core.JobState) }
+
+priv fn Engine.pick(e: Engine, op: u64) -> Option<Pick> {
+    let i = e.job_at(op) ?? { return .None }
+    let failures = false
+    for index in 0..e.jobs[i].work.len() {
+        let done = e.jobs[i].work[index].done.clone()
+        if done is .Some(.Failed(_)) { failures = true }
+        if done is .None && !e.jobs[i].cancelled {
+            return .Some(.Item(Turn { op, index, spec: e.jobs[i].spec.clone(), work: e.jobs[i].work[index].clone(), home: e.paths.home.clone() }))
+        }
+    }
+    .Some(.Over(if e.jobs[i].cancelled { .Cancelled } else if failures { .Failed } else { .Completed }))
+}
+
+/// Runs the job's next item. False once the job has ended.
+priv fn next_item(engine: std.sync.Mutex<Engine>, op: u64) -> bool needs { monodrive.core.Core, std.sys.Clock } {
+    let pick: Option<Pick> = engine.with { mut e => e.pick(op) }
+    let turn = match move pick {
+        .None => return false
+        .Some(.Over(state)) => { finish_job(engine, op, state); return false }
+        .Some(.Item(turn)) => move turn
+    }
+    try { let _ = call(.BeginItem { job: op })? } catch { Refused { .. } => {} }
+    let next = turn.go(engine)
+    let state: Option<monodrive.core.JobState> = match next { .Done(_) => .None, .Stop(_) => .Some(.Waiting), .Interrupt(_) => .Some(.Interrupted) }
+    turn.work.done = .Some(match move next { .Done(done) => move done, .Stop(why) => .Failed(move why), .Interrupt(why) => .Failed(move why) })
+    try { if turn.spec.kind is .Download | .Upload { turn.record(engine)? } else { turn.note(engine)? } } catch { Refused { .. } => {} }
+    if state is .Some(ended) { finish_job(engine, op, ended); return false }
+    true
+}
+
+/// Ends the job's run. What core kept for it goes before anything can queue it
+/// again.
+priv fn finish_job(engine: std.sync.Mutex<Engine>, op: u64, state: monodrive.core.JobState) needs { monodrive.core.Core } {
+    engine.with { mut e =>
+        let record = Record.Finish { op, state }
+        try { e.write(record)? } catch { Refused { .. } => {} }
+        try { let _ = call(.EndJob { job: op })? } catch { Refused { .. } => {} }
+        e.fold(record.clone())
+    }
+}
+
+priv fn Turn.go(mut t: Turn, engine: std.sync.Mutex<Engine>) -> Next needs { monodrive.core.Core, std.sys.Clock } {
+    try {
+        .Done(.To(match t.spec.kind {
+            .Copy | .Move => t.copy_or_move(engine)?
+            .Compress => t.compress(engine)?
+            .Extract => t.extract(engine)?
+            .Download => t.download(engine)?
+            .Upload => t.upload(engine)?
+            .Trash => t.trash()?
+            .Erase => return .Done(t.erase(engine))
+            .Worktree => t.remove_worktree(engine)?
+        }))
+    } catch {
+        Halt.Now(next) => move next
+        Refused { why } | Lost { why, .. } => .Done(.Failed(why))
+    }
+}
+
+/// "{path}: a different item...", for a source replaced since the job was
+/// queued.
+fn swapped(path: str) -> str { "$path: a different item is there now than when the job was queued, so it was left alone." }
+
+/// Moves the item to its volume's Trash, only while it's the item the job found
+/// when it was accepted. The `Job` record already names it, so nothing is
+/// journaled first: after a crash the item is looked for by identity where it
+/// was and in the Trash.
+priv fn Turn.trash(mut t: Turn) -> str needs { monodrive.core.Core } fails { Refused } {
+    let source = t.work.source.clone()
+    let step = trash_step(source, t.home)?
+    if t.work.id != .Some(step.id) { fail Refused { why: swapped(source) } }
+    let landed = step.place(source, true)?
+    t.work.steps.push(step)
+    landed
+}
+
+/// Erases the item for good, once it's claimed under a hidden name, so nothing
+/// that arrives under its own name meanwhile is erased for it. One that can't be
+/// erased goes back under its name.
+priv fn Turn.erase(t: Turn, engine: std.sync.Mutex<Engine>) -> Done needs { monodrive.core.Core } {
+    let path = t.work.source.clone()
+    let id = t.work.id ?? { return .Failed(swapped(path)) }
+    let (hidden, kept) = engine.with { mut e => e.claim(TrashItem { path: path.clone(), id }, t.op, t.index) }
+    if kept is .Some(done) { return done.clone() }
+    try {
+        let _ = call(.Erase { path: hidden.clone(), listed: path.clone() })?
+        .Erased
+    } catch {
+        // Back under its name, the reason names it there. If the name was taken
+        // meanwhile, it names the hidden one it's still at.
+        Refused { why } => {
+            let back = try { let _ = call(.Rename { from: hidden.clone(), to: path.clone() })?; true } catch { Refused { .. } => false }
+            .Failed(if back { why.replace(hidden, path) } else { why })
+        }
+    }
+}
+
+priv fn Turn.copy_or_move(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+    let source = t.work.source.clone()
+    let seen = inspected(source)?
+    if t.work.id is .Some(accepted) && accepted != seen.found.id { fail Refused { why: swapped(source) } }
+    let into = t.spec.into.clone()
+    if !is_folder(into) { fail Refused { why: "$into: not a folder." } }
+    let name = name_of(source)
+    if name == "" { fail Refused { why: "$source: has no name to copy." } }
+    if is_folder(source) && real(into) is .Some(there) && real(source) is .Some(folder) && inside(there, folder) {
+        fail Refused { why: "$source: can't go into itself or a folder inside it." }
+    }
+    let to = join(into, name)
+    if t.spec.kind == .Move && same_path(to, source) { fail Refused { why: "$source: already in $into." } }
+    let (at, replacing) = t.claim(to, source, .Some(source.clone()))?
+    t.work.to = .Some(at.clone())
+    // The destination folder may be a link to another volume.
+    if t.spec.kind == .Move && volume(source) == into_volume(into) { t.move_here(engine, seen.found, at, replacing)? } else {
+        if seen.tally is .Some(tally) { t.work.bytes = tally.b }
+        t.copy_here(engine, seen, at, replacing)?
+    }
+    at
+}
+
+/// An item, how it is, and what's in it when all of it can be read: how many
+/// and their bytes.
+struct Inspected { found: Found, tally: Option<monodrive.core.Pair<u64, u64>> }
+
+priv fn inspected(path: str) -> Inspected needs { monodrive.core.Core } fails { Refused } {
+    absolute(path)?
+    let seen: Try<monodrive.core.Pair<Found, Option<monodrive.core.Pair<u64, u64>>>> = answer(.Inspect { path: path.clone() })?
+    match seen {
+        .Ok(seen) => Inspected { found: seen.a, tally: seen.b }
+        .Err(why) => fail Refused { why: "$path: $why" }
+    }
+}
+
+/// `path` with its links resolved, if it's there.
+priv fn real(path: str) -> Option<str> needs { monodrive.core.Core } {
+    let found = monodrive.core.canonical([path.clone()]) ?? []
+    if first(found) is .Some(.Ok { path }) { .Some(path.clone()) } else { .None }
+}
+
+/// Where an item meant for `to` goes under the job's conflict choice, and what
+/// it replaces. It comes from `source`, read from the item at `reads`, which is
+/// never replaced, nor any folder holding it. A remote source has none here.
+fn Turn.claim(t: Turn, to: str, source: str, reads: Option<str>) -> (str, Option<Step>) needs { monodrive.core.Core } fails { Halt } {
+    if id_at(to) is .None { return (to.clone(), .None) }
+    match t.spec.conflict {
+        .Skip => fail Halt.Now(.Done(.Skipped("$to already exists, so $source was skipped.")))
+        .Stop => fail Halt.Now(.Stop("$to already exists. Continue the job with keep_both, replace or skip."))
+        .KeepBoth => {
+            let free: Option<str> = known(.Numbered { path: to.clone() }, .None)
+            (free ?? { fail failed("$to: no free name for it.") }, .None)
+        }
+        .Replace => {
+            let there = stamped(to) ?? { return (to.clone(), .None) }
+            if reads is .Some(read) && holds(there.id, read) { fail failed("$to: can't be replaced by $source, which it is or holds.") }
+            (to.clone(), .Some(moving(to, there, .Trash(.None))))
+        }
+    }
+}
+
+/// Whether `id` is the item at `path` or a folder holding it, by identity, so
+/// neither a link to one nor its name in another case hides it. A link counts
+/// with what it leads to, the folders holding that included. True when they
+/// can't be found.
+priv fn holds(id: FileId, path: str) -> bool needs { monodrive.core.Core } {
+    let folder = real(folder_of(path) ?? { return true }) ?? { return true }
+    let paths: Vec<str> = [path.clone(), folder.clone()]
+    push_ancestors(folder, mut paths)
+    if real(path) is .Some(there) {
+        paths.push(there.clone())
+        push_ancestors(there, mut paths)
+    }
+    let ids: Vec<Try<FileId>> = known(.Ids { paths }, [])
+    if first(ids) is .Some(.Ok(_)) {} else { return true }
+    for found in ids { if found is .Ok(held) && held == id { return true } }
+    false
+}
+
+priv fn push_ancestors(path: str, mut paths: Vec<str>) {
+    let up = folder_of(path)
+    while up is .Some(folder) {
+        paths.push(folder.clone())
+        up = folder_of(folder)
+    }
+}
+
+/// Compresses the job's items into a new archive beside them, named as Finder
+/// does and never replacing anything.
+priv fn Turn.compress(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Lost } {
+    let (sources, into, make) = (t.spec.sources.clone(), t.spec.into.clone(), t.spec.make)
+    for i in 0..sources.len() {
+        let now = looked_up(sources[i])?
+        if i < t.spec.ids.len() && t.spec.ids[i] != .Some(now) { fail Refused { why: swapped(sources[i]) } }
+    }
+    if !is_folder(into) { fail Refused { why: "$into: not a folder." } }
+    for source in sources { let _ = call(.Placeholders { path: source.clone() })? }
+    let stem = if sources.len() == 1 { name_of(sources[0]) } else { "Archive" }
+    let extension = match make { .Zip => "zip", .SevenZip => "7z", .TarZst => "tar.zst" }
+    // Numbered before the whole extension, so "Archive 2.tar.zst" is still named
+    // as an archive.
+    let to = join(into, "$stem.$extension")
+    let n = 2u64
+    while id_at(to) is .Some(_) {
+        if n >= 10_000 { fail Refused { why: "$into: no free name for the archive." } }
+        to = join(into, "$stem $n.$extension")
+        n += 1
+    }
+    t.work.to = .Some(to.clone())
+    t.work.bytes = total_bytes(sources)
+    t.make_here(engine, to, .None, .Compress { items: sources, make })?
+    to
+}
+
+/// Extracts one entry, or folder of them, into the job's folder.
+priv fn Turn.extract(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused, Halt, Lost } {
+    let (path, into, source) = (t.spec.archive.clone() ?? "", t.spec.into.clone(), t.work.source.clone())
+    let id = looked_up(path)?
+    if t.work.id is .Some(accepted) && accepted != id { fail Refused { why: swapped(path) } }
+    let _ = call(.Placeholders { path: path.clone() })?
+    if !is_folder(into) { fail Refused { why: "$into: not a folder." } }
+    let _ = call(.OpenArchive { job: t.op, path: path.clone() })?
+    let entry = t.spec.entry(source) ?? { fail Refused { why: "$source: isn't in $path." } }
+    let name = if entry == "" { answer<str>(.FolderName { path: path.clone() })? } else { name_of(source) }
+    if name == "" { fail Refused { why: "$source: isn't in $path." } }
+    let (to, replacing) = t.claim(join(into, name), source, .Some(path.clone()))?
+    t.work.to = .Some(to.clone())
+    t.work.bytes = first(answer<Vec<u64>>(.ArchiveBytes { job: t.op, entries: [entry.clone()] })?) ?? 0
+    if known<Option<u64>>(.Free { path: into.clone() }, .None) is .Some(free) && t.work.bytes > free {
+        fail Refused { why: "$source: needs ${t.work.bytes} bytes once extracted, more than the $free free in $into." }
+    }
+    t.make_here(engine, to, replacing, .Extract { entry, archive: path })?
+    to
+}
+
+/// A rename on one volume, which never replaces.
+priv fn Turn.move_here(mut t: Turn, engine: std.sync.Mutex<Engine>, found: Found, to: str, replacing: Option<Step>) needs { monodrive.core.Core } fails { Refused } {
+    if replacing is .Some(old) {
+        try { let _ = t.apply(engine, old)? } catch { Refused { why } => fail Refused { why: "$why So $to wasn't replaced." } }
+    }
+    try { let _ = t.apply(engine, moving(t.work.source, found, .Path(to.clone())))? } catch { Refused { why } => fail Refused { why: t.with_replaced(why) } }
+}
+
+/// Copies to a hidden name beside `to`, checks the copy is whole, then puts it
+/// in place. A move then sends the source to the Trash.
+priv fn Turn.copy_here(mut t: Turn, engine: std.sync.Mutex<Engine>, seen: Inspected, to: str, replacing: Option<Step>) needs { monodrive.core.Core } fails { Refused, Lost } {
+    let source = t.work.source.clone()
+    let _ = call(.Placeholders { path: source.clone() })?
+    t.make_here(engine, to, replacing, .Copy { seen: seen.clone() })?
+    if t.spec.kind == .Move {
+        try { let _ = t.apply(engine, moving(source, seen.found, .Trash(.None)))? } catch {
+            Refused { why } => fail Refused { why: "Copied to $to, but $source was left where it was: $why" }
+        }
+    }
+}
+
+/// Whether both could be counted and hold as much.
+priv fn same_tally(a: Option<monodrive.core.Pair<u64, u64>>, b: Option<monodrive.core.Pair<u64, u64>>) -> bool {
+    a is .Some(x) && b is .Some(y) && x.a == y.a && x.b == y.b
+}
+
+/// How an item is made at its hidden name.
+enum Fill {
+    Copy { seen: Inspected }
+    Compress { items: Vec<str>, make: Make }
+    Extract { entry: str, archive: str }
+    Fetch
+}
+
+priv fn Turn.fill(t: Turn, temp: str, how: Fill) needs { monodrive.core.Core } fails { Refused, Lost } {
+    let source = t.work.source
+    match how {
+        .Copy { seen } => {
+            try { let _ = call(.Copy { from: source.clone(), to: temp.clone(), job: .Some(t.op) })? } catch {
+                Refused { why } => fail Refused { why: "$source: $why" }
+            }
+            let copied = inspected(temp)?
+            let now = inspected(source)?
+            if now.found != seen.found || !same_tally(now.tally, copied.tally) { fail Refused { why: "$source changed during the copy." } }
+        }
+        .Compress { items, make } => { let _ = call(.CreateArchive { job: t.op, make, items: items.clone(), to: temp.clone() })? }
+        .Extract { entry, archive } => {
+            let ignores_case: bool = answer(.IgnoresCase { path: t.spec.into.clone() })?
+            try { let _ = call(.ExtractEntry { job: t.op, entry: entry.clone(), to: temp.clone(), ignores_case })? } catch {
+                Refused { why } => fail Refused { why: "$archive: $why" }
+            }
+        }
+        .Fetch => done(.Fetch { job: t.op, to: temp.clone() })?
+    }
+}
+
+/// Makes the item at a hidden name beside `to`, then puts it in place, sending
+/// what it replaces to the Trash first, so nothing partial ever sits at `to`.
+fn Turn.make_here(mut t: Turn, engine: std.sync.Mutex<Engine>, to: str, replacing: Option<Step>, how: Fill) needs { monodrive.core.Core } fails { Refused, Lost } {
+    let temp = join(t.spec.into, ".monodrive-${t.op}-${t.index}")
+    if id_at(temp) is .Some(_) { fail Refused { why: "$temp: already exists." } }
+    t.work.temp = .Some(temp.clone())
+    t.before(engine, t.spec.into)?
+    let made = try {
+        t.fill(temp, how)?
+        existing(temp)?
+    } catch {
+        Lost { kind, why } => {
+            if t.cancelled(engine) { fail Refused { why: t.without_temp("${t.work.source}: cancelled partway.") } }
+            fail Lost { kind, why: t.without_temp("${t.work.source}: $why") }
+        }
+        Refused { why } => fail Refused { why: t.without_temp(if t.cancelled(engine) { "${t.work.source}: cancelled partway." } else { why }) }
+    }
+    if replacing is .Some(old) {
+        try { let _ = t.apply(engine, old)? } catch { Refused { why } => fail Refused { why: t.without_temp("$why So $to wasn't replaced.") } }
+    }
+    let placed = moving(temp, made, .Path(to.clone()))
+    // Undoing it sends it to the Trash, not back to its hidden name.
+    try { let _ = t.journaled(engine, mut placed, .Shift { then: .Some(.Trash(.None)) })? } catch {
+        Refused { why } => fail Refused { why: t.without_temp(t.with_replaced(why)) }
+    }
+}
+
+/// How a journaled step changes the disk.
+priv enum How {
+    /// Checked first; `then` is where undo sends it instead.
+    Shift { then: Option<Spot> = .None }
+    /// Git's own folder for a worktree, whose watcher may leave as it goes.
+    Watched { files: Option<Map<str, Found>>, first: bool }
+}
+
+/// Journals `step`, makes the change, and journals it made. A step that fails is
+/// dropped, since nothing changed.
+priv fn Turn.apply(mut t: Turn, engine: std.sync.Mutex<Engine>, step: Step) -> str needs { monodrive.core.Core } fails { Refused } {
+    let step = step.clone()
+    t.journaled(engine, mut step, .Shift {})?
+}
+
+/// Makes `step`'s change, journaled before and after.
+priv fn Turn.journaled(mut t: Turn, engine: std.sync.Mutex<Engine>, mut step: Step, how: How) -> str needs { monodrive.core.Core } fails { Refused } {
+    t.work.steps.push(step.clone())
+    t.before(engine, step.here() ?? t.spec.into.clone())?
+    let at = t.work.steps.len() - 1
+    let moved: Try<str> = try {
+        .Ok(match how {
+            .Shift { then } => {
+                let to = step.shift(true)?
+                if then is .Some(spot) { step.undone = spot.clone() }
+                to
+            }
+            .Watched { files, first } => {
+                let from = worktree_ready(mut step, files)?
+                if first && t.cancelled(engine) { fail Refused { why: "${t.work.source}: left as it was, since the job was cancelled." } }
+                step.place(from, true)?
+            }
+        })
+    } catch { Refused { why } => .Err(why) }
+    if moved is .Ok(_) { t.work.steps[at] = step.clone() } else { t.work.steps.truncate(at) }
+    t.note(engine)?
+    match move moved { .Ok(to) => move to, .Err(why) => fail Refused { why: move why } }
+}
+
+/// `why`, saying where the item a failed replace sent to the Trash is.
+priv fn Turn.with_replaced(t: Turn, why: str) -> str {
+    if t.work.steps.is_empty() || !t.work.steps[0].applied { return why.clone() }
+    "$why What it was replacing is in the Trash at ${t.work.steps[0].here() ?? "?"}."
+}
+
+/// `why`, after sending this item's unfinished hidden copy to the Trash.
+priv fn Turn.without_temp(t: Turn, why: str) -> str needs { monodrive.core.Core } {
+    if t.work.temp is .Some(temp) { unfinished(why, temp, t.spec.kind) } else { why.clone() }
+}
+
+/// What Git leaves in a worktree's own folder while it watches the checkout.
+priv const FSMONITOR: str = "fsmonitor--daemon.ipc"
+
+/// Asks Git again whether the worktree can go and what that risks, then moves
+/// its folder to the Trash and, only once that has gone, Git's registration of
+/// it. Nothing moves when the risk differs from what was confirmed. Cancel is
+/// heard until the folder moves.
+priv fn Turn.remove_worktree(mut t: Turn, engine: std.sync.Mutex<Engine>) -> str needs { monodrive.core.Core } fails { Refused } {
+    let source = t.work.source.clone()
+    let confirmed = t.spec.worktree.clone() ?? { fail Refused { why: "$source: no removal was confirmed." } }
+    let removal = try { monodrive.core.worktree_removal(confirmed.repo, source)? } catch {
+        monodrive.core.Failure.Said(why) => fail Refused { why }
+        monodrive.core.Failure.Cancelled => fail Refused { why: "$source: Git's answer didn't come." }
+    }
+    if removal.risk != confirmed.risk || (removal.folder is .Some(_)) != confirmed.with_folder {
+        fail Refused { why: "$source changed since its removal was confirmed, so nothing moved. Look again before removing it." }
+    }
+    let admin = removal.registration.clone()
+    let registration = trash_step(admin, t.home)?
+    let watched = known<Vec<bool>>(.Sockets { paths: [join(admin, FSMONITOR)] }, []).contains(true)
+    let files: Option<Map<str, Found>> = if watched { .Some(registration_files(admin)?) } else { .None }
+    if watched { let _ = registration.ready(true, [])? }
+    let landed: Option<str> = .None
+    if removal.folder is .Some(folder) {
+        let step = trash_step(folder, t.home)?
+        landed = .Some(t.journaled(engine, mut step, .Watched { files: .None, first: true })?)
+    }
+    let to = try { t.journaled(engine, mut registration, .Watched { files, first: landed is .None })? } catch {
+        Refused { why } => fail Refused { why: if landed is .Some(_) { "$why Its folder went to the Trash; undo puts it back." } else { why } }
+    }
+    landed ?? to
+}
+
+/// What's in Git's folder for a worktree, but its watcher's socket.
+priv fn registration_files(path: str) -> Map<str, Found> needs { monodrive.core.Core } fails { Refused } {
+    let entries = try { monodrive.core.dir_entries(path)? } catch {
+        monodrive.core.Failure.Said(why) => fail Refused { why }
+        monodrive.core.Failure.Cancelled => fail Refused { why: path.clone() }
+    }
+    let files: Map<str, Found> = Map.new()
+    for entry in entries { if name_of(entry) != FSMONITOR { files.insert(name_of(entry), existing(entry)?) } }
+    files
+}
+
+/// Git's watcher can take its socket away as soon as the checkout moves, which
+/// is the one change to the registration that doesn't stop it.
+priv fn worktree_ready(mut step: Step, files: Option<Map<str, Found>>) -> str needs { monodrive.core.Core } fails { Refused } {
+    try { step.ready(true, [])? } catch {
+        Refused { why } => {
+            let was = files ?? { fail Refused { why } }
+            let path = step.here() ?? { fail Refused { why } }
+            let now = stamped(path) ?? { fail Refused { why } }
+            if now.id != step.id || id_at(join(path, FSMONITOR)) is .Some(_) || registration_files(path)? != was { fail Refused { why } }
+            step.stamp = now.stamp
+            step.ready(true, [])?
+        }
+    }
+}

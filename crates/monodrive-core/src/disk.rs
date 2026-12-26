@@ -21,8 +21,9 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg_attr(target_os = "linux", path = "disk/linux.rs")]
 #[cfg_attr(windows, path = "disk/windows.rs")]
 mod platform;
+pub use platform::barrier;
 #[cfg(not(target_os = "macos"))]
-pub(crate) use platform::forget_trashed;
+pub use platform::forget_trashed;
 #[cfg(windows)]
 pub use platform::in_recycle_bin;
 #[cfg(unix)]
@@ -36,9 +37,9 @@ pub(crate) use platform::trashed_name;
 #[cfg(target_os = "linux")]
 pub use platform::user_dirs;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
-pub(crate) use platform::{barrier, clones, set_xattr, unshared, xattr};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
+pub(crate) use platform::{clones, set_xattr, unshared, xattr};
 
 /// Watches the immediate contents of an open folder until the guard is dropped.
 #[cfg(unix)]
@@ -130,7 +131,7 @@ pub fn stamp(path: &Path) -> io::Result<(FileId, Stamp)> {
     Ok(inspect(path)?.found)
 }
 
-pub(crate) struct Inspection {
+pub struct Inspection {
     pub found: (FileId, Stamp),
     /// What `tally` counts, or `None` when an item couldn't be read.
     pub tally: Option<(u64, u64)>,
@@ -140,7 +141,7 @@ pub(crate) struct Inspection {
 /// walked whole, without following links. For the stamp, a subfolder that
 /// can't be read counts as empty, and so does a cloud placeholder folder,
 /// which listing would download.
-pub(crate) fn inspect(path: &Path) -> io::Result<Inspection> {
+pub fn inspect(path: &Path) -> io::Result<Inspection> {
     let meta = std::fs::symlink_metadata(path)?;
     #[cfg(unix)]
     let id = FileId::of(&meta);
@@ -267,7 +268,7 @@ pub(crate) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether `dir` is a Trash `volume_trashes` names at the top of its volume.
-pub(crate) fn in_volume_trash(dir: &Path) -> bool {
+pub fn in_volume_trash(dir: &Path) -> bool {
     dir.ancestors()
         .skip(1)
         .take(3)
@@ -328,6 +329,43 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     Err(error)
 }
 
+/// Moves the item at `from`, stamped `stamp`, to the new path `to`, or to its
+/// volume's Trash without one. Returns where it went and its stamp there.
+/// `from_trash` says it leaves the Trash, which stops listing it.
+pub fn shift(
+    from: &Path,
+    to: Option<&Path>,
+    stamp: Stamp,
+    from_trash: bool,
+) -> Result<(PathBuf, Stamp), String> {
+    // A folder's own share of its stamp is swapped after the move rather
+    // than walking what it holds again; anything else takes one lstat
+    // either way.
+    let before = stamp
+        .holds_items()
+        .then(|| std::fs::symlink_metadata(from).ok())
+        .flatten();
+    let to = match to {
+        Some(to) => {
+            rename_new(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
+            #[cfg(not(target_os = "macos"))]
+            if from_trash {
+                forget_trashed(from);
+            }
+            #[cfg(target_os = "macos")]
+            let _ = from_trash;
+            to.to_path_buf()
+        }
+        None => trash(from)?,
+    };
+    let now = before.and_then(|before| Some((before, std::fs::symlink_metadata(&to).ok()?)));
+    let stamp = match now {
+        Some((before, now)) => stamp.moved(&before, &now),
+        None => self::stamp(&to).map_or(stamp, |(_, now)| now),
+    };
+    Ok((to, stamp))
+}
+
 /// Whether `to` names what `from` does, in the same folder, spelled with
 /// another case or normalization.
 pub fn respelled(from: &Path, to: &Path) -> bool {
@@ -373,7 +411,7 @@ pub fn tally(path: &Path) -> io::Result<(u64, u64)> {
 /// Whether `file` and the item at `path` are on one volume, where a
 /// `barrier` on one orders it ahead of a change to the other. Windows
 /// names a volume only through an open handle.
-pub(crate) fn same_volume(file: &File, path: &Path) -> bool {
+pub fn same_volume(file: &File, path: &Path) -> bool {
     #[cfg(unix)]
     let volumes = (
         file.metadata().map(|meta| meta.dev()),
@@ -655,7 +693,7 @@ pub fn free_name(path: &Path) -> PathBuf {
 }
 
 /// `path` as "name 2.ext", "name 3.ext" and on: the first that's free.
-pub(crate) fn numbered(path: &Path) -> Option<PathBuf> {
+pub fn numbered(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     (2..).find_map(|n: u32| {
         let free = path.with_file_name(numbered_name(name, n));
@@ -664,7 +702,7 @@ pub(crate) fn numbered(path: &Path) -> Option<PathBuf> {
 }
 
 /// `name` as "name 2.ext".
-pub(crate) fn numbered_name(name: &str, n: u32) -> String {
+pub fn numbered_name(name: &str, n: u32) -> String {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),

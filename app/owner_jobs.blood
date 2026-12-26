@@ -1,0 +1,464 @@
+namespace monodrive.owner
+
+/// Why a second Empty Trash, new or continued, is refused.
+priv const ALREADY_EMPTYING: str = "The Trash is already being emptied."
+/// At most this many jobs run at once; the rest wait their turn.
+const RUNNING: u64 = 2
+/// How many finished jobs clients are shown.
+priv const SHOWN: u64 = 50
+
+/// A job as accepted: what goes where.
+@derive(std.Json)
+struct Spec {
+    kind: monodrive.core.JobKind
+    into: str
+    conflict: Conflict
+    /// For an extraction, the entries it takes, as paths inside `archive`.
+    sources: Vec<str>
+    /// Which item each source was when the job was accepted, so a source
+    /// replaced while the job waits is refused rather than moved. For an
+    /// extraction, each is the archive's. `None` for a Move to Trash's source
+    /// that wasn't there.
+    ids: Vec<Option<FileId>> = []
+    @std.Json(omit_empty: true) archive: Option<str> = .None
+    /// The server's side of a remote copy: for a download each source, and for
+    /// an upload the one folder they go into. `sources` and `into` hold their
+    /// labels.
+    @std.Json(omit_empty: true) remote: Vec<RemotePath> = []
+    @std.Json(omit_empty: true) worktree: Option<Confirmed> = .None
+    make: Make = .Zip
+}
+
+/// A worktree's removal as the person or agent confirmed it.
+@derive(std.Json)
+struct Confirmed { repo: str, risk: monodrive.core.Risk, with_folder: bool }
+
+/// One item of a job, as the journal keeps it.
+@derive(std.Json)
+struct Work {
+    source: str
+    /// The source as accepted; see `Spec.ids`.
+    id: Option<FileId> = .None
+    /// Where it goes, once it starts.
+    to: Option<str> = .None
+    /// The hidden copy made beside `to` and renamed into place once it's
+    /// complete, so a partial copy never sits at `to`.
+    temp: Option<str> = .None
+    /// Each change in the order it's made, `applied` once made. Each is written
+    /// before it happens.
+    steps: Vec<Step> = []
+    /// In the source's files.
+    bytes: u64 = 0
+    done: Option<Done> = .None
+    /// A remote copy's source when it first started, so continuing it refuses
+    /// one that changed since.
+    @std.Json(omit_empty: true) seen: Option<SeenRemote> = .None
+    /// The name an upload's unfinished item takes on the server, written down
+    /// before it's made.
+    @std.Json(omit_empty: true) left: Option<RemotePath> = .None
+    /// The server confirmed this job made `left`, the only thing on a server a
+    /// job ever removes. Until then what's there may not be the job's.
+    made: bool = false
+}
+
+/// What a stopped upload left on the server, and what becomes of it.
+fn Work.left_note(w: Work) -> Option<str> {
+    let left = w.left ?? { return .None }
+    .Some(if w.made { "An unfinished copy may be on the server at ${left.label()}; continuing the job removes it." }
+        else { "Something may be on the server at ${left.label()}, and Monodrive can't tell whether this job made it, so it left it there. Check it, and remove it if it's not wanted." })
+}
+
+fn RemotePath.label(p: RemotePath) -> str { "${p.source}:${p.path}" }
+
+/// Not done, and nothing on disk changed for it.
+priv fn Work.untouched(w: Work) -> bool {
+    if w.done is .Some(.To(_)) | .Some(.Erased) { return false }
+    for step in w.steps { if step.applied { return false } }
+    true
+}
+
+/// A job in the owner's memory.
+struct Entry {
+    id: u64
+    origin: monodrive.core.Origin
+    spec: Spec
+    work: Vec<Work>
+    state: monodrive.core.JobState = .Queued
+    /// The operation this run's changes join the history as: the job's id, then
+    /// each continuation's.
+    run: u64
+    /// Which items this run works on; the rest finished in an earlier one.
+    fresh: Vec<bool>
+    /// When this run was queued, in seconds since 1970.
+    started: u64
+    cancelled: bool = false
+}
+
+fn Entry.new(id: u64, move origin: monodrive.core.Origin, move spec: Spec, started: u64) -> Entry {
+    let work: Vec<Work> = []
+    if spec.kind == .Compress {
+        // One archive, so one item.
+        work.push(Work { source: if spec.sources.len() == 1 { spec.sources[0].clone() } else { spec.into.clone() } })
+    } else {
+        for i in 0..spec.sources.len() {
+            work.push(Work { source: spec.sources[i].clone(), id: if i < spec.ids.len() { spec.ids[i] } else { .None } })
+        }
+    }
+    let fresh = Vec.filled(work.len(), true)
+    Entry { id, origin: move origin, spec: move spec, work: move work, run: id, fresh, started }
+}
+
+fn Entry.is_active(j: Entry) -> bool { j.state is .Queued | .Running }
+
+/// Queues the job again as run `run`, keeping what's finished: an item done, or
+/// one that stopped partway, stays as it is.
+fn Entry.resume(mut j: Entry, run: u64, conflict: Conflict, started: u64) {
+    j.run = run
+    j.started = started
+    j.spec.conflict = conflict
+    j.state = .Queued
+    j.cancelled = false
+    for i in 0..j.work.len() {
+        j.fresh[i] = j.work[i].untouched()
+        if j.fresh[i] {
+            let was = j.work[i].clone()
+            j.work[i] = Work { source: was.source, id: was.id, seen: was.seen, left: was.left, made: was.made }
+        }
+    }
+}
+
+/// What this run changed, for the undo history.
+fn Entry.run_steps(j: Entry) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    for i in 0..j.work.len() { if j.fresh[i] { for step in j.work[i].steps { if step.applied { steps.push(step.clone()) } } } }
+    steps
+}
+
+fn Entry.title(j: Entry) -> str {
+    match j.spec.kind {
+        .Copy => "Copy"
+        .Move => "Move"
+        .Compress => "Compress"
+        .Extract => "Extract"
+        .Download => "Download"
+        .Upload => "Upload"
+        .Trash => "Move to Trash"
+        .Erase => "Empty Trash"
+        .Worktree => "Remove Worktree"
+    }
+}
+
+/// Whether this is an Empty Trash, which only a person starts or continues.
+fn Entry.erases(j: Entry) -> bool { j.spec.kind == .Erase }
+
+/// The entry name an extraction's source stands for.
+fn Spec.entry(spec: Spec, source: str) -> Option<str> {
+    let archive = plain(spec.archive ?? { return .None })
+    let entry = plain(source)
+    if entry == archive { return .Some("") }
+    try { .Some(std.text.strip_prefix(entry, "$archive/")?) } catch { std.NotFound { .. } => .None }
+}
+
+/// The job as clients see it. `copied` is what the running item has so far.
+priv fn Entry.public(j: Entry, copied: u64) -> Job needs { monodrive.core.Core } {
+    let tasks: Vec<Task> = []
+    let (finished, total) = (copied, 0u64)
+    for work in j.work {
+        let name: Option<str> = if j.spec.kind == .Extract && j.spec.entry(work.source) == .Some("") {
+            .Some(known(.FolderName { path: work.source.clone() }, ""))
+        } else { .None }
+        if work.done is .Some(.To(_)) { finished += work.bytes }
+        total += work.bytes
+        tasks.push(Task { source: work.source.clone(), done: work.done.clone(), name })
+    }
+    Job {
+        id: j.id, kind: j.spec.kind, title: j.title(), origin: j.origin.clone(), into: j.spec.into.clone(), state: j.state
+        tasks: move tasks, bytes: finished, total_bytes: total, started: j.started, run: j.run
+        undoable: !j.is_active() && !j.run_steps().is_empty()
+    }
+}
+
+/// The newest jobs first: every one still going, and the last finished.
+fn Engine.public_jobs(e: Engine) -> Vec<Job> needs { monodrive.core.Core } {
+    let shown = 0u64
+    let jobs: Vec<Job> = []
+    for n in 0..e.jobs.len() {
+        let i = e.jobs.len() - 1 - n
+        if !e.jobs[i].is_active() {
+            shown += 1
+            if shown > SHOWN { continue }
+        }
+        let copied: u64 = if e.jobs[i].state == .Running { known(.Copied { job: e.jobs[i].id }, 0) } else { 0 }
+        jobs.push(e.jobs[i].public(copied))
+    }
+    jobs
+}
+
+/// Whether a job is still going.
+fn Engine.busy(e: Engine) -> bool { e.jobs.any { job => job.is_active() } }
+
+/// Whether an Empty Trash is queued or running.
+priv fn Engine.emptying(e: Engine) -> bool { e.jobs.any { job => job.erases() && job.is_active() } }
+
+/// Marks the oldest queued job running and returns it, while fewer than
+/// `RUNNING` run.
+fn Engine.begin_next(mut e: Engine) -> Option<u64> {
+    let running = 0u64
+    for job in e.jobs { if job.state == .Running { running += 1 } }
+    if running >= RUNNING { return .None }
+    for i in 0..e.jobs.len() {
+        if e.jobs[i].state == .Queued {
+            e.jobs[i].state = .Running
+            return .Some(e.jobs[i].id)
+        }
+    }
+    .None
+}
+
+/// Accepts a job, or queues a stopped one again.
+fn Engine.queue(mut e: Engine, submission: Submission) -> Outcome needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    let op = e.next
+    let record: Record = if submission.request is .Retry { job, conflict } {
+        let i = e.job_at(job) ?? { fail Refused { why: "No job $job." } }
+        if e.jobs[i].is_active() { fail Refused { why: "Job $job is still going." } }
+        if e.jobs[i].erases() && e.emptying() { fail Refused { why: ALREADY_EMPTYING } }
+        if !e.jobs[i].work.any({ work => work.untouched() }) { fail Refused { why: "Job $job has nothing left to do." } }
+        .Continue { op, submission: submission.clone(), job, conflict: conflict ?? e.jobs[i].spec.conflict, at: now() }
+    } else { .Job { op, submission: submission.clone(), spec: e.spec(submission.request)?, at: now() } }
+    let queued = if record is .Continue { job, .. } { job } else { op }
+    e.commit(move record)?
+    accepted(queued, submission.request)
+}
+
+/// Asks a job to stop. A running one stops itself after its item; one queued or
+/// waiting at a conflict has nothing on the way and ends now.
+fn Engine.cancel(mut e: Engine, job: u64) -> Outcome needs { monodrive.core.Core } fails { Refused } {
+    let i = e.job_at(job) ?? { fail Refused { why: "No job $job." } }
+    if !e.jobs[i].is_active() && e.jobs[i].state != .Waiting { fail Refused { why: "Job $job has already stopped." } }
+    e.jobs[i].cancelled = true
+    if e.jobs[i].state == .Running { let _ = call(.StopJob { job })? } else { e.commit(.Finish { op: job, state: .Cancelled })? }
+    Outcome { op: job, title: "Cancel", items: [], interrupted: false }
+}
+
+/// What each source is now. Only the item, not a stamp: walking a big folder
+/// here would hold the engine while the owner waits.
+priv fn sources_now(paths: Vec<str>) -> Vec<Option<FileId>> needs { monodrive.core.Core } fails { Refused } {
+    if paths.is_empty() { fail Refused { why: "Name at least one item." } }
+    for path in paths { absolute(path)? }
+    let found: Vec<Try<FileId>> = answer(.Ids { paths: paths.clone() })?
+    let ids: Vec<Option<FileId>> = []
+    for i in 0..paths.len() {
+        match found[i] {
+            .Ok(id) => ids.push(.Some(id))
+            .Err(why) => fail Refused { why: "${paths[i]}: $why" }
+        }
+    }
+    ids
+}
+
+/// What a job's request asks for, checked now.
+priv fn Engine.spec(e: Engine, request: Request) -> Spec needs { monodrive.core.Core } fails { Refused } {
+    match request {
+        .Copy { paths, into, conflict } => {
+            absolute(into)?
+            Spec { kind: .Copy, into: into.clone(), conflict, sources: paths.clone(), ids: sources_now(paths)? }
+        }
+        .Move { paths, into, conflict } => {
+            absolute(into)?
+            Spec { kind: .Move, into: into.clone(), conflict, sources: paths.clone(), ids: sources_now(paths)? }
+        }
+        .Compress { paths, make } => {
+            let ids = sources_now(paths)?
+            let into = folder_of(paths[0]) ?? paths[0].clone()
+            for path in paths {
+                if folder_of(plain(path)) != .Some(plain(into)) { fail Refused { why: "Compress items from one folder; the archive goes beside them." } }
+            }
+            Spec { kind: .Compress, into, conflict: .KeepBoth, sources: paths.clone(), ids, make }
+        }
+        .Extract { archive, entries, into, conflict } => {
+            absolute(into)?
+            let id = sources_now([archive.clone()])?[0]
+            let free: Option<u64> = known(.Free { path: into.clone() }, .None)
+            let items: Vec<str> = answer(.PlanArchive { path: archive.clone(), entries: entries.clone(), free })?
+            let sources: Vec<str> = []
+            // All of it, in a folder of its own, is the archive itself.
+            for item in items { sources.push(if item == "" { archive.clone() } else { join(archive, item) }) }
+            Spec { kind: .Extract, into: into.clone(), conflict, ids: Vec.filled(sources.len(), id), sources, archive: .Some(archive.clone()) }
+        }
+        .Download { paths, into, conflict } => {
+            absolute(into)?
+            if paths.is_empty() { fail Refused { why: "Name at least one item." } }
+            let sources: Vec<str> = []
+            for path in paths { sources.push(path.label()) }
+            Spec { kind: .Download, into: into.clone(), conflict, sources, remote: paths.clone() }
+        }
+        .Upload { paths, into, conflict } =>
+            Spec { kind: .Upload, into: into.label(), conflict, sources: paths.clone(), ids: sources_now(paths)?, remote: [into.clone()] }
+        .Trash { paths } => e.trash_spec(paths)?
+        .EmptyTrash { items } => e.erase_spec(items)?
+        .RemoveWorktree { repo, path, confirmed, with_folder } => {
+            absolute(repo)?
+            absolute(path)?
+            Spec {
+                kind: .Worktree, into: e.paths.trash.clone(), conflict: .Stop, sources: [path.clone()]
+                worktree: .Some(Confirmed { repo: repo.clone(), risk: confirmed.clone(), with_folder })
+            }
+        }
+        _ => fail Refused { why: "That isn't a job." }
+    }
+}
+
+/// A Move to Trash of `paths`, each found now. Refused only when none can go,
+/// so each of the others says why when its turn comes.
+priv fn Engine.trash_spec(e: Engine, paths: Vec<str>) -> Spec needs { monodrive.core.Core } fails { Refused } {
+    let found: Vec<Try<FileId>> = answer(.Ids { paths: paths.clone() })?
+    let ids: Vec<Option<FileId>> = []
+    let refused: Vec<str> = []
+    for i in 0..paths.len() {
+        let path = paths[i]
+        try {
+            trashable(path, e.paths.home)?
+            match found[i] { .Ok(id) => ids.push(.Some(id)), .Err(why) => fail Refused { why: "$path: $why" } }
+        } catch { Refused { why } => { ids.push(.None); refused.push(why) } }
+    }
+    if refused.len() == paths.len() { fail Refused { why: std.text.join(refused, "\n") } }
+    Spec { kind: .Trash, into: e.paths.trash.clone(), conflict: .Stop, sources: paths.clone(), ids }
+}
+
+/// An Empty Trash as a job, each item erased only while it's still the one
+/// counted. Refused while another empties the Trash, and when nothing it names
+/// can be erased.
+priv fn Engine.erase_spec(e: Engine, items: Vec<TrashItem>) -> Spec needs { monodrive.core.Core } fails { Refused } {
+    if e.emptying() { fail Refused { why: ALREADY_EMPTYING } }
+    if items.is_empty() { fail Refused { why: "The Trash is empty." } }
+    // The job checks each item again; this only needs one it could take.
+    let kept: Vec<str> = []
+    for item in items {
+        match e.erasable(item) {
+            .None => {
+                let sources: Vec<str> = []
+                let ids: Vec<Option<FileId>> = []
+                for item in items { sources.push(item.path.clone()); ids.push(.Some(item.id)) }
+                return Spec { kind: .Erase, into: e.paths.trash.clone(), conflict: .Stop, sources, ids }
+            }
+            .Some(.Skipped(why)) | .Some(.Failed(why)) => if kept.is_empty() || kept[kept.len() - 1] != why { kept.push(why) }
+            .Some(_) => {}
+        }
+    }
+    fail Refused { why: std.text.join(kept, "\n") }
+}
+
+/// Whether Empty Trash may erase `item` now: only the counted item, directly in
+/// a Trash that's a real folder, since one that became a link would lead the
+/// erase somewhere else. Otherwise how it ends instead.
+priv fn Engine.erasable(e: Engine, item: TrashItem) -> Option<Done> needs { monodrive.core.Core } {
+    let (trash, path) = (e.paths.trash.clone(), item.path.clone())
+    let parent = folder_of(plain(path)) ?? path
+    if same_path(parent, trash) {
+        if !is_real_folder(trash) { return .Some(.Failed("$trash: isn't the Trash folder it was, so nothing was erased.")) }
+    } else if !known(.InVolumeTrash { path: parent }, false) { return .Some(.Failed("$path: not in the Trash.")) }
+    if id_at(path) is .Some(id) {
+        if id == item.id { .None } else { .Some(.Skipped("$path: skipped, since it isn't the item that was counted.")) }
+    } else { .Some(.Skipped("$path: no longer in the Trash.")) }
+}
+
+/// Claims `item` for job `op`'s Empty Trash: checks it and moves it to a hidden
+/// name in its Trash. The caller holds the engine meanwhile, so no Put Back or
+/// Move to Trash of the owner's comes between the two. Something outside the
+/// owner still could, so the item under the hidden name is checked again, and
+/// goes back if it isn't the one counted.
+fn Engine.claim(e: Engine, item: TrashItem, op: u64, index: u64) -> (str, Option<Done>) needs { monodrive.core.Core } {
+    let hidden = beside(item.path, ".monodrive-$op-$index")
+    if e.erasable(item) is .Some(kept) {
+        // Claimed by a run that stopped partway through erasing it.
+        if kept is .Skipped(_) && id_at(hidden) == .Some(item.id) { return (hidden, .None) }
+        return (hidden, .Some(kept))
+    }
+    try { let _ = call(.Rename { from: item.path.clone(), to: hidden.clone() })? } catch {
+        Refused { why } => return (hidden, .Some(.Failed("${item.path}: $why")))
+    }
+    if id_at(hidden) == .Some(item.id) { return (hidden, .None) }
+    // Back under its name, or named where it still is if that was taken.
+    let back = try { let _ = call(.Rename { from: hidden.clone(), to: item.path.clone() })?; true } catch { Refused { .. } => false }
+    let at = if back { item.path.clone() } else { hidden.clone() }
+    (hidden, .Some(.Skipped("$at: skipped, since it isn't the item that was counted.")))
+}
+
+/// Where each item of a job the last owner didn't finish got to, from the disk,
+/// and the job's end as interrupted. Nothing is repeated, and an unfinished
+/// hidden copy, archive or extraction goes to the Trash.
+fn Entry.settle(j: Entry) -> Vec<Record> needs { monodrive.core.Core } {
+    let records: Vec<Record> = []
+    let claimed: Vec<str> = []
+    for work in j.work { if work.done is .Some(.To(to)) { claimed.push(to.clone()) } }
+    for index in 0..j.work.len() {
+        let work = j.work[index].clone()
+        if work.done is .Some(_) { continue }
+        if j.spec.kind == .Trash {
+            if settle_trashed(mut work, mut claimed) { records.push(.Work { op: j.id, index, work }) }
+            continue
+        }
+        if work.to is .None && work.steps.is_empty() && work.left is .None { continue }
+        settle_work(mut work, j.spec.kind)
+        records.push(.Work { op: j.id, index, work })
+    }
+    records.push(.Finish { op: j.id, state: .Interrupted })
+    records
+}
+
+priv fn settle_work(mut work: Work, kind: monodrive.core.JobKind) needs { monodrive.core.Core } {
+    for i in 0..work.steps.len() {
+        if !work.steps[i].applied { try { let _ = work.steps[i].locate()? } catch { Refused { .. } => {} } }
+    }
+    work.steps.retain { step => step.applied }
+    let to = work.to.clone() ?? ""
+    let temp = work.temp.clone()
+    let source = work.source.clone()
+    let (placed, left) = (false, false)
+    for i in 0..work.steps.len() {
+        // A copy found in place came from the hidden name; undoing it sends it
+        // to the Trash, as when its placement was recorded.
+        if temp is .Some(temp) && work.steps[i].undone == Spot.Path(temp.clone()) { work.steps[i].undone = .Trash(.None) }
+        if work.steps[i].done == Spot.Path(to.clone()) { placed = true }
+        if work.steps[i].undone == Spot.Path(source.clone()) { left = true }
+    }
+    let why = "Monodrive stopped partway through ${work.source}; undo reverses what it changed."
+    if temp is .Some(temp) { why = unfinished(why, temp, kind) }
+    if work.left_note() is .Some(note) { why = "$why $note" }
+    work.done = .Some(if placed && (kind != .Move || left) { .To(to) } else { .Failed(why) })
+}
+
+/// A Move to Trash item a crash may have cut short before its record reached
+/// the disk: in the Trash, found by its identity, or nowhere Monodrive can find.
+/// False while it's still where it was, so continuing the job moves it. An
+/// entry in `claimed`, which another of the job's items took, isn't this one's,
+/// as when a path is named twice or two hard links went.
+priv fn settle_trashed(mut work: Work, mut claimed: Vec<str>) -> bool needs { monodrive.core.Core } {
+    let id = work.id ?? { return false }
+    let source = work.source.clone()
+    if id_at(source) == .Some(id) { return false }
+    let at: Option<str> = known(.FindTrashed { id, original: source.clone(), taken: claimed.clone() }, .None)
+    if at is .Some(there) {
+        claimed.push(there.clone())
+        if stamped(there) is .Some(found) {
+            let step = moving(source, Found { id, stamp: found.stamp }, .Trash(.Some(there.clone())))
+            step.applied = true
+            work.steps = [step]
+            work.done = .Some(.To(there))
+            return true
+        }
+    }
+    work.done = .Some(.Failed("$source: Monodrive stopped partway and can't find where this went."))
+    true
+}
+
+/// `why`, after sending the unfinished item at `temp`, if it's there, to the
+/// Trash.
+fn unfinished(why: str, temp: str, kind: monodrive.core.JobKind) -> str needs { monodrive.core.Core } {
+    if id_at(temp) is .None { return why.clone() }
+    let made = match kind { .Compress => "archive", .Extract => "extraction", _ => "copy" }
+    try {
+        let landed: monodrive.core.Pair<str, Stamp> = answer(.Shift { from: temp.clone(), to: .None, stamp: Stamp { entries: 0, size: 0, digest: 0 }, from_trash: false })?
+        "$why The unfinished $made went to the Trash at ${landed.a}."
+    } catch { Refused { why: e } => "$why The unfinished $made is still at $e" }
+}

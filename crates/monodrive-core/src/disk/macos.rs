@@ -547,7 +547,7 @@ pub(crate) fn swap(a: &CString, b: &CString) -> io::Result<()> {
 
 /// Makes what was written to `file` reach the disk before anything written
 /// after this does, on the same volume, without waiting for it.
-pub(crate) fn barrier(file: &File) -> io::Result<()> {
+pub fn barrier(file: &File) -> io::Result<()> {
     // SAFETY: the file is open for the call.
     match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } {
         -1 => Err(io::Error::last_os_error()),

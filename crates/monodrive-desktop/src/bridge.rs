@@ -12,6 +12,7 @@ mod mcp;
 mod names;
 mod notices;
 mod overview;
+mod owner;
 pub(crate) mod plans;
 mod settings;
 mod sharing;
@@ -55,6 +56,7 @@ enum Ask {
     Names { ask: names::Ask },
     Notices { ask: notices::Ask },
     Overview { ask: overview::Ask },
+    Owner { ask: owner::Ask },
     Plans { ask: plans::Ask },
     Settings { ask: settings::Ask },
     Sharing { ask: sharing::Ask },
@@ -101,6 +103,8 @@ pub(crate) struct Desk {
     git: Mutex<Option<monodrive_core::worktrees::Git>>,
     /// An agent's session, for a desk that serves MCP instead of windows.
     session: Mutex<Option<Session>>,
+    /// The operation owner, for a desk that serves its clients.
+    owner: owner::State,
 }
 
 /// What a `Dismiss` stops a request's calls with. A mount takes its own.
@@ -189,6 +193,7 @@ impl Desk {
             servers: browse::Servers::default(),
             git: Mutex::default(),
             session: Mutex::default(),
+            owner: owner::State::default(),
         }
     }
 
@@ -268,6 +273,7 @@ impl Desk {
                 Ask::Names { ask } => ask.answer(&run),
                 Ask::Notices { ask } => ask.answer(),
                 Ask::Overview { ask } => ask.answer(&run),
+                Ask::Owner { ask } => self.owner.answer(ask),
                 Ask::Plans { ask } => ask.answer(&run),
                 Ask::Settings { ask } => ask.answer(&run),
                 Ask::Sharing { ask } => ask.answer(&run),

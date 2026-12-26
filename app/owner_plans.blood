@@ -1,0 +1,140 @@
+namespace monodrive.owner
+
+/// What a prepared edit's hidden file is called before it's put in place.
+priv const PREPARED: str = ".monodrive-edit-"
+
+/// A move whose destination is free now.
+priv fn movable(step: Step) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    let _ = step.ready(true, [])?
+    .Move(step.clone())
+}
+
+/// Refuses what Monodrive never moves to the Trash: a relative path, the disk
+/// and the home folder.
+fn trashable(path: str, home: str) fails { Refused } {
+    absolute(path)?
+    if plain(path) == "/" || (home != "" && same_path(path, home)) {
+        fail Refused { why: "$path: Monodrive won't move the disk or your home folder to the Trash." }
+    }
+}
+
+/// Sending the item at `path` to the Trash, stamped as it is now.
+fn trash_step(path: str, home: str) -> Step needs { monodrive.core.Core } fails { Refused } {
+    trashable(path, home)?
+    moving(path, existing(path)?, .Trash(.None))
+}
+
+/// Trashes a copy only while it's as it was found and one its group keeps can
+/// still be read as it was.
+fn plan_spare(group: Copies, seen: Seen, home: str) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    let path = seen.path
+    if group.keep.is_empty() { fail Refused { why: "$path: stays, since its group keeps no copy." } }
+    for kept in group.keep { if kept.found.id == seen.found.id { fail Refused { why: "$path: is a copy kept." } } }
+    if stamped(path) != .Some(seen.found) { fail Refused { why: "$path: changed since the scan, so it stays. Scan again." } }
+    let step = trash_step(path, home)?
+    step.keep = .Some(group.keep.clone())
+    movable(step)?
+}
+
+/// Puts back an item in the Trash to where Monodrive's history says it was.
+fn plan_put_back(path: str, from: Option<str>) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    let found = existing(path)?
+    let original = from.clone() ?? {
+        fail Refused { why: "$path: Monodrive didn't move this to the Trash, so it doesn't know where it came from." }
+    }
+    movable(Step { id: found.id, undone: .Trash(.Some(path.clone())), done: .Path(original), applied: false, stamp: found.stamp })?
+}
+
+fn plan_rename(path: str, name: str) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    let found = existing(path)?
+    check_name(name)?
+    if name == name_of(path) { fail Refused { why: "$path already has that name." } }
+    movable(moving(path, found, .Path(beside(path, name))))?
+}
+
+fn plan_new(path: str, make: Making) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    absolute(path)?
+    check_name(name_of(path))?
+    if id_at(path) is .Some(_) { fail Refused { why: "$path already exists." } }
+    .Create(make)
+}
+
+/// Moving `item` into the folder `folder` is about to make, beside it on its
+/// volume.
+fn plan_into_new(item: str, folder: str) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    let found = existing(item)?
+    let name = name_of(item)
+    if name == "" { fail Refused { why: "$item: has no name to keep." } }
+    if inside(folder, item) { fail Refused { why: "$item can't go inside itself." } }
+    let parent = folder_of(folder) ?? folder
+    if volume(parent) != volume(item) {
+        fail Refused { why: "$item is on another volume than $parent; a new folder only takes items from its own." }
+    }
+    movable(moving(item, found, .Path(join(folder, name))))?
+}
+
+/// The owner's check of one group of an Organize: its folder is one name inside
+/// the folder its items are in, and each item is still what was reviewed.
+fn plan_group(group: Group, home: str) -> Vec<Checked> needs { monodrive.core.Core } {
+    let folder = group.folder
+    let named = try { check_name(name_of(folder))?; true } catch { Refused { .. } => false }
+    if !named { return [refusal(folder, "$folder can't be a folder here.")] }
+    let plans: Vec<Checked> = []
+    if id_at(folder) is .None { plans.push(check(folder, .New { make: .Folder }, home)) }
+    else if !is_real_folder(folder) { return [refusal(folder, "$folder isn't a folder.")] }
+    for item in group.items { plans.push(check(item.path, .Sort { item: item.clone(), folder: folder.clone() }, home)) }
+    plans
+}
+
+fn plan_sort(item: Member, folder: str) -> Plan needs { monodrive.core.Core } fails { Refused } {
+    let path = item.path
+    if folder_of(plain(path)) != folder_of(plain(folder)) { fail Refused { why: "$path isn't beside $folder." } }
+    if stamped(path) != .Some(Found { id: item.id, stamp: item.stamp }) { fail Refused { why: "$path changed since the review." } }
+    plan_into_new(path, folder)?
+}
+
+fn is_prepared(path: str) -> bool { name_of(path).starts_with(PREPARED) }
+
+/// `photo edited.jpg`, or the next free name after it.
+priv fn edited_name(path: str, extension: str) -> str needs { monodrive.core.Core } {
+    let (stem, _) = split_name(name_of(path))
+    let named = beside(path, "$stem edited$extension")
+    if id_at(named) is .None { return named }
+    known<Option<str>>(.Numbered { path: named.clone() }, .None) ?? named
+}
+
+priv fn placing(prepared: str, found: Found, to: str) -> Checked {
+    Checked { path: to.clone(), plan: .Ok(.Move(moving(prepared, found, .Path(to.clone())))) }
+}
+
+/// What putting a prepared edit in place takes: ordinary moves, so the journal
+/// knows the file's identity and both of its places, and a crash partway can
+/// still be undone.
+fn plan_save_edit(source: Opened, prepared: str, save: SaveTo, home: str) -> Vec<Checked> needs { monodrive.core.Core } {
+    let path = source.path
+    if stamped(path) != .Some(Found { id: source.id, stamp: source.stamp }) { return [refusal(path, "$path changed since it was opened.")] }
+    let edit: Option<Found> = if is_prepared(prepared) { stamped(prepared) } else { .None }
+    let found = edit ?? { return [refusal(path, "$prepared isn't a prepared edit.")] }
+    let here = folder_of(plain(prepared))
+    let (_, extension) = split_name(name_of(prepared))
+    match save {
+        .Copy => {
+            if name_of(path) == "" || folder_of(plain(path)) != here { return [refusal(path, "$path: can't name a copy of this.")] }
+            [placing(prepared, found, edited_name(path, extension))]
+        }
+        .Replace => {
+            if folder_of(plain(path)) != here { return [refusal(path, "$prepared isn't beside its original.")] }
+            let (_, format) = split_name(name_of(path))
+            if format == "" || extension == "" || std.text.lower(format) != std.text.lower(extension) {
+                return [refusal(path, "$path can't be saved in its own format. Save a copy instead.")]
+            }
+            // In order: the move's own check finds the name free by then.
+            [check(path, .Trash, home), placing(prepared, found, path)]
+        }
+        .As { path: target } => {
+            if folder_of(plain(target)) != here { return [refusal(path, "$prepared isn't beside $target.")] }
+            if id_at(target) is .Some(_) { return [refusal(path, "$target already exists.")] }
+            [placing(prepared, found, target)]
+        }
+    }
+}

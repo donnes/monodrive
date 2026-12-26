@@ -63,7 +63,7 @@ impl Make {
 /// followed; sockets, pipes and devices hold no data and are left out. Each
 /// entry keeps its permissions and modification time. `done` counts the
 /// bytes read; `cancel` stops partway, leaving what's at `to` unfinished.
-pub(crate) fn create(
+pub fn create(
     make: Make,
     items: &[PathBuf],
     to: &Path,
@@ -416,11 +416,7 @@ impl Archive {
     /// when the archive has more entries than Monodrive reads, when an entry it takes can't be
     /// extracted, when it needs more than the `free` bytes, or when the
     /// archive claims to expand by more than deflate can.
-    pub(crate) fn plan(
-        &self,
-        selected: &[String],
-        free: Option<u64>,
-    ) -> Result<Vec<String>, String> {
+    pub fn plan(&self, selected: &[String], free: Option<u64>) -> Result<Vec<String>, String> {
         let at = self.path.display();
         if self.total > self.entries.len() as u64 {
             return Err(format!(
@@ -611,7 +607,7 @@ impl Archive {
     }
 
     /// The bytes extracting `item` writes, as the archive says.
-    pub(crate) fn bytes(&self, item: &str) -> u64 {
+    pub fn bytes(&self, item: &str) -> u64 {
         self.taking(item)
             .fold(0, |sum, (entry, _)| sum.saturating_add(entry.size))
     }
@@ -634,7 +630,7 @@ impl Archive {
     /// writes no more than the archive says it holds, and must match its
     /// checksum. `done` counts the bytes written; `cancel` stops partway,
     /// leaving what's at `to` unfinished.
-    pub(crate) fn extract(
+    pub fn extract(
         &self,
         item: &str,
         to: &Path,

@@ -879,7 +879,7 @@ fn signal_of(_status: std::process::ExitStatus) -> i32 {
 }
 
 /// The owner's runs, newest first: those going and the latest ended.
-pub(crate) struct Runs {
+pub struct Runs {
     runs: Mutex<(u64, Vec<Arc<Live>>)>,
     /// Wakes the owner's poll loop when a run ends, so it can exit once
     /// idle.
@@ -887,7 +887,7 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
-    pub(crate) fn new(wake: Option<UnixStream>) -> Arc<Self> {
+    pub fn new(wake: Option<UnixStream>) -> Arc<Self> {
         Arc::new(Self {
             runs: Mutex::default(),
             wake,
@@ -900,7 +900,7 @@ impl Runs {
 
     /// Starts `plan` on its own thread and returns its id, or the id of the
     /// run `request` already started.
-    pub(crate) fn start(
+    pub fn start(
         self: &Arc<Self>,
         request: String,
         origin: Origin,
@@ -939,13 +939,13 @@ impl Runs {
         Ok(id)
     }
 
-    pub(crate) fn list(&self) -> Vec<Run> {
+    pub fn list(&self) -> Vec<Run> {
         self.lock().1.iter().map(|run| run.public()).collect()
     }
 
     /// Stops run `id`: the invocation going gets SIGTERM, then SIGKILL,
     /// and the rest never start.
-    pub(crate) fn cancel(&self, id: u64) -> Result<(), String> {
+    pub fn cancel(&self, id: u64) -> Result<(), String> {
         let runs = self.lock();
         let run = runs
             .1
@@ -959,7 +959,7 @@ impl Runs {
         Ok(())
     }
 
-    pub(crate) fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.lock()
             .1
             .iter()

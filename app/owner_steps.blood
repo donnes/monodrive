@@ -1,0 +1,282 @@
+namespace monodrive.owner
+
+/// One item an operation moved, and the two places it can be.
+@derive(std.Json, Eq)
+pub struct Step {
+    id: FileId
+    undone: Spot
+    done: Spot
+    /// At `done` rather than `undone`.
+    applied: bool
+    /// How the item was when Monodrive last moved or made it, so neither undo
+    /// nor redo moves it once it's been edited since.
+    stamp: Stamp
+    /// A duplicate's copies kept beside it: it goes to the Trash, first or on
+    /// redo, only while one of them is still there to read.
+    @std.Json(omit_empty: true) keep: Option<Vec<Seen>> = .None
+}
+
+/// A hidden name an operation parks one of its items at while another takes
+/// the item's place.
+@derive(std.Json, Eq)
+pub struct Temp { step: u64, path: str }
+
+fn Step.spot(s: Step, done: bool) -> Spot { if done { s.done.clone() } else { s.undone.clone() } }
+
+priv fn Step.put(mut s: Step, done: bool, move spot: Spot) { if done { s.done = move spot } else { s.undone = move spot } }
+
+/// The item's path now, if it's known.
+fn Step.here(s: Step) -> Option<str> {
+    match s.spot(s.applied) {
+        .Path(path) | .Trash(.Some(path)) => .Some(path)
+        .Trash(.None) => .None
+    }
+}
+
+/// The step that takes `path` to `to`, now that it's `found` there.
+fn moving(path: str, found: Found, move to: Spot) -> Step {
+    Step { id: found.id, undone: .Path(path.clone()), done: move to, applied: false, stamp: found.stamp }
+}
+
+/// Checks that the item can move to its `done` (or undone) spot: it's still
+/// where and what it was, and nothing is in its way. Something in the way is
+/// fine if it's one of `leaving`, which move first.
+fn Step.ready(s: Step, done: bool, leaving: Vec<FileId>) -> str needs { monodrive.core.Core } fails { Refused } {
+    let here = s.here() ?? { fail Refused { why: "Monodrive doesn't know where this item is." } }
+    let found = stamped(here)
+    if found is .Some(now) && now.id == s.id {
+        if now.stamp != s.stamp { fail Refused { why: "$here changed since Monodrive last moved or made it." } }
+    } else if id_at(here) == .Some(s.id) {
+        fail Refused { why: "$here changed since Monodrive last moved or made it." }
+    } else {
+        fail Refused { why: "$here is no longer the item Monodrive moved: it was moved, replaced or deleted since." }
+    }
+    if s.spot(done) is .Path(to) && id_at(to) is .Some(there) {
+        let itself = there == s.id && known(.Respelled { from: here.clone(), to: to.clone() }, false)
+        if !leaving.contains(there) && !itself { fail Refused { why: "$to already exists." } }
+    }
+    if done && s.keep is .Some(keep) {
+        let kept: Vec<bool> = known(.Readable { seen: keep.clone() }, [])
+        if !kept.contains(true) {
+            fail Refused { why: "$here: stays, since no copy kept beside it still opens as the scan found it. Scan again." }
+        }
+    }
+    here
+}
+
+/// Moves the item to its `done` (or undone) spot, checking first.
+fn Step.shift(mut s: Step, done: bool) -> str needs { monodrive.core.Core } fails { Refused } {
+    let from = s.ready(done, [])?
+    s.place(from, done)?
+}
+
+/// Moves the item from `from` to its `done` (or undone) spot, unchecked.
+fn Step.place(mut s: Step, from: str, done: bool) -> str needs { monodrive.core.Core } fails { Refused } {
+    let to: Option<str> = if s.spot(done) is .Path(path) { .Some(path.clone()) } else { .None }
+    let trashes = to is .None
+    let from_trash = s.spot(!done) is .Trash(_)
+    let landed: monodrive.core.Pair<str, Stamp> = answer(.Shift { from: from.clone(), to, stamp: s.stamp, from_trash })?
+    if trashes { s.put(done, .Trash(.Some(landed.a.clone()))) }
+    s.applied = done
+    s.stamp = landed.b
+    landed.a
+}
+
+/// After a crash: finds where the item ended up, without moving it.
+fn Step.locate(mut s: Step) -> str needs { monodrive.core.Core } fails { Refused } {
+    if s.here() is .Some(here) && id_at(here) == .Some(s.id) {
+        fail Refused { why: "$here: Monodrive stopped before this changed." }
+    }
+    let original = if s.undone is .Path(path) { path.clone() } else if s.done is .Path(path) { path.clone() } else { "" }
+    let there: Option<str> = match s.spot(!s.applied) {
+        .Path(path) => if id_at(path) == .Some(s.id) { .Some(path) } else { .None }
+        .Trash(at) => if at is .Some(path) && id_at(path) == .Some(s.id) { at } else {
+            known(.FindTrashed { id: s.id, original: original.clone(), taken: [] }, .None)
+        }
+    }
+    let found = there ?? { fail Refused { why: "$original: Monodrive stopped partway and can't find where this went." } }
+    if s.spot(!s.applied) is .Trash(_) { s.put(!s.applied, .Trash(.Some(found.clone()))) }
+    s.applied = !s.applied
+    s.restamp(found)
+    found
+}
+
+/// After a move, which can change a folder's own time.
+fn Step.restamp(mut s: Step, path: str) needs { monodrive.core.Core } { if stamped(path) is .Some(now) { s.stamp = now.stamp } }
+
+/// Restamps each step whose item is a folder holding one of `paths`: an
+/// operation moving its own items into or out of a folder it made hasn't
+/// edited that folder.
+fn restamp_holders(mut steps: Vec<Step>, paths: Vec<str>) needs { monodrive.core.Core } {
+    let holders: Set<str> = Set.new()
+    for path in paths {
+        let up = folder_of(plain(path))
+        while up is .Some(folder) {
+            if !holders.insert(folder.clone()) { break }
+            up = folder_of(folder)
+        }
+    }
+    for i in 0..steps.len() {
+        if steps[i].here() is .Some(here) && holders.contains(plain(here)) { steps[i].restamp(here) }
+    }
+}
+
+priv fn rename(from: str, to: str) needs { monodrive.core.Core } fails { Refused } {
+    let _ = call(.Rename { from: from.clone(), to: to.clone() })?
+}
+
+/// The order to move `moving` in, so each item leaves before another takes its
+/// place, and where items wait to break cycles: the first of each parks at a
+/// hidden name of operation `op`'s own until its place is free. An item whose
+/// name only changes case is a cycle of one, since a volume that ignores case
+/// may not rename it in place.
+fn route(steps: Vec<Step>, moving: Vec<u64>, done: bool, op: u64) -> (Vec<u64>, Vec<Temp>) needs { monodrive.core.Core } {
+    let by_id: Map<FileId, u64> = Map.new()
+    for i in moving { by_id.insert(steps[i].id, i) }
+    let blocker: Map<u64, u64> = Map.new()
+    for i in moving {
+        if steps[i].spot(done) is .Path(to) && id_at(to) is .Some(there) && by_id.lookup(there) is .Some(j) { blocker.insert(i, j) }
+    }
+    // Each item has at most one blocker, so following them from any item ends
+    // in a cycle or an item with none.
+    let walked: Map<u64, u64> = Map.new()
+    let temps: Vec<Temp> = []
+    let parked: Set<u64> = Set.new()
+    for walk in 0..moving.len() {
+        let at: Option<u64> = .Some(moving[walk])
+        while at is .Some(i) && !walked.contains(i) {
+            walked.insert(i, walk)
+            at = blocker.lookup(i)
+        }
+        if at is .Some(head) && walked.lookup(head) == .Some(walk) && steps[head].here() is .Some(here) {
+            temps.push(Temp { step: head, path: beside(here, ".monodrive-$op-$head") })
+            parked.insert(head)
+        }
+    }
+    let waiting: Map<u64, Vec<u64>> = Map.new()
+    let ready: Vec<u64> = []
+    for i in moving {
+        if blocker.lookup(i) is .Some(j) && !parked.contains(j) {
+            // Hard links are one item, so two can wait on one.
+            let behind = waiting.lookup(j) ?? []
+            behind.push(i)
+            waiting.insert(j, move behind)
+        } else { ready.push(i) }
+    }
+    let order: Vec<u64> = []
+    for first in ready {
+        let next: Vec<u64> = [first]
+        while !next.is_empty() {
+            let i = next.pop() ?? break
+            order.push(i)
+            let behind = waiting.lookup(i) ?? []
+            behind.reverse()
+            next.append_cloned(behind)
+        }
+    }
+    (order, temps)
+}
+
+struct Shifted { step: u64, item: Item }
+
+/// Moves the steps `order` names to their `done` (or undone) spots, parking
+/// the items `temps` names first. Each result comes with its step.
+fn shift_all(mut steps: Vec<Step>, order: Vec<u64>, temps: Vec<Temp>, done: bool) -> Vec<Shifted> needs { monodrive.core.Core } {
+    let start: Vec<bool> = []
+    for step in steps { start.push(step.applied) }
+    let leaving: Vec<FileId> = []
+    for i in order { leaving.push(steps[i].id) }
+    let parked: Map<u64, Try<str>> = Map.new()
+    for temp in temps {
+        let at: Try<str> = try {
+            let from = steps[temp.step].ready(done, leaving)?
+            try { rename(from, temp.path)? } catch { Refused { why } => fail Refused { why: "$from: $why" } }
+            .Ok(temp.path.clone())
+        } catch { Refused { why } => .Err(why) }
+        parked.insert(temp.step, at)
+    }
+    let put_back: Vec<u64> = []
+    let results: Vec<Shifted> = []
+    for i in order {
+        let from = steps[i].here() ?? ""
+        let result: Try<str> = match parked.lookup(i) {
+            .Some(.Err(why)) => .Err(why)
+            .Some(.Ok(temp)) => try { .Ok(steps[i].place(temp, done)?) } catch {
+                Refused { why } => {
+                    let (back, returned) = return_parked(mut steps, start, i, temp)
+                    put_back.append_cloned(back)
+                    if returned { .Err(why) } else {
+                        steps[i].applied = !start[i]
+                        steps[i].restamp(temp)
+                        .Err("$why It's at $temp for now; undo puts it back.")
+                    }
+                }
+            }
+            .None => try { .Ok(steps[i].shift(done)?) } catch { Refused { why } => .Err(why) }
+        }
+        if result is .Ok(to) { restamp_holders(mut steps, [from.clone(), to.clone()]) }
+        results.push(Shifted { step: i, item: Item { path: from, result } })
+    }
+    for one in mut results {
+        if put_back.contains(one.step) {
+            one.item.result = .Err("${one.item.path}: put back, since the items renamed in a cycle with it couldn't all be.")
+        }
+    }
+    results
+}
+
+/// Puts step `i`'s parked item back where it was, first moving back the
+/// operation's items that took its place since. `start` says where each step's
+/// item began. Returns the steps moved back, and whether the item went back; if
+/// it didn't, its step's other spot becomes `temp`, so the item is still where
+/// undo or redo can find it.
+priv fn return_parked(mut steps: Vec<Step>, start: Vec<bool>, i: u64, temp: str) -> (Vec<u64>, bool) needs { monodrive.core.Core } {
+    let origin = if steps[i].spot(start[i]) is .Path(path) { path } else { return ([], false) }
+    let (back, free) = vacate(mut steps, start, origin)
+    if free && moved(temp, origin) { return (back, true) }
+    steps[i].put(!start[i], .Path(temp.clone()))
+    (back, false)
+}
+
+priv fn moved(from: str, to: str) -> bool needs { monodrive.core.Core } {
+    try { rename(from, to)?; true } catch { Refused { .. } => false }
+}
+
+/// Frees `spot` by moving the operation's item that went there back where it
+/// began, freeing that place first the same way. Returns the steps moved back,
+/// and whether `spot` is free.
+priv fn vacate(mut steps: Vec<Step>, start: Vec<bool>, spot: str) -> (Vec<u64>, bool) needs { monodrive.core.Core } {
+    let chain: Vec<u64> = []
+    let at = spot.clone()
+    while id_at(at) is .Some(there) {
+        let came: Option<u64> = .None
+        for i in 0..steps.len() {
+            if steps[i].id == there && !chain.contains(i) && steps[i].spot(!start[i]) is .Path(to) && same_path(to, at) { came = .Some(i); break }
+        }
+        let i = came ?? { return ([], false) }
+        at = if steps[i].spot(start[i]) is .Path(began) { began } else { return ([], false) }
+        chain.push(i)
+    }
+    let back: Vec<u64> = []
+    for n in 0..chain.len() {
+        let i = chain[chain.len() - 1 - n]
+        let from = if steps[i].spot(!start[i]) is .Path(path) { path } else { return (back, false) }
+        let to = if steps[i].spot(start[i]) is .Path(path) { path } else { return (back, false) }
+        if !moved(from, to) { return (back, false) }
+        steps[i].applied = start[i]
+        steps[i].restamp(to)
+        back.push(i)
+    }
+    (back, true)
+}
+
+/// After a crash: moves an item off the hidden name its operation parked it at,
+/// back where it was, else on where it was going, else back after moving back
+/// what took its place. False if it's still there.
+fn unpark(mut steps: Vec<Step>, start: Vec<bool>, temp: Temp) -> bool needs { monodrive.core.Core } {
+    if temp.step >= steps.len() || id_at(temp.path) != .Some(steps[temp.step].id) { return true }
+    let step = steps[temp.step].clone()
+    for spot in [step.spot(step.applied), step.spot(!step.applied)] { if spot is .Path(to) && moved(temp.path, to) { return true } }
+    let (_, returned) = return_parked(mut steps, start, temp.step, temp.path)
+    returned
+}

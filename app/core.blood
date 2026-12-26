@@ -37,6 +37,7 @@ pub enum Ask {
     Names { ask: NamesAsk }
     Notices { ask: NoticesAsk }
     Overview { ask: OverviewAsk }
+    Owner { ask: monodrive.owner.Ask }
     Plans { ask: PlansAsk }
     Settings { ask: SettingsAsk }
     Sharing { ask: SharingAsk }

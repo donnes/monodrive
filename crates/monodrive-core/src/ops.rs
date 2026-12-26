@@ -13,7 +13,8 @@ pub mod rename;
 mod trash;
 
 pub use jobs::{Conflict, Done, Job, Kind as JobKind, State, Task, Transfer};
-pub use owner::{Client, Owner, run_owner};
+pub use owner::{Claim, Client, Heard, Post};
+pub use owner::{Owner, run_owner};
 pub use trash::{TrashItem, trash_items, trashes};
 
 use crate::Origin;
@@ -420,35 +421,18 @@ impl Step {
 
     /// Moves the item from `from` to its `done` (or `undone`) spot, unchecked.
     fn place(&mut self, from: &Path, done: bool) -> Result<PathBuf, String> {
-        // A folder's own share of its stamp is swapped after the move rather
-        // than walking what it holds again; anything else takes one lstat
-        // either way.
-        let before = self
-            .stamp
-            .holds_items()
-            .then(|| std::fs::symlink_metadata(from).ok())
-            .flatten();
         let to = match self.spot(done) {
-            Spot::Path(to) => {
-                disk::rename_new(from, to).map_err(|e| format!("{}: {e}", from.display()))?;
-                #[cfg(not(target_os = "macos"))]
-                if matches!(self.spot(!done), Spot::Trash(_)) {
-                    disk::forget_trashed(from);
-                }
-                to.clone()
-            }
-            Spot::Trash(_) => {
-                let landed = disk::trash(from)?;
-                *self.spot_mut(done) = Spot::Trash(Some(landed.clone()));
-                landed
-            }
+            Spot::Path(to) => Some(to.as_path()),
+            Spot::Trash(_) => None,
         };
-        self.applied = done;
-        let now = before.and_then(|before| Some((before, std::fs::symlink_metadata(&to).ok()?)));
-        match now {
-            Some((before, now)) => self.stamp = self.stamp.moved(&before, &now),
-            None => self.restamp(&to),
+        let from_trash = matches!(self.spot(!done), Spot::Trash(_));
+        let trashes = to.is_none();
+        let (to, stamp) = disk::shift(from, to, self.stamp, from_trash)?;
+        if trashes {
+            *self.spot_mut(done) = Spot::Trash(Some(to.clone()));
         }
+        self.applied = done;
+        self.stamp = stamp;
         Ok(to)
     }
 
@@ -1414,7 +1398,7 @@ fn plan_copies(copies: &Copies) -> Vec<(PathBuf, Result<Plan, String>)> {
 /// Whether `seen` opens for reading and, through what's open, is still the
 /// file and stamp it was. Read permission isn't in a stamp. A pipe put
 /// there can't block the owner, and a link isn't the copy.
-fn readable(seen: &Seen) -> bool {
+pub fn readable(seen: &Seen) -> bool {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
@@ -1814,7 +1798,7 @@ impl Make {
     clippy::disallowed_methods,
     reason = "Empty Trash is the one permanent erase, confirmed in the window"
 )]
-fn erase(path: &Path) -> Result<(), String> {
+pub fn erase(path: &Path) -> Result<(), String> {
     let folder = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
     let erased = if folder {
         std::fs::remove_dir_all(path)

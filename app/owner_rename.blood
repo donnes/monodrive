@@ -1,0 +1,205 @@
+namespace monodrive.owner
+
+/// Why a row won't be renamed, if it won't.
+@derive(Eq)
+enum NameState { Fine, Unchanged, Invalid(str), Collision(str) }
+
+/// An item of a batch rename, its new name, and whether it can take it.
+struct NameRow { path: str, name: str, state: NameState, found: Option<Found> }
+
+/// The new name `rule` makes for `old`, the item at `n` in the batch.
+priv fn Rule.apply(rule: Rule, old: str, n: u64, has_extension: bool) -> str {
+    let (stem, ext) = if has_extension { split_name(old) } else { (old.clone(), "") }
+    match rule {
+        .Replace { find, with, case_sensitive, extension } =>
+            if extension { replaced(old, find, with, case_sensitive) } else { "${replaced(stem, find, with, case_sensitive)}$ext" }
+        .Format { name, start, digits, place } => {
+            let number = "${std.u64.saturating_add(start, n)}"
+            // Any longer is too long a name anyway.
+            let width = std.num.min(digits, 255)
+            while number.len() < width { number = "0$number" }
+            let named = if name == "" { number } else if place == .After { "$name $number" } else { "$number $name" }
+            "$named$ext"
+        }
+        .Names { names } => if n < names.len() && names[n] != "" { names[n].clone() } else { old.clone() }
+    }
+}
+
+priv fn replaced(text: str, find: str, with: str, case_sensitive: bool) -> str {
+    if find == "" { return text.clone() }
+    if case_sensitive { return text.replace(find, with) }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        if matched(text, at, find) is .Some(end) {
+            out.push(with)
+            at = end
+        } else {
+            let next = after_char(text, at)
+            out.push(text[at..next])
+            at = next
+        }
+    }
+    out
+}
+
+/// Where the character at `at` ends.
+priv fn after_char(text: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < text.len() && text.byte(end) & 0xC0u8 == 0x80u8 { end += 1 }
+    end
+}
+
+/// Where `find` ends in `text` if it starts at `at`, whatever their case.
+priv fn matched(text: str, at: u64, find: str) -> Option<u64> {
+    let here = at
+    let there: u64 = 0
+    while there < find.len() {
+        if here >= text.len() { return .None }
+        let (a, b) = (after_char(text, here), after_char(find, there))
+        if std.text.lower(text[here..a]) != std.text.lower(find[there..b]) { return .None }
+        here = a
+        there = b
+    }
+    .Some(here)
+}
+
+/// Every item's new name and whether it can take it, in the batch's order.
+/// Reads the disk and changes nothing. New names collide as APFS compares them:
+/// whatever their Unicode normalization, and their case where the volume
+/// ignores it.
+fn name_plan(paths: Vec<str>, rule: Rule) -> Vec<NameRow> needs { monodrive.core.Core } fails { Refused } {
+    let rows = named_rows(paths, rule)?
+    if rule is .Names { names } && names.len() != paths.len() {
+        // Names matched to the wrong items would rename them wrongly.
+        for row in mut rows { row.state = .Invalid("${names.len()} names were given for ${paths.len()} items.") }
+    }
+    let renamed: Set<str> = Set.new()
+    for row in rows { if row.state == .Fine { renamed.insert(plain(row.path)) } }
+    let first: Map<FileId, u64> = Map.new()
+    for i in 0..rows.len() {
+        let found = rows[i].found ?? { continue }
+        let earlier = first.lookup(found.id) ?? i
+        first.insert(found.id, earlier)
+        if rows[i].state != .Fine { continue }
+        if earlier != i { rows[i].state = .Invalid("It's listed twice."); continue }
+        let up = folder_of(plain(rows[i].path))
+        while up is .Some(outer) {
+            if renamed.contains(outer) { rows[i].state = .Invalid("It's inside $outer, which is renamed too."); break }
+            up = folder_of(outer)
+        }
+    }
+    refuse_taken_twice(mut rows)?
+    refuse_occupied(mut rows, first)?
+    rows
+}
+
+priv fn named_rows(paths: Vec<str>, rule: Rule) -> Vec<NameRow> needs { monodrive.core.Core } fails { Refused } {
+    let looked: Vec<Looked> = answer(.Look { paths: paths.clone() })?
+    let rows: Vec<NameRow> = []
+    let names: Vec<str> = []
+    for n in 0..paths.len() {
+        let path = paths[n]
+        let one = looked[n]
+        let old = name_of(path)
+        let row = NameRow { path: path.clone(), name: old.clone(), state: .Fine, found: .None }
+        if !path.starts_with("/") { row.state = .Invalid("Paths must be absolute.") } else {
+            match one.found {
+                .Err(why) => { row.state = .Invalid(why.clone()) }
+                .Ok(found) => {
+                    row.found = .Some(found)
+                    if old == "" { row.state = .Invalid("Its name can't be read as text.") } else {
+                        row.name = rule.apply(old, n, !one.folder || one.package)
+                        if row.name == old { row.state = .Unchanged }
+                    }
+                }
+            }
+        }
+        names.push(row.name.clone())
+        rows.push(move row)
+    }
+    let problems = try { monodrive.core.name_problems(names)? } catch { _ => fail Refused { why: "Monodrive couldn’t check the names." } }
+    for i in 0..rows.len() { if rows[i].state == .Fine && problems[i] is .Some(why) { rows[i].state = .Invalid(why.clone()) } }
+    rows
+}
+
+/// Refuses a row whose new name an earlier one takes.
+priv fn refuse_taken_twice(mut rows: Vec<NameRow>) needs { monodrive.core.Core } fails { Refused } {
+    let ignores: Map<str, bool> = Map.new()
+    let names: Vec<monodrive.core.Pair<str, bool>> = []
+    let at: Vec<u64> = []
+    for i in 0..rows.len() {
+        if rows[i].state != .Fine { continue }
+        let folder = folder_of(plain(rows[i].path)) ?? "/"
+        let folded = ignores.lookup(folder) ?? answer(.IgnoresCase { path: folder.clone() })?
+        ignores.insert(folder, folded)
+        names.push(monodrive.core.Pair { a: rows[i].name.clone(), b: folded })
+        at.push(i)
+    }
+    if names.is_empty() { return }
+    let keys: Vec<str> = answer(.NameKeys { names })?
+    let taken: Map<str, u64> = Map.new()
+    for n in 0..at.len() {
+        let i = at[n]
+        let place = "${folder_of(plain(rows[i].path)) ?? "/"}/${keys[n]}"
+        if taken.lookup(place) is .Some(other) {
+            rows[i].state = .Collision("${rows[i].name} is also the new name of ${rows[other].path}.")
+        } else { taken.insert(place, i) }
+    }
+}
+
+/// Refuses a row whose new name an item outside the batch has, or one in it
+/// that keeps its name, which can leave another stuck in turn.
+priv fn refuse_occupied(mut rows: Vec<NameRow>, first: Map<FileId, u64>) needs { monodrive.core.Core } fails { Refused } {
+    let places: Vec<str> = []
+    for row in rows { places.push(beside(row.path, row.name)) }
+    let there: Vec<Try<FileId>> = answer(.Ids { paths: places })?
+    loop {
+        let stuck: Vec<u64> = []
+        for i in 0..rows.len() {
+            if rows[i].state != .Fine { continue }
+            let id = if there[i] is .Ok(id) { id } else { continue }
+            let leaving = first.lookup(id) is .Some(j) && rows[j].state == .Fine
+            let itself = rows[i].found is .Some(found) && found.id == id
+            if !itself && !leaving { stuck.push(i) }
+        }
+        if stuck.is_empty() { return }
+        for i in stuck { rows[i].state = .Collision("${rows[i].name} already exists.") }
+    }
+}
+
+/// What a plan was worked out from and came to. A batch only runs if it works
+/// out the same.
+fn fingerprint(rows: Vec<NameRow>) -> Vec<Planned> {
+    let seen: Vec<Planned> = []
+    for row in rows { seen.push(Planned { path: row.path.clone(), found: row.found, name: row.name.clone(), ok: row.state == .Fine }) }
+    seen
+}
+
+/// The path and why it won't be renamed.
+fn NameRow.problem(row: NameRow) -> str {
+    match row.state {
+        .Invalid(why) | .Collision(why) => "${row.path}: $why"
+        .Fine | .Unchanged => "${row.path}: "
+    }
+}
+
+/// Refuses unless the plan works out as it did for `preview`.
+fn refuse_stale(rows: Vec<NameRow>, preview: Vec<Planned>) fails { Refused } {
+    let now = fingerprint(rows)
+    if now == preview { return }
+    let same = now.len() == preview.len()
+    for i in 0..std.num.min(now.len(), preview.len()) { if !same_path(now[i].path, preview[i].path) { same = false } }
+    if !same { fail Refused { why: "Nothing was renamed: these aren't the items previewed." } }
+    let changed: Vec<str> = []
+    for i in 0..rows.len() {
+        if now[i] == preview[i] { continue }
+        let row = rows[i]
+        let then = preview[i]
+        changed.push(if row.found != then.found { "${row.path}: changed since the preview." }
+            else if row.name != then.name { "${row.path}: would be named ${row.name}, not ${then.name} as previewed." }
+            else if row.state == .Fine { "${row.path}: can be renamed now." }
+            else { row.problem() })
+    }
+    fail Refused { why: "Nothing was renamed, since the preview is out of date:\n${std.text.join(changed, "\n")}" }
+}

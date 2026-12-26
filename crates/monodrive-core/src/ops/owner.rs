@@ -64,30 +64,41 @@ enum Message {
     Origins { paths: Vec<PathBuf> },
 }
 
-pub struct Owner {
-    shared: Arc<Shared>,
-    /// User commands' runs, which aren't file operations: nothing journals
-    /// or undoes them.
-    runs: Arc<Runs>,
-    paths: Paths,
-    /// Readable when a job ends.
+/// The owner's end of its clients' connections, whoever answers them.
+pub struct Post {
+    /// Readable once `wake` is written to.
     woken: UnixStream,
+    wake: UnixStream,
     listener: UnixListener,
     socket: PathBuf,
+    clients: Vec<(u64, BufReader<UnixStream>)>,
+    accepted: u64,
+    /// Clients whose next line has arrived.
+    waiting: Vec<u64>,
     _lock: crate::disk::Lock,
 }
 
-impl Owner {
-    /// Takes ownership of `paths.state`, settles what the last owner left
-    /// unfinished, and listens. Fails while another owner has it.
-    pub fn bind(paths: Paths) -> Result<Self, String> {
-        Self::bind_with(paths, ssh::connector())
-    }
+/// What `Post::next` waited for.
+pub enum Heard {
+    Line {
+        client: u64,
+        line: String,
+    },
+    Woken,
+    /// The last client left, or none came.
+    Alone,
+}
 
-    /// `bind`, with remote jobs reaching their sources through `connector`.
-    pub fn bind_with(paths: Paths, connector: Connector) -> Result<Self, String> {
-        let dir = paths.state.clone();
-        private_dir(&dir)?;
+/// The one owner's hold on its folder, before clients can reach it.
+pub struct Claim {
+    dir: PathBuf,
+    lock: crate::disk::Lock,
+}
+
+impl Claim {
+    /// Fails while another owner has `dir`.
+    pub fn new(dir: &Path) -> Result<Self, String> {
+        private_dir(dir)?;
         let lock = try_lock(&dir.join(LOCK)).map_err(|e| {
             if e.kind() == io::ErrorKind::WouldBlock {
                 format!("Another Monodrive owner is running for {}.", dir.display())
@@ -95,8 +106,14 @@ impl Owner {
                 format!("{}: {e}", dir.join(LOCK).display())
             }
         })?;
-        let engine = Engine::open(paths.clone())?;
-        let socket = dir.join(SOCKET);
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            lock,
+        })
+    }
+
+    pub fn listen(self) -> Result<Post, String> {
+        let socket = self.dir.join(SOCKET);
         let fail = |e: io::Error| format!("{}: {e}", socket.display());
         if socket.exists() {
             // Left by an owner that crashed; with the lock held, nobody
@@ -111,14 +128,147 @@ impl Owner {
         listener.set_nonblocking(true).map_err(fail)?;
         let (woken, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
         woken.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(Self {
-            runs: Runs::new(wake.try_clone().ok()),
-            shared: Shared::with_connector(engine, Some(wake), connector),
-            paths,
+        Ok(Post {
             woken,
+            wake,
             listener,
             socket,
-            _lock: lock,
+            clients: Vec::new(),
+            accepted: 0,
+            waiting: Vec::new(),
+            _lock: self.lock,
+        })
+    }
+}
+
+impl Post {
+    /// What wakes `next` when written to.
+    pub fn waker(&self) -> Option<UnixStream> {
+        self.wake.try_clone().ok()
+    }
+
+    /// The next request line, in no order among clients. Never `Alone` while
+    /// `busy`; then it says `Woken` once the waker is written to.
+    pub fn next(&mut self, busy: bool) -> io::Result<Heard> {
+        loop {
+            while let Some(client) = self.waiting.pop() {
+                if let Some(line) = self.read(client) {
+                    return Ok(Heard::Line { client, line });
+                }
+            }
+            let timeout = match (self.clients.is_empty(), self.accepted > 0, busy) {
+                (true, true, false) => return Ok(Heard::Alone),
+                (true, false, false) => FIRST_CLIENT_MS,
+                _ => -1,
+            };
+            let sockets: Vec<_> = [raw(&self.listener), raw(&self.woken)]
+                .into_iter()
+                .chain(self.clients.iter().map(|(_, client)| raw(client.get_ref())))
+                .collect();
+            let fds = match readable(&sockets, timeout) {
+                Ok(Some(fds)) => fds,
+                Ok(None) => return Ok(Heard::Alone),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            let ready = self.clients.iter().zip(&fds[2..]);
+            self.waiting = ready
+                .filter(|(_, ready)| **ready)
+                .map(|((id, _), _)| *id)
+                .collect();
+            if fds[0] {
+                self.accept()?;
+            }
+            if fds[1] {
+                let mut drained = [0; 64];
+                while io::Read::read(&mut self.woken, &mut drained).is_ok_and(|n| n > 0) {}
+                return Ok(Heard::Woken);
+            }
+        }
+    }
+
+    pub fn reply(&mut self, client: u64, mut line: String) {
+        line.push('\n');
+        let sent = self
+            .clients
+            .iter_mut()
+            .find(|(id, _)| *id == client)
+            .is_some_and(|(_, to)| to.get_mut().write_all(line.as_bytes()).is_ok());
+        if !sent {
+            self.forget(client);
+        }
+    }
+
+    fn forget(&mut self, client: u64) {
+        self.clients.retain(|(id, _)| *id != client);
+    }
+
+    /// A client's line, or `None` once it has gone.
+    fn read(&mut self, client: u64) -> Option<String> {
+        let mut line = String::new();
+        let (_, from) = self.clients.iter_mut().find(|(id, _)| *id == client)?;
+        match from.read_line(&mut line) {
+            Ok(0) | Err(_) => {
+                self.forget(client);
+                None
+            }
+            Ok(_) => Some(line),
+        }
+    }
+
+    fn accept(&mut self) -> io::Result<()> {
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if let Some(client) = accepted(stream) {
+                        self.accepted += 1;
+                        self.clients.push((self.accepted, client));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for Post {
+    /// Before the lock goes, so the next owner never finds a live socket.
+    fn drop(&mut self) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the socket is the owner's own, not the user's file"
+        )]
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+pub struct Owner {
+    shared: Arc<Shared>,
+    /// User commands' runs, which aren't file operations: nothing journals
+    /// or undoes them.
+    runs: Arc<Runs>,
+    paths: Paths,
+    post: Post,
+}
+
+impl Owner {
+    /// Takes ownership of `paths.state`, settles what the last owner left
+    /// unfinished, and listens. Fails while another owner has it.
+    pub fn bind(paths: Paths) -> Result<Self, String> {
+        Self::bind_with(paths, ssh::connector())
+    }
+
+    /// `bind`, with remote jobs reaching their sources through `connector`.
+    pub fn bind_with(paths: Paths, connector: Connector) -> Result<Self, String> {
+        let claim = Claim::new(&paths.state)?;
+        let engine = Engine::open(paths.clone())?;
+        let post = claim.listen()?;
+        Ok(Self {
+            runs: Runs::new(post.waker()),
+            shared: Shared::with_connector(engine, post.waker(), connector),
+            paths,
+            post,
         })
     }
 
@@ -126,60 +276,21 @@ impl Owner {
     /// none comes. Requests are answered one at a time; copies and moves run
     /// as jobs on their own threads, so status keeps coming meanwhile.
     pub fn serve(mut self) -> io::Result<()> {
-        let mut clients: Vec<BufReader<UnixStream>> = Vec::new();
-        let mut served = false;
         loop {
             let busy = self.shared.lock().busy() || self.runs.busy();
-            let timeout = match (clients.is_empty(), served, busy) {
-                (true, true, false) => return Ok(()),
-                (true, false, false) => FIRST_CLIENT_MS,
-                _ => -1,
-            };
-            let sockets: Vec<_> = [raw(&self.listener), raw(&self.woken)]
-                .into_iter()
-                .chain(clients.iter().map(|client| raw(client.get_ref())))
-                .collect();
-            let fds = match readable(&sockets, timeout) {
-                Ok(Some(fds)) => fds,
-                Ok(None) => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            if fds[1] {
-                let mut drained = [0; 64];
-                while io::Read::read(&mut self.woken, &mut drained).is_ok_and(|n| n > 0) {}
-            }
-            // From the end, so dropping a client keeps the others' places.
-            for at in (0..clients.len()).rev() {
-                if fds[at + 2] && !self.answer(&mut clients[at]) {
-                    clients.swap_remove(at);
-                }
-            }
-            if fds[0] {
-                loop {
-                    match self.listener.accept() {
-                        Ok((stream, _)) => {
-                            if let Some(client) = accepted(stream) {
-                                clients.push(client);
-                                served = true;
-                            }
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(e) => return Err(e),
-                    }
-                }
+            match self.post.next(busy)? {
+                Heard::Line { client, line } => match self.answer(&line) {
+                    Some(reply) => self.post.reply(client, reply),
+                    None => self.post.forget(client),
+                },
+                Heard::Woken => {}
+                Heard::Alone => return Ok(()),
             }
         }
     }
 
-    /// Reads one request and replies. False once the client has gone.
-    fn answer(&mut self, client: &mut BufReader<UnixStream>) -> bool {
-        let mut line = String::new();
-        match client.read_line(&mut line) {
-            Ok(0) | Err(_) => return false,
-            Ok(_) => {}
-        }
-        let reply = match serde_json::from_str::<Message>(&line) {
+    fn answer(&self, line: &str) -> Option<String> {
+        let reply = match serde_json::from_str::<Message>(line) {
             Ok(Message::Submit(submission)) => {
                 let outcome = self.shared.lock().submit(submission);
                 jobs::start(&self.shared);
@@ -201,15 +312,9 @@ impl Owner {
                 "Monodrive couldn't read the request: {e}"
             ))),
         };
-        let Ok(mut reply) = reply else {
-            return false;
-        };
-        reply.push('\n');
-        client.get_mut().write_all(reply.as_bytes()).is_ok()
+        reply.ok()
     }
-}
 
-impl Owner {
     /// Starts a run of the command saved as `name`, planned again here from
     /// what's saved, so nobody runs a definition that isn't.
     fn run_command(
@@ -228,17 +333,6 @@ impl Owner {
         let store = self.paths.places();
         let plan = user_commands::preview(&store.command(name)?, paths)?;
         self.runs.start(id, origin, plan)
-    }
-}
-
-impl Drop for Owner {
-    /// Before the lock goes, so the next owner never finds a live socket.
-    fn drop(&mut self) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the socket is the owner's own, not the user's file"
-        )]
-        let _ = std::fs::remove_file(&self.socket);
     }
 }
 
@@ -488,6 +582,12 @@ impl Client {
             .map_err(|e| format!("Monodrive's file operations aren't reachable: {e}"))?;
         serde_json::from_str::<Result<T, String>>(&reply)
             .map_err(|e| format!("Monodrive's file operations replied oddly: {e}"))?
+    }
+
+    /// Sends one line as it is and returns the owner's.
+    #[cfg(feature = "test-support")]
+    pub fn relay(&mut self, line: &str) -> io::Result<String> {
+        self.send(&format!("{line}\n"))
     }
 
     fn send(&mut self, line: &str) -> io::Result<String> {

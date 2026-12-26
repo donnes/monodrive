@@ -1,0 +1,135 @@
+namespace monodrive.owner
+
+/// What a client asks, one JSON line each, as core's `Client` writes it.
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+priv enum Message {
+    /// Answered with the outcome.
+    Submit { @std.Json(flatten: true) submission: Submission }
+    Jobs
+    /// Runs the saved command `name` on `paths`, answered with the run's id.
+    /// The same `id` again returns that run instead of starting another.
+    RunCommand { id: str, origin: monodrive.core.Origin, name: str, paths: Vec<str> }
+    Runs
+    CancelRun { run: u64 }
+    /// Where each of these items in the Trash came from, if Monodrive knows.
+    Origins { paths: Vec<str> }
+}
+
+/// What the owner waits for.
+@derive(std.Json)
+priv enum Arrival {
+    Line { client: u64, line: str }
+    Woken
+    /// The last client left, or none came.
+    Alone
+}
+
+/// `monodrive ops`: the one process that changes files, for the window and
+/// every agent's server. The first client that needs it starts it. Prints
+/// `ready` once clients can connect, or why it can't run.
+fn run() -> u8 needs { monodrive.core.Calls, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    monodrive.core.Calls.threads(RUNNING + 2)
+    let desk = monodrive.core.Calls.open()
+    monodrive.core.Calls.begin(desk, 1)
+    let status = provide { monodrive.core.Native(desk, 1) } {
+        try {
+            let user = try { monodrive.core.mcp_paths()? } catch { _ => fail Refused { why: "No home folder." } }
+            serve(Paths { state: user.state, settings: user.settings, trash: user.trash, home: std.sys.Env.var("HOME") ?? "" }) { => say("ready") }?
+            0u8
+        } catch { Refused { why } => { say(why); 1 } }
+    }
+    monodrive.core.Calls.close(desk)
+    status
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Takes ownership of `paths.state`, settles what the last owner left
+/// unfinished, and answers clients until the last one leaves and no job is
+/// going, or none comes. Requests are answered one at a time; jobs run on
+/// threads of their own, so status keeps coming meanwhile.
+fn serve(paths: Paths, ready: () -> () from { ready }) needs { monodrive.core.Core, std.sys.Clock, std.tasks.Tasks } fails { Refused } {
+    let _ = call(.Claim { state: paths.state.clone() })?
+    let opened = Engine.open(paths)?
+    let _ = call(.Listen)?
+    ready()
+    let engine = std.sync.Mutex.new(move opened)
+    let work = std.sync.Channel.new<u64>(0)
+    let ended: Try<bool> = scope {
+        let first = fork { work_through(engine, work) }
+        let second = fork { work_through(engine, work) }
+        let ended: Try<bool> = try { answer_all(engine, work, paths)?; .Ok(true) } catch { Refused { why } => .Err(why) }
+        std.sync.Channel.close(work)
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move second)
+        ended
+    }
+    std.sync.Channel.release(move work)
+    let _ = std.sync.Mutex.into_inner(move engine)
+    let _ = call(.Close)?
+    if ended is .Err(why) { fail Refused { why: why.clone() } }
+}
+
+/// Runs jobs as they're started, one at a time.
+priv fn work_through(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>) needs { monodrive.core.Core, std.sys.Clock } {
+    loop {
+        let op = try { work.recv()? } catch { std.sync.ChannelClosed => return }
+        run_job(engine, op)
+        try { let _ = call(.ReleaseServers)?; let _ = call(.Wake)? } catch { Refused { .. } => {} }
+    }
+}
+
+priv fn answer_all(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>, paths: Paths) needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+    loop {
+        let busy = engine.with { mut e =>
+            while e.begin_next() is .Some(op) { let _ = work.try_send(op) }
+            e.busy()
+        }
+        match answer<Arrival>(.Next { busy: busy || known(.RunsBusy, false) })? {
+            .Line { client, line } => { let _ = call(.Reply { client, line: reply(engine, line, paths) })? }
+            .Woken => {}
+            .Alone => return
+        }
+    }
+}
+
+/// The owner's answer to one line, as a JSON line.
+fn reply(engine: std.sync.Mutex<Engine>, line: str, paths: Paths) -> str needs { monodrive.core.Core, std.sys.Clock } {
+    let message: Message = try { std.json.decode(line)? } catch {
+        std.json.Bad { at, expected, .. } => return refused_line("Monodrive couldn't read the request: expected $expected at column ${at + 1}")
+    }
+    try {
+        match message {
+            .Submit { submission } => said(engine.with { mut e => e.submit(submission)? })
+            .Jobs => said(engine.with { mut e => e.public_jobs() })
+            .Origins { paths } => said(engine.with { mut e => e.origins(paths) })
+            .RunCommand { id, origin, name, paths: items } => said(run_command(id, origin, name, items, paths)?)
+            .Runs => "{\"Ok\":${std.text.from_utf8(call(.Runs)?) ?? "[]"}}"
+            .CancelRun { run } => { let _ = call(.CancelRun { run })?; "{\"Ok\":null}" }
+        }
+    } catch { Refused { why } => refused_line(why) }
+}
+
+priv fn said<T: std.Json>(value: T) -> str { "{\"Ok\":${std.json.encode(value)}}" }
+
+priv fn refused_line(why: str) -> str { "{\"Err\":${std.json.encode(why)}}" }
+
+/// Starts a run of the command saved as `name`, planned again here from what's
+/// saved, so nobody runs a definition that isn't.
+priv fn run_command(id: str, origin: monodrive.core.Origin, name: str, items: Vec<str>, paths: Paths) -> u64 needs { monodrive.core.Core } fails { Refused } {
+    if origin is .Agent { .. } && !agents_change_files(paths.settings) {
+        fail Refused { why: "Agents can't run commands: Let agents change files is off in Monodrive's Agents settings." }
+    }
+    let plan = try { monodrive.core.preview_command(monodrive.core.saved_command(paths.store(), name)?, items, paths.home)? } catch {
+        monodrive.core.Failure.Said(why) => fail Refused { why }
+        monodrive.core.Failure.Cancelled => fail Refused { why: "Monodrive’s file operations stopped." }
+    }
+    let invocations: Vec<InvokedOne> = []
+    for one in plan.invocations { invocations.push(InvokedOne { argv: one.argv.clone(), cwd: one.cwd.clone() }) }
+    answer(.StartRun { id: id.clone(), origin: origin.clone(), plan: Invoked {
+        name: plan.name, invocations, env: plan.env, timeout_seconds: plan.timeout_seconds, output_limit: plan.output_limit
+    } })?
+}

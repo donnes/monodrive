@@ -1,0 +1,19 @@
+namespace monodrive.owner
+
+struct Counted { n: u64 }
+
+fn bump(m: std.sync.Mutex<Counted>, fails_now: bool) fails { Refused } {
+    m.with { mut c =>
+        c.n += 1
+        if fails_now { fail Refused { why: "no" } }
+        c.n += 10
+    }
+}
+
+test "a failure under the lock keeps what changed and lets go of it" {
+    let m = std.sync.Mutex.new(Counted { n: 0 })
+    let why = try { bump(m, true)?; "" } catch { Refused { why } => why }
+    let second = try { bump(m, false)?; true } catch { Refused { .. } => false }
+    let left = std.sync.Mutex.into_inner(move m)
+    assert why == "no" && second && left.n == 12
+}
