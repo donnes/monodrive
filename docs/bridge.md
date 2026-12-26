@@ -1,18 +1,15 @@
 # Between Blood and core
 
-Page logic is Blood: view shapes, wording, sorting, grouping and the order of
-steps. `monodrive-core` reads the disk, runs Git and changes files. Listing,
-search, the sidebar, servers, Overview, Worktrees, Find Duplicates, Organize
-Folder, Batch Rename, Empty Trash, archives, Settings, onboarding, updates, file
-changes, Activity, sharing and Markdown work this way, and so do the operation
-owner and every MCP tool; the rest of `crates/monodrive-desktop` moves over one
-file at a time.
+What Monodrive decides is Blood: every page, the operation owner, the MCP server,
+Git and worktrees, places, saved commands, SFTP, LocalSend, archives, folder
+scans, edits, previews, and Linux's desktop integration. Rust makes the calls
+Blood can't: the system's, fsearch's, codecs, TLS, image and video frames, and
+AppKit. It answers one call at a time and decides nothing.
 
-Core's own logic moves behind the same calls, one area at a time. The Overview,
-the MCP server and its tools, the search language, the operation owner, and the
-rules for duplicates, organizing, worktrees and suggested names are
-Blood; GPUI's app, and so Windows, still runs their Rust, which core's `rules`
-feature holds. `monodrive-desktop` builds core without it.
+GPUI's app, and so Windows, still runs the Rust that Blood took over, which
+core's `rules` feature holds. `monodrive-desktop` builds core without it, and
+`scripts/check blood` fails when anything turns it on.
+`scripts/blood-tools/share` says how much of the Blood app's own code is Blood.
 
 A request goes from the window to a lane, a Blood task of its own, through
 `Lanes.send`. The lane runs `answer`, plain code that may block, and posts
@@ -31,11 +28,14 @@ thread waits, decodes or shapes what grows with the user's files.
   whose findings so far are worth showing takes `Run::scan`'s progress instead:
   `core.Calls.stop` ends it early, and its answer still arrives.
 - **Changing files.** An ask that leads to a change holds the finished
-  `ops::Request` in Rust under the request's id and answers with what to show.
-  `Confirm` carries out that copy, which the window never gets to send back. Where Blood
-  decides what the request does, core still holds what it goes by: a cleanup or
-  Organize names files by their places in the scan or list core read, and core
-  adds their stamps as they were then.
+  `owner.Request` under the request's id (`core.hold`) and answers with what to
+  show. `Confirm` carries out that copy, which the window never gets to send back.
+- **Running a program.** `core_proc.blood` starts, reads, signals and reaps one.
+  Git, SSH and saved commands go through it, and Blood decides what they mean.
+- **Linux.** `core.native` asks `core_linux.blood` first, which answers what
+  Linux needs from files, D-Bus and Wayland; Rust there only makes those calls.
+- **State lanes share.** What outlives one request, such as open SFTP
+  connections, sits in `LaneMemory`. LocalSend's is an actor on a lane of its own.
 - **What crosses.** JSON, or a frame of bytes where a reply is large. A folder
   crosses as `Listing`'s packed rows, sorted and grouped by core, and Blood
   words a row's kind and date only when it draws it. A pair is
@@ -65,13 +65,12 @@ more in `THREADS`: a call into core keeps its thread from Blood's pool.
 ## MCP
 
 `monodrive mcp` runs `serve_mcp` over a desk with no window. Blood speaks the
-protocol and answers every tool. `Session` in core keeps what they share: the
-index, connections, the client of the operation owner and the plans of dry runs.
-Blood asks it for what a tool needs of that, as the Overview asks which servers
-are open.
+protocol and answers every tool, and `McpSession` keeps what they share:
+connections, the plans of dry runs and who the agent is. `core.local_paths` says
+which paths a tool may take. Rust keeps the session's index, which its first
+search starts, and the folder `list_dir` last read, so paging lists it once.
 
-A dry run in Blood holds its change as a window's review does, then
-`core.keep_plan` moves it to the session's plans and gives its token, and
+A dry run keeps its change in the session's plans under a token, and
 `OwnTool.confirm` carries it out once.
 
 To add a tool: write its arguments and reply as structs that derive `Shaped`,

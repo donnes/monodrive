@@ -1,7 +1,5 @@
 #[cfg(target_os = "linux")]
 use crate::chooser;
-#[cfg(target_os = "macos")]
-use crate::file_icons;
 use crate::{bridge::media, details, drag, onboarding, settings};
 #[cfg(target_os = "macos")]
 use crate::{file_icons, sharing};

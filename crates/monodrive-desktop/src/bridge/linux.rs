@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Deserialize)]
@@ -466,7 +466,7 @@ fn run_thumbnailer(
         disk::exited(pid);
         let _ = send.send(());
     });
-    let began = Instant::now();
+    let began = std::time::Instant::now();
     let status = loop {
         if exited.recv_timeout(CHECK).is_ok() {
             break child.wait().map_err(|e| e.to_string())?;
@@ -906,7 +906,6 @@ impl Ask {
             Self::HyprSocket { path, message } => {
                 use std::io::{Read as _, Write as _};
                 use std::os::unix::net::UnixStream;
-                use std::time::Duration;
                 let reply = (|| -> Result<String, String> {
                     let mut sock = UnixStream::connect(&path).map_err(|e| e.to_string())?;
                     sock.set_read_timeout(Some(Duration::from_secs(1)))

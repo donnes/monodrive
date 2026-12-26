@@ -227,6 +227,7 @@ fn space_used(mount: &str) -> Option<u64> {
 }
 
 /// Finder ejects any volume but the startup disk's.
+#[cfg(feature = "rules")]
 pub(crate) const FIXED_DISKS_EJECT: bool = true;
 
 /// Unmounts `volume`, with its whole disk when `ejected_with` says so.

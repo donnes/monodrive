@@ -15,6 +15,10 @@ pub(crate) struct Watch {
     queue: Retained<NSOperationQueue>,
 }
 
+// SAFETY: `observer` is an opaque token that is only retained, released and
+// given back to the notification center, all of which work from any thread.
+unsafe impl Send for Watch {}
+
 pub(crate) fn watch(changed: impl Fn(bool) + Send + Sync + 'static) -> io::Result<Watch> {
     let emitter = Arc::new(Emitter::new(changed));
     let queue = NSOperationQueue::new();
