@@ -21,7 +21,7 @@ fn a_reviewed_removal_is_held_with_its_risk_under_the_requests_id() {
     let desk = desk();
     let hold = |with_folder: bool| {
         serde_json::to_vec(&serde_json::json!({
-            "Worktrees": {
+            "Plans": {
                 "ask": {
                     "HoldRemoval": {
                         "repo": "/tmp/app/.git",

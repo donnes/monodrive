@@ -29,7 +29,7 @@ priv enum Arrival {
 /// every agent's server. The first client that needs it starts it. Prints
 /// `ready` once clients can connect, or why it can't run.
 fn run() -> u8 needs { monodrive.core.Calls, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
-    monodrive.core.Calls.threads(RUNNING + 2)
+    monodrive.core.Calls.threads(RUNNING + CMD_MAX_RUNNING + 4)
     let desk = monodrive.core.Calls.open()
     monodrive.core.Calls.begin(desk, 1)
     let status = provide { monodrive.core.Native(desk, 1) } {
@@ -57,17 +57,38 @@ fn serve(paths: Paths, ready: () -> () from { ready }) needs { monodrive.core.Co
     let _ = call(.Listen)?
     ready()
     let engine = std.sync.Mutex.new(move opened)
+    let runs = std.sync.Mutex.new(RunsState.new())
     let work = std.sync.Channel.new<u64>(0)
+    let cmd_work = std.sync.Channel.unbounded<u64>()
     let ended: Try<bool> = scope {
         let first = fork { work_through(engine, work) }
         let second = fork { work_through(engine, work) }
-        let ended: Try<bool> = try { answer_all(engine, work, paths)?; .Ok(true) } catch { Refused { why } => .Err(why) }
+        let c1 = fork { run_through(runs, cmd_work) }
+        let c2 = fork { run_through(runs, cmd_work) }
+        let c3 = fork { run_through(runs, cmd_work) }
+        let c4 = fork { run_through(runs, cmd_work) }
+        let c5 = fork { run_through(runs, cmd_work) }
+        let c6 = fork { run_through(runs, cmd_work) }
+        let c7 = fork { run_through(runs, cmd_work) }
+        let c8 = fork { run_through(runs, cmd_work) }
+        let ended: Try<bool> = try { answer_all(engine, runs, work, cmd_work, paths)?; .Ok(true) } catch { Refused { why } => .Err(why) }
         std.sync.Channel.close(work)
+        std.sync.Channel.close(cmd_work)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move second)
+        std.tasks.Task.join_ok(move c1)
+        std.tasks.Task.join_ok(move c2)
+        std.tasks.Task.join_ok(move c3)
+        std.tasks.Task.join_ok(move c4)
+        std.tasks.Task.join_ok(move c5)
+        std.tasks.Task.join_ok(move c6)
+        std.tasks.Task.join_ok(move c7)
+        std.tasks.Task.join_ok(move c8)
         ended
     }
     std.sync.Channel.release(move work)
+    std.sync.Channel.release(move cmd_work)
+    let _ = std.sync.Mutex.into_inner(move runs)
     let _ = std.sync.Mutex.into_inner(move engine)
     let _ = call(.Close)?
     if ended is .Err(why) { fail Refused { why: why.clone() } }
@@ -83,14 +104,29 @@ priv fn work_through(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>
     }
 }
 
-priv fn answer_all(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>, paths: Paths) needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
+/// Runs saved commands as they're started, up to `CMD_MAX_RUNNING` at once.
+fn run_through(runs: std.sync.Mutex<RunsState>, work: std.sync.Channel<u64>) needs { monodrive.core.Core, std.sys.Clock } {
+    loop {
+        let run_id = try { work.recv()? } catch { std.sync.ChannelClosed => return }
+        execute_run(runs, run_id)
+    }
+}
+
+priv fn answer_all(
+    engine: std.sync.Mutex<Engine>,
+    runs: std.sync.Mutex<RunsState>,
+    work: std.sync.Channel<u64>,
+    cmd_work: std.sync.Channel<u64>,
+    paths: Paths,
+) needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
     loop {
         let busy = engine.with { mut e =>
             while e.begin_next() is .Some(op) { let _ = work.try_send(op) }
             e.busy()
         }
-        match answer<Arrival>(.Next { busy: busy || known(.RunsBusy, false) })? {
-            .Line { client, line } => { let _ = call(.Reply { client, line: reply(engine, line, paths) })? }
+        let running_cmds = runs.with { r => r.busy() }
+        match answer<Arrival>(.Next { busy: busy || running_cmds })? {
+            .Line { client, line } => { let _ = call(.Reply { client, line: reply(engine, runs, cmd_work, line, paths) })? }
             .Woken => {}
             .Alone => return
         }
@@ -98,7 +134,13 @@ priv fn answer_all(engine: std.sync.Mutex<Engine>, work: std.sync.Channel<u64>, 
 }
 
 /// The owner's answer to one line, as a JSON line.
-fn reply(engine: std.sync.Mutex<Engine>, line: str, paths: Paths) -> str needs { monodrive.core.Core, std.sys.Clock } {
+fn reply(
+    engine: std.sync.Mutex<Engine>,
+    runs: std.sync.Mutex<RunsState>,
+    cmd_work: std.sync.Channel<u64>,
+    line: str,
+    paths: Paths,
+) -> str needs { monodrive.core.Core, std.sys.Clock } {
     let message: Message = try { std.json.decode(line)? } catch {
         std.json.Bad { at, expected, .. } => return refused_line("Monodrive couldn't read the request: expected $expected at column ${at + 1}")
     }
@@ -107,9 +149,16 @@ fn reply(engine: std.sync.Mutex<Engine>, line: str, paths: Paths) -> str needs {
             .Submit { submission } => said(engine.with { mut e => e.submit(submission)? })
             .Jobs => said(engine.with { mut e => e.public_jobs() })
             .Origins { paths } => said(engine.with { mut e => e.origins(paths) })
-            .RunCommand { id, origin, name, paths: items } => said(run_command(id, origin, name, items, paths)?)
-            .Runs => "{\"Ok\":${std.text.from_utf8(call(.Runs)?) ?? "[]"}}"
-            .CancelRun { run } => { let _ = call(.CancelRun { run })?; "{\"Ok\":null}" }
+            .RunCommand { id, origin, name, paths: items } => said(run_command(runs, cmd_work, id, origin, name, items, paths)?)
+            .Runs => {
+                let now_ns = now_ms_ns()
+                "{\"Ok\":${runs.with { r => r.list_json(now_ns) }}}"
+            }
+            .CancelRun { run } => {
+                let child = runs.with { mut r => r.cancel(run)? }
+                if child is .Some(cid) { let _ = try monodrive.core.proc_wake(cid) }
+                "{\"Ok\":null}"
+            }
         }
     } catch { Refused { why } => refused_line(why) }
 }
@@ -120,7 +169,15 @@ priv fn refused_line(why: str) -> str { "{\"Err\":${std.json.encode(why)}}" }
 
 /// Starts a run of the command saved as `name`, planned again here from what's
 /// saved, so nobody runs a definition that isn't.
-priv fn run_command(id: str, origin: monodrive.core.Origin, name: str, items: Vec<str>, paths: Paths) -> u64 needs { monodrive.core.Core } fails { Refused } {
+priv fn run_command(
+    runs: std.sync.Mutex<RunsState>,
+    cmd_work: std.sync.Channel<u64>,
+    id: str,
+    origin: monodrive.core.Origin,
+    name: str,
+    items: Vec<str>,
+    paths: Paths,
+) -> u64 needs { monodrive.core.Core, std.sys.Clock } fails { Refused } {
     if origin is .Agent { .. } && !agents_change_files(paths.settings) {
         fail Refused { why: "Agents can't run commands: Let agents change files is off in Monodrive's Agents settings." }
     }
@@ -128,9 +185,8 @@ priv fn run_command(id: str, origin: monodrive.core.Origin, name: str, items: Ve
         monodrive.core.Failure.Said(why) => fail Refused { why }
         monodrive.core.Failure.Cancelled => fail Refused { why: "Monodrive’s file operations stopped." }
     }
-    let invocations: Vec<InvokedOne> = []
-    for one in plan.invocations { invocations.push(InvokedOne { argv: one.argv.clone(), cwd: one.cwd.clone() }) }
-    answer(.StartRun { id: id.clone(), origin: origin.clone(), plan: Invoked {
-        name: plan.name, invocations, env: plan.env, timeout_seconds: plan.timeout_seconds, output_limit: plan.output_limit
-    } })?
+    let started = now()
+    let (run_id, is_new) = runs.with { mut r => r.start(id, origin, plan, started)? }
+    if is_new { let _ = cmd_work.try_send(run_id) }
+    run_id
 }

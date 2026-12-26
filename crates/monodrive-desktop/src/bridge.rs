@@ -14,10 +14,10 @@ mod notices;
 mod overview;
 mod owner;
 pub(crate) mod plans;
+mod proc;
 mod settings;
 mod sharing;
 mod space;
-mod worktrees;
 
 use crate::{
     changes as ops_client, localsend,
@@ -60,10 +60,10 @@ enum Ask {
     Overview { ask: overview::Ask },
     Owner { ask: owner::Ask },
     Plans { ask: plans::Ask },
+    Proc { ask: proc::Ask },
     Settings { ask: settings::Ask },
     Sharing { ask: sharing::Ask },
     Space { ask: space::Ask },
-    Worktrees { ask: worktrees::Ask },
 }
 
 /// Core's answer as JSON, or as a frame of bytes where JSON would be slow.
@@ -101,8 +101,6 @@ pub(crate) struct Desk {
     runs: Mutex<HashMap<u64, Stop>>,
     scans: Mutex<HashMap<u64, Arc<Progress>>>,
     servers: browse::Servers,
-    /// Found on the first Git call, and again until one is found.
-    git: Mutex<Option<monodrive_core::worktrees::Git>>,
     /// The owner's journal, once a wait for a job watches it, and what tells of
     /// its changes.
     journal: Mutex<Option<(Watch, mpsc::Receiver<()>)>>,
@@ -110,6 +108,8 @@ pub(crate) struct Desk {
     session: Mutex<Option<Session>>,
     /// The operation owner, for a desk that serves its clients.
     owner: owner::State,
+    /// Running child processes, keyed by id.
+    proc: proc::Table,
 }
 
 /// What a `Dismiss` stops a request's calls with. A mount takes its own.
@@ -198,21 +198,11 @@ impl Desk {
             runs: Mutex::default(),
             scans: Mutex::default(),
             servers: browse::Servers::default(),
-            git: Mutex::default(),
             journal: Mutex::default(),
             session: Mutex::default(),
             owner: owner::State::default(),
+            proc: proc::Table::default(),
         }
-    }
-
-    pub(super) fn git(&self) -> Result<monodrive_core::worktrees::Git, String> {
-        let mut guard = lock(&self.git);
-        if let Some(git) = guard.as_ref() {
-            return Ok(git.clone());
-        }
-        let git = monodrive_core::worktrees::Git::find()?;
-        *guard = Some(git.clone());
-        Ok(git)
     }
 
     pub(crate) fn cancel(&self, run: u64) {
@@ -285,10 +275,10 @@ impl Desk {
                 Ask::Overview { ask } => ask.answer(&run),
                 Ask::Owner { ask } => self.owner.answer(ask, run.bytes),
                 Ask::Plans { ask } => ask.answer(&run),
+                Ask::Proc { ask } => self.proc.answer(ask),
                 Ask::Settings { ask } => ask.answer(&run),
                 Ask::Sharing { ask } => ask.answer(&run),
                 Ask::Space { ask } => ask.answer(&run),
-                Ask::Worktrees { ask } => ask.answer(&run),
             }
         }))
         .unwrap_or_else(|_| Err("The desktop service failed.".into()));

@@ -2,6 +2,8 @@ namespace monodrive.core
 
 /// How many recent searches are kept.
 pub const RECENT_SEARCHES: u64 = 10
+/// How many recently opened files are kept.
+pub const RECENTS_LIMIT: u64 = 50
 
 /// The volume a favorite was pinned on, so it's found again by identity
 /// wherever that volume mounts, and never on another of the same name.
@@ -211,6 +213,49 @@ pub fn write_object_with(root: std.json.Value, key: str, raw_value: Option<str>)
     std.json.format_pretty(compact) ?? compact
 }
 
+/// Known `places.json` top-level keys in Rust's `Saved` struct order.
+priv const PLACES_KEYS: [str; 7] = [
+    "favorites", "searches", "recent_searches", "repositories", "commands", "remotes", "servers"
+]
+
+/// Rewrites `places.json` setting `key` to `raw_value` (or removing it when
+/// `None`), emitting known `Saved` keys in canonical order and preserving
+/// unknown keys after them, matching Rust byte-for-byte.
+priv fn write_places_with(root: std.json.Value, key: str, raw_value: Option<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    for known in PLACES_KEYS {
+        if known == key {
+            if raw_value is .Some(raw) {
+                w.key(known)
+                w.raw(raw) ?? w.null()
+            }
+        } else if root.get_view(known) is .Some(val) {
+            if known == "commands" && decode_commands(root) is .Some(list) {
+                if !list.is_empty() {
+                    w.key(known)
+                    w.raw(encode_commands(list)) ?? w.null()
+                }
+            } else {
+                w.key(known)
+                w.raw(val.encode()) ?? w.null()
+            }
+        }
+    }
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i]
+            let is_known = for known in PLACES_KEYS { if known == k { break true } } else { false }
+            if !is_known {
+                w.key(k)
+                w.raw(values[i].encode()) ?? w.null()
+            }
+        }
+    }
+    w.end_object()
+    let compact = std.json.Writer.finish(move w)
+    std.json.format_pretty(compact) ?? compact
+}
 priv fn read_places_root(store: Store) -> std.json.Value needs { Core } fails { Failure } {
     let text = shared_strict(store.places)?
     parse_json_object(text) ?? { fail .Said("${store.places}: invalid JSON") }
@@ -794,9 +839,175 @@ pub fn recents_list(store: Store) -> Vec<str> needs { Core } fails { Failure } {
     try { std.json.decode<Vec<str>>(raw)? } catch { std.json.Bad { .. } => fail .Said("${store.recents}: invalid JSON") }
 }
 
+/// Records that the file at `path` was opened, keeping the newest `RECENTS_LIMIT`.
+pub fn record_recent(store: Store, path: str) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.recents) { text =>
+        let list: Vec<str> = if text is .Some(raw) {
+            try { std.json.decode<Vec<str>>(raw)? } catch {
+                std.json.Bad { .. } => return .Fail { why: "${store.recents}: invalid JSON" }
+            }
+        } else { [] }
+        let next: Vec<str> = [path.clone()]
+        for item in list {
+            if item != path && next.len() < RECENTS_LIMIT { next.push(item.clone()) }
+        }
+        let compact = std.json.encode(next)
+        let pretty = std.json.format_pretty(compact) ?? compact
+        .Save { text: move pretty, result: true }
+    }?
+}
+
 /// Empties `recents.json`, even if it didn't read.
 pub fn clear_recents(store: Store) needs { Core } fails { Failure } {
     overwrite_shared(store.recents, "[]")?
+}
+
+// --- Registered Git repositories ---
+
+priv fn decode_repos(root: std.json.Value) -> Option<Vec<Registration>> {
+    let .Some(val) = root.get_view("repositories") else { return .Some([]) }
+    try { .Some(std.json.decode<Vec<Registration>>(val.encode())?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The registered repositories in the order they were registered.
+pub fn registered(store: Store) -> Vec<Registration> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    decode_repos(root) ?? { fail .Said("${store.places}: invalid repositories") }
+}
+
+/// Adds `repo`, or updates the one with its common Git folder where it is.
+pub fn save_repo(store: Store, repo: Registration) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(repos) = decode_repos(root) else {
+            return .Fail { why: "${store.places}: invalid repositories" }
+        }
+        let updated = false
+        for i in 0..repos.len() {
+            if repos[i].common_dir == repo.common_dir {
+                repos[i] = repo.clone()
+                updated = true
+                break
+            }
+        }
+        if !updated { repos.push(repo.clone()) }
+        .Save { text: write_places_with(root, "repositories", .Some(std.json.encode(repos))), result: true }
+    }?
+}
+
+/// Forgets the repository shown at `path`, or whose common Git folder it is.
+pub fn forget_repo(store: Store, path: str) -> Registration needs { Core } fails { Failure } {
+    let real = match canonical([path.clone()])?[0] {
+        .Ok { path: p } => p
+        .Err { .. } => path.clone()
+    }
+    change_shared_strict<Registration>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(repos) = decode_repos(root) else {
+            return .Fail { why: "${store.places}: invalid repositories" }
+        }
+        let found: Option<u64> = for i in 0..repos.len() {
+            let r = repos[i]
+            if r.path == real || r.common_dir == real || r.path == path || r.common_dir == path {
+                break .Some(i)
+            }
+        } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "$path isn't a registered repository." } }
+        let removed = repos[ix].clone()
+        let rest: Vec<Registration> = []
+        for i in 0..repos.len() { if i != ix { rest.push(repos[i].clone()) } }
+        let raw: Option<str> = if rest.is_empty() { .None } else { .Some(std.json.encode(rest)) }
+        .Save { text: write_places_with(root, "repositories", raw), result: move removed }
+    }?
+}
+
+// --- Saved commands ---
+
+priv fn decode_commands(root: std.json.Value) -> Option<Vec<CommandDef>> {
+    let .Some(val) = root.get_view("commands") else { return .Some([]) }
+    try { .Some(std.json.decode<Vec<CommandDef>>(val.encode())?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn encode_commands(list: Vec<CommandDef>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for def in list {
+        w.begin_object()
+        w.field_str("name", def.name)
+        w.field_str("program", def.program)
+        w.key("args")
+        w.raw(std.json.encode(def.args)) ?? w.null()
+        w.key("cwd")
+        w.raw(std.json.encode(def.cwd)) ?? w.null()
+        w.key("sources")
+        w.raw(std.json.encode(def.sources)) ?? w.null()
+        if !def.env.is_empty() {
+            w.key("env")
+            w.raw(encode_sorted_env(def.env)) ?? w.null()
+        }
+        w.field_u64("timeout_seconds", def.timeout_seconds)
+        w.field_u64("output_limit", def.output_limit)
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+/// The saved commands in the order they were saved.
+pub fn saved_commands(store: Store) -> Vec<CommandDef> needs { Core } fails { Failure } {
+    let root = read_places_root(store)?
+    decode_commands(root) ?? { fail .Said("${store.places}: invalid commands") }
+}
+
+pub fn saved_command(store: Store, name: str) -> CommandDef needs { Core } fails { Failure } {
+    for cmd in saved_commands(store)? {
+        if cmd.name == name { return cmd.clone() }
+    }
+    fail .Said("$name isn't a saved command.")
+}
+
+/// Validates `def` and saves it, replacing any saved under its name where it is.
+pub fn save_command(store: Store, def: CommandDef) -> CommandDef needs { Core } fails { Failure } {
+    let clean = validate_command(def)?
+    change_shared_strict<CommandDef>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(list) = decode_commands(root) else {
+            return .Fail { why: "${store.places}: invalid commands" }
+        }
+        let updated = false
+        for i in 0..list.len() {
+            if list[i].name == clean.name {
+                list[i] = clean.clone()
+                updated = true
+                break
+            }
+        }
+        if !updated { list.push(clean.clone()) }
+        .Save { text: write_places_with(root, "commands", .Some(encode_commands(list))), result: clean.clone() }
+    }?
+}
+
+pub fn remove_command(store: Store, name: str) needs { Core } fails { Failure } {
+    let _: bool = change_shared_strict<bool>(store.places) { text =>
+        let .Some(root) = parse_json_object(text) else {
+            return .Fail { why: "${store.places}: invalid JSON" }
+        }
+        let .Some(list) = decode_commands(root) else {
+            return .Fail { why: "${store.places}: invalid commands" }
+        }
+        let found: Option<u64> = for i in 0..list.len() { if list[i].name == name { break .Some(i) } } else { .None }
+        let .Some(ix) = found else { return .Fail { why: "$name isn't a saved command." } }
+        let rest: Vec<CommandDef> = []
+        for i in 0..list.len() { if i != ix { rest.push(list[i].clone()) } }
+        let raw: Option<str> = if rest.is_empty() { .None } else { .Some(encode_commands(rest)) }
+        .Save { text: write_places_with(root, "commands", raw), result: true }
+    }?
 }
 
 /// Last index of ASCII byte `needle` in `text`.

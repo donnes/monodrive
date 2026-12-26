@@ -1,0 +1,480 @@
+namespace monodrive.owner
+
+/// How long a program has to exit after SIGTERM before its group gets SIGKILL.
+priv const CMD_GRACE_MS: u64 = 2000
+/// At most this many runs at once; another is refused.
+const CMD_MAX_RUNNING: u64 = 8
+/// How many ended runs clients are shown.
+priv const CMD_SHOWN: u64 = 20
+priv const CMD_DEFAULT_PATH: str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+@derive(Copy, Eq)
+enum CmdState { Running, Completed, Failed, Cancelled }
+
+@derive(Eq)
+enum CmdEnded {
+    Exited(i64)
+    Signaled(i64)
+    TimedOut
+    Cancelled
+    Failed(str)
+}
+
+/// The start of what a run printed and a circular ring of its end.
+struct Capture {
+    head: Vec<u8> = []
+    tail: Vec<u8> = []
+    tail_pos: u64 = 0
+    tail_full: bool = false
+    total: u64 = 0
+    limit: u64 = 65_536
+}
+
+fn Capture.new(limit: u64) -> Capture {
+    Capture { limit }
+}
+
+fn Capture.push(mut c: Capture, bytes: [u8]) {
+    c.total += bytes.len
+    let half = c.limit / 2
+    let room = if c.head.len() < half { half - c.head.len() } else { 0u64 }
+    let take_head = std.num.min(room, bytes.len)
+    for i in 0..take_head { c.head.push(bytes[i]) }
+    let rest = bytes[take_head..bytes.len]
+    let ring = c.limit - half
+    if ring == 0 || rest.len == 0 { return }
+    let slice = if rest.len > ring { rest[rest.len - ring..rest.len] } else { rest }
+    if slice.len == ring {
+        c.tail = slice.to_vec()
+        c.tail_pos = 0
+        c.tail_full = true
+        return
+    }
+    if !c.tail_full {
+        let free = ring - c.tail.len()
+        let direct = std.num.min(free, slice.len)
+        for i in 0..direct { c.tail.push(slice[i]) }
+        if direct == slice.len {
+            if c.tail.len() == ring { c.tail_full = true; c.tail_pos = 0 }
+            return
+        }
+        c.tail_full = true
+        c.tail_pos = 0
+        for i in direct..slice.len {
+            c.tail[c.tail_pos] = slice[i]
+            c.tail_pos = (c.tail_pos + 1) % ring
+        }
+    } else {
+        for i in 0..slice.len {
+            c.tail[c.tail_pos] = slice[i]
+            c.tail_pos = (c.tail_pos + 1) % ring
+        }
+    }
+}
+
+fn Capture.tail_bytes(c: Capture) -> Vec<u8> {
+    if !c.tail_full || c.tail_pos == 0 { return c.tail.clone() }
+    let out: Vec<u8> = Vec.with_capacity(c.tail.len())
+    for i in c.tail_pos..c.tail.len() { out.push(c.tail[i]) }
+    for i in 0..c.tail_pos { out.push(c.tail[i]) }
+    move out
+}
+
+struct CmdProgress {
+    began_ns: u64
+    ended: Option<CmdEnded> = .None
+    millis: u64 = 0
+}
+
+struct LiveRun {
+    id: u64
+    request: str
+    origin: monodrive.core.Origin
+    started: u64
+    plan: monodrive.core.CommandPlan
+    state: CmdState = .Running
+    progress: Vec<CmdProgress> = []
+    output: Capture
+    cancelled: bool = false
+    current_child: Option<u64> = .None
+}
+
+struct RunsState {
+    next: u64 = 0
+    runs: Vec<LiveRun> = []
+}
+
+fn RunsState.new() -> RunsState { RunsState {} }
+
+fn now_ms_ns() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0).to_u64()
+}
+
+/// Registers a run, or returns the existing run id for a duplicate `request`.
+/// Returns `(id, is_new)`.
+fn RunsState.start(
+    mut s: RunsState,
+    request: str,
+    origin: monodrive.core.Origin,
+    plan: monodrive.core.CommandPlan,
+    started: u64,
+) -> (u64, bool) fails { Refused } {
+    for run in s.runs {
+        if run.request == request { return (run.id, false) }
+    }
+    let active = 0u64
+    for run in s.runs { if run.state == .Running { active += 1 } }
+    if active >= CMD_MAX_RUNNING {
+        fail Refused { why: "$CMD_MAX_RUNNING commands are already running. Wait for one to end, or cancel one." }
+    }
+    s.next += 1
+    let id = s.next
+    let live = LiveRun {
+        id, request: request.clone(), origin: origin.clone(), started
+        output: Capture.new(plan.output_limit), plan: plan.clone()
+    }
+    let next_runs: Vec<LiveRun> = [move live]
+    let ended = 0u64
+    for run in s.runs {
+        if run.state == .Running {
+            next_runs.push(run.clone())
+        } else if ended < CMD_SHOWN {
+            ended += 1
+            next_runs.push(run.clone())
+        }
+    }
+    s.runs = move next_runs
+    (id, true)
+}
+
+/// Marks run `id` cancelled and returns its active child process id (if any) to wake.
+fn RunsState.cancel(mut s: RunsState, id: u64) -> Option<u64> fails { Refused } {
+    for i in 0..s.runs.len() {
+        if s.runs[i].id == id {
+            if s.runs[i].state != .Running {
+                fail Refused { why: "Run $id has already ended." }
+            }
+            s.runs[i].cancelled = true
+            return s.runs[i].current_child
+        }
+    }
+    fail Refused { why: "No run $id." }
+}
+
+fn RunsState.busy(s: RunsState) -> bool {
+    for run in s.runs { if run.state == .Running { return true } }
+    false
+}
+
+/// Encodes `s.runs` as a JSON array matching Rust's `Vec<user_commands::Run>` byte-for-byte.
+fn RunsState.list_json(s: RunsState, now_ns: u64) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for run in s.runs { write_run(mut w, run, now_ns) }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_run(mut w: std.json.Writer, run: LiveRun, now_ns: u64) {
+    w.begin_object()
+    w.field_u64("id", run.id)
+    w.key("origin")
+    w.raw(std.json.encode(run.origin)) ?? w.null()
+    w.field_str("state", match run.state {
+        .Running => "running"
+        .Completed => "completed"
+        .Failed => "failed"
+        .Cancelled => "cancelled"
+    })
+    w.field_u64("started", run.started)
+    w.key("plan")
+    write_plan(mut w, run.plan)
+    w.key("progress")
+    w.begin_array()
+    for p in run.progress {
+        w.begin_object()
+        w.key("ended")
+        match p.ended {
+            .None => w.null()
+            .Some(e) => write_ended(mut w, e)
+        }
+        let millis = if p.ended.is_some() { p.millis }
+            else if now_ns >= p.began_ns { (now_ns - p.began_ns) / 1_000_000 }
+            else { 0u64 }
+        w.field_u64("millis", millis)
+        w.end_object()
+    }
+    w.end_array()
+    w.key("output")
+    let tail = run.output.tail_bytes()
+    let kept = run.output.head.len() + tail.len()
+    w.begin_object()
+    w.field_str("head", monodrive.core.utf8_lossy(run.output.head.view_of()))
+    w.field_str("tail", monodrive.core.utf8_lossy(tail.view_of()))
+    w.field_u64("total", run.output.total)
+    w.field_u64("kept", kept)
+    w.end_object()
+    w.end_object()
+}
+
+priv fn write_plan(mut w: std.json.Writer, plan: monodrive.core.CommandPlan) {
+    w.begin_object()
+    w.field_str("name", plan.name)
+    w.key("invocations")
+    w.begin_array()
+    for inv in plan.invocations {
+        w.begin_object()
+        w.key("argv")
+        w.begin_array()
+        for arg in inv.argv { write_os_string(mut w, arg) }
+        w.end_array()
+        w.field_str("cwd", inv.cwd)
+        w.end_object()
+    }
+    w.end_array()
+    w.key("env")
+    w.raw(monodrive.core.encode_sorted_env(plan.env)) ?? w.null()
+    w.field_u64("timeout_seconds", plan.timeout_seconds)
+    w.field_u64("output_limit", plan.output_limit)
+    w.end_object()
+}
+
+/// Rust's serde representation of `OsString` on Unix: `{"Unix":[b0,b1,...]}`.
+priv fn write_os_string(mut w: std.json.Writer, text: str) {
+    w.begin_object()
+    w.key("Unix")
+    w.begin_array()
+    for i in 0..text.len() { w.u64(text.byte(i).to_u64()) }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn write_ended(mut w: std.json.Writer, ended: CmdEnded) {
+    match ended {
+        .Exited(code) => {
+            w.begin_object()
+            w.field_i64("exited", code)
+            w.end_object()
+        }
+        .Signaled(sig) => {
+            w.begin_object()
+            w.field_i64("signaled", sig)
+            w.end_object()
+        }
+        .TimedOut => w.str("timed_out")
+        .Cancelled => w.str("cancelled")
+        .Failed(why) => {
+            w.begin_object()
+            w.field_str("failed", why)
+            w.end_object()
+        }
+    }
+}
+
+priv fn command_env(plan: monodrive.core.CommandPlan) -> Map<str, str> needs { monodrive.core.Core } {
+    let keys: Vec<str> = ["HOME", "USER", "LOGNAME", "TMPDIR"]
+    let vals = monodrive.core.env_vars(keys) ?? []
+    let env: Map<str, str> = Map.new()
+    for i in 0..std.num.min(keys.len(), vals.len()) {
+        if vals[i] is .Some(v) { env.insert(keys[i].clone(), v.clone()) }
+    }
+    env.insert("PATH", CMD_DEFAULT_PATH.clone())
+    env.insert("LANG", "en_US.UTF-8")
+    for (k, v) in plan.env.entries() {
+        env.insert(k.clone(), v.clone())
+    }
+    move env
+}
+
+priv fn find_run_index(s: RunsState, run_id: u64) -> Option<u64> {
+    for i in 0..s.runs.len() { if s.runs[i].id == run_id { return .Some(i) } }
+    .None
+}
+
+/// Runs the invocations of `run_id` one at a time until they're done or the
+/// run is cancelled, then wakes the owner's poll loop.
+fn execute_run(runs: std.sync.Mutex<RunsState>, run_id: u64) needs { monodrive.core.Core, std.sys.Clock } {
+    let plan: Option<monodrive.core.CommandPlan> = runs.with { s =>
+        if find_run_index(s, run_id) is .Some(ix) { .Some(s.runs[ix].plan.clone()) } else { .None }
+    }
+    let .Some(plan) = plan else { return }
+    let env = command_env(plan)
+    let timeout_ms = plan.timeout_seconds * 1000
+
+    for inv in plan.invocations {
+        let began = now_ms_ns()
+        let go = runs.with { mut s =>
+            let .Some(ix) = find_run_index(s, run_id) else { return false }
+            if s.runs[ix].cancelled { return false }
+            s.runs[ix].progress.push(CmdProgress { began_ns: began })
+            true
+        }
+        if !go { break }
+        let ended = invoke_one(runs, run_id, inv, env, timeout_ms)
+        let took_ns = now_ms_ns()
+        let millis = if took_ns >= began { (took_ns - began) / 1_000_000 } else { 0u64 }
+        runs.with { mut s =>
+            let .Some(ix) = find_run_index(s, run_id) else { return }
+            s.runs[ix].current_child = .None
+            let plen = s.runs[ix].progress.len()
+            if plen > 0 {
+                s.runs[ix].progress[plen - 1].ended = .Some(ended.clone())
+                s.runs[ix].progress[plen - 1].millis = millis
+            }
+        }
+    }
+
+    runs.with { mut s =>
+        let .Some(ix) = find_run_index(s, run_id) else { return }
+        let ended_count = 0u64
+        let any_cancelled = false
+        let all_zero = true
+        for p in s.runs[ix].progress {
+            if p.ended is .Some(e) {
+                ended_count += 1
+                if e == .Cancelled { any_cancelled = true }
+                if e != .Exited(0) { all_zero = false }
+            }
+        }
+        s.runs[ix].state = if ended_count < s.runs[ix].plan.invocations.len() || any_cancelled {
+            .Cancelled
+        } else if all_zero {
+            .Completed
+        } else {
+            .Failed
+        }
+    }
+    ask_only(.Wake)
+}
+
+priv fn invoke_one(
+    runs: std.sync.Mutex<RunsState>,
+    run_id: u64,
+    inv: monodrive.core.CommandInvocation,
+    env: Map<str, str>,
+    timeout_ms: u64,
+) -> CmdEnded needs { monodrive.core.Core } {
+    if inv.argv.is_empty() { return .Failed("Nothing to run.") }
+    let program = inv.argv[0].clone()
+    let args: Vec<str> = []
+    for i in 1..inv.argv.len() { args.push(inv.argv[i].clone()) }
+
+    let probed = try { monodrive.core.probe_paths([inv.cwd.clone()])? } catch {
+        _ => return .Failed("${inv.cwd} isn't a folder.")
+    }
+    if probed.is_empty() || probed[0].kind != .Folder {
+        return .Failed("${inv.cwd} isn't a folder.")
+    }
+
+    let child_id = try {
+        monodrive.core.proc_start(monodrive.core.ProcSpec {
+            program: program.clone(), args: move args, cwd: .Some(inv.cwd.clone())
+            env: env.clone(), clear_env: true, group: true, merge_stderr: true
+        })?
+    } catch {
+        monodrive.core.Failure.Said(why) => return .Failed("Couldn't run $program: $why")
+        monodrive.core.Failure.Cancelled => return .Cancelled
+    }
+
+    let already_cancelled = runs.with { mut s =>
+        let .Some(ix) = find_run_index(s, run_id) else { return false }
+        s.runs[ix].current_child = .Some(child_id)
+        s.runs[ix].cancelled
+    }
+    if already_cancelled { let _ = try monodrive.core.proc_wake(child_id) }
+
+    let (done, closed, elapsed) = (false, false, 0u64)
+    let why: Option<CmdEnded> = .None
+    let grace_end: Option<u64> = .None
+
+    while !(done && closed) {
+        let is_cancelled = runs.with { s =>
+            if find_run_index(s, run_id) is .Some(ix) { s.runs[ix].cancelled } else { false }
+        }
+        if is_cancelled {
+            if why.is_none() { why = .Some(.Cancelled) }
+            if grace_end.is_none() {
+                let _ = try monodrive.core.proc_signal(child_id, false)
+                grace_end = .Some(elapsed + CMD_GRACE_MS)
+            }
+        }
+        if done && !closed && grace_end.is_none() {
+            let _ = try monodrive.core.proc_signal(child_id, false)
+            grace_end = .Some(elapsed + CMD_GRACE_MS)
+        }
+        let until = grace_end ?? timeout_ms
+        if elapsed >= until {
+            if grace_end.is_some() { break }
+            why = .Some(.TimedOut)
+            let _ = try monodrive.core.proc_signal(child_id, false)
+            grace_end = .Some(elapsed + CMD_GRACE_MS)
+            continue
+        }
+        let ev = try { monodrive.core.proc_next(child_id, .Some(until - elapsed), 65_536)? } catch {
+            _ => break
+        }
+        match ev {
+            .Stdout { bytes, elapsed_ms } => {
+                elapsed = elapsed_ms
+                runs.with { mut s =>
+                    if find_run_index(s, run_id) is .Some(ix) { s.runs[ix].output.push(bytes.view_of()) }
+                }
+            }
+            .StdoutClosed { elapsed_ms } => { elapsed = elapsed_ms; closed = true }
+            .Exited { elapsed_ms } => { elapsed = elapsed_ms; done = true }
+            .Woken { elapsed_ms } => { elapsed = elapsed_ms }
+            .TimedOut { elapsed_ms } => { elapsed = elapsed_ms }
+            .Stderr { elapsed_ms, .. } | .StderrClosed { elapsed_ms } => { elapsed = elapsed_ms }
+        }
+    }
+
+    // The leader isn't reaped yet, so its group's id can't belong to anyone else.
+    let _ = try monodrive.core.proc_signal(child_id, true)
+    while !done {
+        let ev = try { monodrive.core.proc_next(child_id, .None, 65_536)? } catch { _ => break }
+        match ev {
+            .Stdout { bytes, elapsed_ms } => {
+                elapsed = elapsed_ms
+                runs.with { mut s =>
+                    if find_run_index(s, run_id) is .Some(ix) { s.runs[ix].output.push(bytes.view_of()) }
+                }
+            }
+            .StdoutClosed { elapsed_ms } => { elapsed = elapsed_ms; closed = true }
+            .Exited { elapsed_ms } => { elapsed = elapsed_ms; done = true }
+            .Woken { elapsed_ms } | .TimedOut { elapsed_ms } | .Stderr { elapsed_ms, .. } | .StderrClosed { elapsed_ms } => {
+                elapsed = elapsed_ms
+            }
+        }
+    }
+    let status = try { monodrive.core.proc_reap(child_id)? } catch {
+        monodrive.core.Failure.Said(err) => monodrive.core.Reaped.Failed { error: err }
+        monodrive.core.Failure.Cancelled => monodrive.core.Reaped.Failed { error: "cancelled" }
+    }
+    let drain_until = elapsed + CMD_GRACE_MS
+    while !closed && elapsed < drain_until {
+        let ev = try { monodrive.core.proc_next(child_id, .Some(drain_until - elapsed), 65_536)? } catch {
+            _ => break
+        }
+        match ev {
+            .Stdout { bytes, elapsed_ms } => {
+                elapsed = elapsed_ms
+                runs.with { mut s =>
+                    if find_run_index(s, run_id) is .Some(ix) { s.runs[ix].output.push(bytes.view_of()) }
+                }
+            }
+            .StdoutClosed { elapsed_ms } => { elapsed = elapsed_ms; closed = true }
+            .TimedOut { .. } => break
+            .Exited { elapsed_ms } | .Woken { elapsed_ms } | .Stderr { elapsed_ms, .. } | .StderrClosed { elapsed_ms } => {
+                elapsed = elapsed_ms
+            }
+        }
+    }
+    let _ = try monodrive.core.proc_close(child_id)
+
+    if why is .Some(ended) { return move ended }
+    match status {
+        .Exited { code } => .Exited(code)
+        .Signaled { signal } => .Signaled(signal)
+        .Failed { error } => .Failed("$program: $error")
+    }
+}

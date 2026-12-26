@@ -1,0 +1,117 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum ProcAsk {
+    Env { keys: Vec<str> }
+    Start {
+        program: str
+        args: Vec<str>
+        cwd: Option<str> = .None
+        env: Map<str, str> = Map.new()
+        clear_env: bool = false
+        group: bool = false
+        merge_stderr: bool = false
+    }
+    Next { id: u64, timeout_ms: Option<u64> = .None, max: u64 = 65_536 }
+    Wake { id: u64 }
+    Signal { id: u64, force: bool }
+    Reap { id: u64 }
+    Close { id: u64 }
+}
+
+@derive(std.Json, Eq)
+pub enum Reaped {
+    Exited { code: i64 }
+    Signaled { signal: i64 }
+    Failed { error: str }
+}
+
+pub enum ProcEvent {
+    Stdout { bytes: Vec<u8>, elapsed_ms: u64 }
+    StdoutClosed { elapsed_ms: u64 }
+    Stderr { bytes: Vec<u8>, elapsed_ms: u64 }
+    StderrClosed { elapsed_ms: u64 }
+    Exited { elapsed_ms: u64 }
+    Woken { elapsed_ms: u64 }
+    TimedOut { elapsed_ms: u64 }
+}
+
+pub struct ProcSpec {
+    pub program: str
+    pub args: Vec<str> = []
+    pub cwd: Option<str> = .None
+    pub env: Map<str, str> = Map.new()
+    pub clear_env: bool = false
+    pub group: bool = false
+    pub merge_stderr: bool = false
+}
+
+pub fn env_vars(keys: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } {
+    read(.Proc { ask: .Env { keys: keys.clone() } })?
+}
+
+pub fn proc_start(spec: ProcSpec) -> u64 needs { Core } fails { Failure } {
+    read(.Proc { ask: .Start {
+        program: spec.program.clone()
+        args: spec.args.clone()
+        cwd: spec.cwd.clone()
+        env: spec.env.clone()
+        clear_env: spec.clear_env
+        group: spec.group
+        merge_stderr: spec.merge_stderr
+    } })?
+}
+
+pub fn proc_next(id: u64, timeout_ms: Option<u64>, max: u64 = 65_536) -> ProcEvent needs { Core } fails { Failure } {
+    let raw = Core.ask(.Proc { ask: .Next { id, timeout_ms, max } })?
+    if raw.len() < 9 { return .Exited { elapsed_ms: 0 } }
+    let tag = raw[0]
+    let r = std.bytes.Reader.new(raw.view_range(1, 9))
+    let elapsed_ms = r.u64_le().unwrap_or(0)
+    match tag {
+        0u8 => .Stdout { bytes: raw.view_range(9, raw.len()).to_vec(), elapsed_ms }
+        1u8 => .StdoutClosed { elapsed_ms }
+        2u8 => .Stderr { bytes: raw.view_range(9, raw.len()).to_vec(), elapsed_ms }
+        3u8 => .StderrClosed { elapsed_ms }
+        4u8 => .Exited { elapsed_ms }
+        5u8 => .Woken { elapsed_ms }
+        _ => .TimedOut { elapsed_ms }
+    }
+}
+
+pub fn proc_wake(id: u64) needs { Core } fails { Failure } {
+    let _: bool = read(.Proc { ask: .Wake { id } })?
+}
+
+pub fn proc_signal(id: u64, force: bool) needs { Core } fails { Failure } {
+    let _: bool = read(.Proc { ask: .Signal { id, force } })?
+}
+
+pub fn proc_reap(id: u64) -> Reaped needs { Core } fails { Failure } {
+    read(.Proc { ask: .Reap { id } })?
+}
+
+pub fn proc_close(id: u64) needs { Core } fails { Failure } {
+    let _: bool = read(.Proc { ask: .Close { id } })?
+}
+
+/// Runs a short-lived command to completion, returning stdout, stderr and exit status.
+pub fn proc_output(spec: ProcSpec) -> (Vec<u8>, Vec<u8>, Reaped) needs { Core } fails { Failure } {
+    let id = proc_start(spec)?
+    let out: Vec<u8> = []
+    let err: Vec<u8> = []
+    let (out_closed, err_closed, done) = (false, false, false)
+    while !(out_closed && err_closed && done) {
+        match proc_next(id, .None, 65_536)? {
+            .Stdout { bytes, .. } => out.append_move(move bytes)
+            .StdoutClosed { .. } => out_closed = true
+            .Stderr { bytes, .. } => err.append_move(move bytes)
+            .StderrClosed { .. } => err_closed = true
+            .Exited { .. } => done = true
+            .Woken { .. } | .TimedOut { .. } => {}
+        }
+    }
+    let status = proc_reap(id)?
+    let _ = try proc_close(id)
+    (move out, move err, move status)
+}

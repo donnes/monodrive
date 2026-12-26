@@ -9,55 +9,9 @@ pub const GIT_FILES_QUERY: str = "^.git .git$ kind:file"
 /// The most `.git` files a scan reads.
 pub const WORKTREE_SCANNED: u64 = 20_000
 
-@derive(std.Json)
-pub enum WorktreesAsk {
-    GitRun { dir: str, args: Vec<str>, timeout_seconds: Option<u64> = .None }
-    Canonical { paths: Vec<str> }
-    Probe { paths: Vec<str> }
-    ReadLinks { paths: Vec<str> }
-    DirEntries { dir: str }
-    Executable { paths: Vec<str> }
-    IndexGitFiles { query: str, limit: u64, suggested: Vec<str> }
-    Registered { store: Store }
-    Register { store: Store, repo: Registration }
-    ForgetRepo { store: Store, path: str }
-    Commands { store: Store }
-    Command { store: Store, name: str }
-    HoldRemoval { repo: str, path: str, confirmed: Risk, with_folder: bool }
-}
-
-@derive(std.Json, Eq)
-pub enum Canon {
-    Ok { path: str }
-    NotFound { message: str }
-    Err { message: str }
-}
-
-@derive(std.Json, Eq)
-pub enum ProbeKind {
-    Folder
-    File
-    Other
-    Missing { message: str }
-    Err { message: str }
-}
-
-@derive(std.Json, Eq)
-pub struct Probed { kind: ProbeKind, symlink: bool }
-
-@derive(std.Json, Eq)
-pub enum LinkFile {
-    Dir
-    Regular { text: str }
-    Missing
-    Err { message: str }
-}
-
-@derive(std.Json)
-pub struct IndexHit { name: str, path: str }
-
-@derive(std.Json)
-pub struct IndexResult { entries: Vec<IndexHit> = [], error: Option<str> = .None }
+priv const GIT_OUTPUT_LIMIT: u64 = 8_388_608
+priv const GIT_ERROR_LIMIT: u64 = 65_536
+priv const GIT_DEFAULT_TIMEOUT: u64 = 10
 
 @derive(std.Json, Eq)
 pub enum State { Ok, Missing, Stale, Replaced, Unreadable(str) }
@@ -126,40 +80,176 @@ pub fn Status.is_clean(s: Status) -> bool { s.staged + s.unstaged + s.conflicted
 
 pub fn Risk.is_empty(r: Risk) -> bool { r.paths == 0 && r.unpushed == 0 }
 
-priv fn wt<T: std.Json>(move ask: WorktreesAsk) -> T needs { Core } fails { Failure } { read(.Worktrees { ask: move ask })? }
+/// Whether Xcode or the Command Line Tools are installed on macOS, asked of
+/// `xcode-select -p`, which never offers to install them.
+priv fn developer_tools() -> bool needs { Core } fails { Failure } {
+    let spec = ProcSpec { program: "/usr/bin/xcode-select", args: ["-p"] }
+    let (out, _, status) = try { proc_output(spec)? } catch {
+        Failure.Said(_) => return false
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    if !(status is .Exited { code: 0 }) { return false }
+    let dir = utf8_lossy(out.view_of()).trim().clone()
+    if dir == "" { return false }
+    executable_paths([join_path(dir, "usr/bin/git")])?[0]
+}
 
+/// The first `git` on `PATH`, then Homebrew's, so the window finds the git a
+/// terminal does. On macOS, `/usr/bin/git` comes last and only when developer
+/// tools are installed.
+pub fn find_git() -> str needs { Core } fails { Failure } {
+    let path_env = env_vars(["PATH"])?[0] ?? ""
+    let shim = std.os.target() is .MacOs
+    let dirs: Vec<str> = []
+    if path_env != "" {
+        for dir in path_env.split(":") {
+            if !shim || dir != "/usr/bin" { dirs.push(dir.clone()) }
+        }
+    }
+    dirs.push("/opt/homebrew/bin")
+    dirs.push("/usr/local/bin")
+    let candidates = dirs.map { dir => if dir == "" { "git" } else { join_path(dir, "git") } }
+    let ok = executable_paths(candidates)?
+    for i in 0..candidates.len() {
+        if ok[i] { return candidates[i].clone() }
+    }
+    if shim && developer_tools()? { return "/usr/bin/git" }
+    fail .Said(if shim {
+        "Git isn't installed. Install the Command Line Tools with xcode-select --install, or Git from Homebrew."
+    } else {
+        "Git isn't installed. Install it with your system's package manager."
+    })
+}
+
+priv fn git_folder(dir: str) needs { Core } fails { Failure } {
+    match probe_paths([dir.clone()])?[0].kind {
+        .Folder => {}
+        .Missing { .. } => fail .Said("$dir doesn't exist.")
+        .Err { message } => fail .Said("$dir: $message")
+        .File | .Other => fail .Said("$dir isn't a folder.")
+    }
+}
+
+priv fn git_env() -> Map<str, str> needs { Core } fails { Failure } {
+    let keys: Vec<str> = ["HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR"]
+    let vals = env_vars(keys)?
+    let env: Map<str, str> = Map.new()
+    for i in 0..keys.len() {
+        if vals[i] is .Some(v) { env.insert(keys[i].clone(), v.clone()) }
+    }
+    env.insert("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    env.insert("LANG", "C")
+    env.insert("LC_ALL", "C")
+    // Status otherwise refreshes the index, taking its lock.
+    env.insert("GIT_OPTIONAL_LOCKS", "0")
+    env.insert("GIT_TERMINAL_PROMPT", "0")
+    move env
+}
+
+priv fn reaped_status_text(status: Reaped) -> str {
+    match status {
+        .Exited { code } => "exit status: $code"
+        .Signaled { signal } => "signal: $signal"
+        .Failed { error } => error.clone()
+    }
+}
+
+/// Runs `git` in `dir` with `args`, in a clean environment of Monodrive's own,
+/// enforcing output limits and timeout.
 pub fn git_run(dir: str, args: Vec<str>, timeout_seconds: Option<u64> = .None) -> Vec<u8> needs { Core } fails { Failure } {
-    Core.ask(.Worktrees { ask: .GitRun { dir: dir.clone(), args: args.clone(), timeout_seconds } })?
+    git_folder(dir)?
+    let git = find_git()?
+    git_run_with(git, dir, args, timeout_seconds)?
 }
 
-pub fn canonical_paths(paths: Vec<str>) -> Vec<Canon> needs { Core } fails { Failure } {
-    if paths.is_empty() { return [] }
-    wt(.Canonical { paths: paths.clone() })?
-}
-
-pub fn probe_paths(paths: Vec<str>) -> Vec<Probed> needs { Core } fails { Failure } {
-    if paths.is_empty() { return [] }
-    wt(.Probe { paths: paths.clone() })?
-}
-
-pub fn read_links(paths: Vec<str>) -> Vec<LinkFile> needs { Core } fails { Failure } {
-    if paths.is_empty() { return [] }
-    wt(.ReadLinks { paths: paths.clone() })?
-}
-
-pub fn executable_paths(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {
-    if paths.is_empty() { return [] }
-    wt(.Executable { paths: paths.clone() })?
-}
-
-pub fn dir_entries(dir: str) -> Vec<str> needs { Core } fails { Failure } { wt(.DirEntries { dir: dir.clone() })? }
-
-pub fn registered(store: Store) -> Vec<Registration> needs { Core } fails { Failure } {
-    wt(.Registered { store: store.clone() })?
-}
-
-pub fn forget_repo(store: Store, path: str) -> Registration needs { Core } fails { Failure } {
-    wt(.ForgetRepo { store: store.clone(), path: path.clone() })?
+/// Runs `program` (git or a test double) in `dir` with clean env, limits and timeout.
+pub fn git_run_with(program: str, dir: str, args: Vec<str>, timeout_seconds: Option<u64> = .None) -> Vec<u8> needs { Core } fails { Failure } {
+    let secs = timeout_seconds ?? GIT_DEFAULT_TIMEOUT
+    let timeout_ms = secs * 1000
+    let full_args: Vec<str> = ["-C", dir.clone(), "--no-pager", "-c", "core.fsmonitor=false"]
+    for a in args { full_args.push(a.clone()) }
+    let env = git_env()?
+    let id = try {
+        proc_start(ProcSpec { program: program.clone(), args: move full_args, cwd: .None, env: move env, clear_env: true, group: false, merge_stderr: false })?
+    } catch {
+        Failure.Said(why) => fail .Said("Couldn't run $program: $why")
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    let out: Vec<u8> = []
+    let err: Vec<u8> = []
+    let (out_closed, err_closed, done, elapsed) = (false, false, false, 0u64)
+    while !(out_closed && done) {
+        let left = if elapsed >= timeout_ms { 0u64 } else { timeout_ms - elapsed }
+        match proc_next(id, .Some(left), 65_536)? {
+            .Stdout { bytes, elapsed_ms } => {
+                elapsed = elapsed_ms
+                if out.len() + bytes.len() > GIT_OUTPUT_LIMIT {
+                    let _ = try proc_signal(id, true)
+                    let _ = try proc_reap(id)
+                    let _ = try proc_close(id)
+                    fail .Said("git printed more than ${GIT_OUTPUT_LIMIT / 1_048_576} MB, so Monodrive stopped it.")
+                }
+                out.append_move(move bytes)
+            }
+            .StdoutClosed { elapsed_ms } => { elapsed = elapsed_ms; out_closed = true }
+            .Stderr { bytes, elapsed_ms } => {
+                elapsed = elapsed_ms
+                if err.len() < GIT_ERROR_LIMIT {
+                    let room = GIT_ERROR_LIMIT - err.len()
+                    if bytes.len() > room { bytes.truncate(room) }
+                    err.append_move(move bytes)
+                }
+            }
+            .StderrClosed { elapsed_ms } => { elapsed = elapsed_ms; err_closed = true }
+            .Exited { elapsed_ms } => { elapsed = elapsed_ms; done = true }
+            .Woken { elapsed_ms } => { elapsed = elapsed_ms }
+            .TimedOut { .. } => {
+                let _ = try proc_signal(id, true)
+                let _ = try proc_reap(id)
+                let _ = try proc_close(id)
+                fail .Said("git didn't finish within ${secs}s, so Monodrive stopped it.")
+            }
+        }
+    }
+    let status = proc_reap(id)?
+    if status is .Exited { code: 0 } {
+        let _ = try proc_close(id)
+        return move out
+    }
+    // Something git started may keep its errors open past its exit.
+    while !err_closed && elapsed < timeout_ms {
+        let left = timeout_ms - elapsed
+        match proc_next(id, .Some(left), 65_536)? {
+            .Stderr { bytes, elapsed_ms } => {
+                elapsed = elapsed_ms
+                if err.len() < GIT_ERROR_LIMIT {
+                    let room = GIT_ERROR_LIMIT - err.len()
+                    if bytes.len() > room { bytes.truncate(room) }
+                    err.append_move(move bytes)
+                }
+            }
+            .StderrClosed { elapsed_ms } => { elapsed = elapsed_ms; err_closed = true }
+            .TimedOut { .. } => {
+                let _ = try proc_close(id)
+                fail .Said("git failed: ${reaped_status_text(status)}")
+            }
+            .Stdout { elapsed_ms, .. } | .StdoutClosed { elapsed_ms } | .Exited { elapsed_ms } | .Woken { elapsed_ms } => { elapsed = elapsed_ms }
+        }
+    }
+    let _ = try proc_close(id)
+    let said = utf8_lossy(err.view_of())
+    let last: Option<str> = .None
+    for line in said.lines() {
+        let trimmed = line.trim()
+        if trimmed != "" { last = .Some(trimmed.clone()) }
+    }
+    if last is .Some(line) {
+        if line.contains("not a git repository") || line.contains("Stopping at filesystem boundary") {
+            fail .Said("$dir isn't in a Git repository.")
+        }
+        fail .Said(move line)
+    }
+    fail .Said("git failed: ${reaped_status_text(status)}")
 }
 
 /// Joins `child` onto `base`, keeping `child` when it's already absolute.
@@ -702,10 +792,7 @@ pub fn worktree_removal(repo: str, path: str) -> Removal needs { Core } fails { 
     let p1 = parent_dir(removal.registration)
     let p2 = parent_dir(p1)
     let common = if p1 != removal.registration && p2 != p1 && p2.starts_with("/") { p2 } else { repo.clone() }
-    let _: bool = wt(.HoldRemoval {
-        repo: move common, path: removal.worktree.path.clone()
-        confirmed: removal.risk.clone(), with_folder: removal.folder.is_some()
-    })?
+    hold_removal(common, removal.worktree.path.clone(), removal.risk.clone(), removal.folder.is_some())?
     removal
 }
 
@@ -791,7 +878,7 @@ pub fn scan_worktrees_from(store: Store, entries: Vec<IndexHit>, index_error: Op
 
 /// Every repository the already-running index, `suggested` or the user's own list leads to.
 pub fn scan_worktrees(store: Store, suggested: Vec<str>) -> Found needs { Core } fails { Failure } {
-    let found: IndexResult = wt(.IndexGitFiles { query: GIT_FILES_QUERY, limit: WORKTREE_SCANNED, suggested: suggested.clone() })?
+    let found = index_git_files(GIT_FILES_QUERY, WORKTREE_SCANNED, suggested)?
     scan_worktrees_from(store, found.entries, found.error)?
 }
 
@@ -801,7 +888,7 @@ pub fn register_repo(store: Store, dir: str) -> Registration needs { Core } fail
     let path = if inventory.worktrees.is_empty() { inventory.common_dir.clone() } else { inventory.worktrees[0].path.clone() }
     if !whole(inventory.common_dir) || !whole(path) { fail .Said("$dir isn't a valid UTF-8 path.") }
     let reg = Registration { common_dir: inventory.common_dir.clone(), path: move path }
-    let _: bool = wt(.Register { store: store.clone(), repo: reg.clone() })?
+    save_repo(store, reg.clone())?
     reg
 }
 

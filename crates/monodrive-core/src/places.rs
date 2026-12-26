@@ -8,6 +8,7 @@
 use crate::disk;
 #[cfg(feature = "rules")]
 use crate::search::Query;
+#[cfg(feature = "rules")]
 use crate::user_commands::Definition;
 #[cfg(feature = "rules")]
 use crate::volumes::{self, Volume, VolumeId};
@@ -53,6 +54,7 @@ pub struct Pinned {
     pub mount: PathBuf,
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Availability {
     /// Where the folder is now, on a remounted volume maybe not where it
@@ -81,6 +83,7 @@ impl Place {
 }
 
 /// A repository the user asked Monodrive to remember.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {
     pub common_dir: PathBuf,
@@ -88,6 +91,7 @@ pub struct Registration {
     pub path: PathBuf,
 }
 
+#[cfg(feature = "rules")]
 impl Registration {
     /// Whether the repository is still there, without running git.
     pub fn resolve(&self) -> Availability {
@@ -117,6 +121,7 @@ pub struct Source {
 }
 
 /// Where a search looks when its query has no `in:`.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -162,8 +167,10 @@ struct Saved {
     #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recent_searches: Vec<RecentSearch>,
+    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     repositories: Vec<Registration>,
+    #[cfg(feature = "rules")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     commands: Vec<Definition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -511,12 +518,14 @@ impl Store {
     }
 
     /// The registered repositories in the order they were registered.
+    #[cfg(feature = "rules")]
     pub fn repositories(&self) -> Result<Vec<Registration>, String> {
         Ok(self.saved()?.repositories)
     }
 
     /// Adds `repo`, or updates the one with its common Git folder where it
     /// is. `worktrees::register` finds what to pass.
+    #[cfg(feature = "rules")]
     pub fn register_repository(&self, repo: Registration) -> Result<(), String> {
         locked(&self.places, || {
             let mut saved = self.saved()?;
@@ -532,6 +541,7 @@ impl Store {
     /// Forgets the repository shown at `path`, or whose common Git folder
     /// it is, and returns it. Only the bookmark goes; Git and the files are
     /// untouched.
+    #[cfg(feature = "rules")]
     pub fn forget_repository(&self, path: &Path) -> Result<Registration, String> {
         let real = crate::paths::canonical(path).unwrap_or_else(|_| path.into());
         locked(&self.places, || {
@@ -552,10 +562,12 @@ impl Store {
     }
 
     /// The saved commands in the order they were saved.
+    #[cfg(feature = "rules")]
     pub fn commands(&self) -> Result<Vec<Definition>, String> {
         Ok(self.saved()?.commands)
     }
 
+    #[cfg(feature = "rules")]
     pub fn command(&self, name: &str) -> Result<Definition, String> {
         self.commands()?
             .into_iter()

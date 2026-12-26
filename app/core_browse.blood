@@ -10,6 +10,7 @@ pub enum BrowseAsk {
     Indexing
     Search { text: Option<str>, wanted: Wanted, limit: u64, caps: Caps }
     Find { wanted: Wanted, limit: u64 }
+    IndexGitFiles { query: str, limit: u64, suggested: Vec<str> }
     UserDirs { home: str }
     Ejects { volume: Volume }
     ReportsSpace { folder: CloudFolder }
@@ -124,8 +125,18 @@ pub fn search(text: Option<str>, wanted: Wanted, limit: u64) -> Packed needs { C
     packed(.Search { text: text.clone(), wanted: wanted.clone(), limit, caps: Caps {} })?
 }
 
+@derive(std.Json)
+pub struct IndexHit { name: str, path: str }
+
+@derive(std.Json)
+pub struct IndexResult { entries: Vec<IndexHit> = [], error: Option<str> = .None }
+
 /// What the index finds by name if it's running already.
 pub fn find(wanted: Wanted, limit: u64) -> Packed needs { Core } fails { Failure } { packed(.Find { wanted: wanted.clone(), limit })? }
+
+pub fn index_git_files(query: str, limit: u64, suggested: Vec<str>) -> IndexResult needs { Core } fails { Failure } {
+    browse(.IndexGitFiles { query: query.clone(), limit, suggested: suggested.clone() })?
+}
 
 pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } { browse(.UserDirs { home: home.clone() })? }
 

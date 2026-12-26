@@ -713,7 +713,10 @@ pub fn numbered_name(name: &str, n: u32) -> String {
 /// Waits for the child `pid` to exit without reaping it, so its pid can't
 /// be reused before `stop` or `wait` reaps it.
 #[cfg(unix)]
-pub(crate) fn exited(pid: libc::id_t) {
+pub const O_NONBLOCK: i32 = libc::O_NONBLOCK;
+
+#[cfg(unix)]
+pub fn exited(pid: libc::id_t) {
     loop {
         // SAFETY: `info` is a valid siginfo_t for waitid to fill.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -722,6 +725,111 @@ pub(crate) fn exited(pid: libc::id_t) {
         if r == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             return;
         }
+    }
+}
+
+/// Sends SIGTERM or SIGKILL to an unreaped child (or its process group).
+#[cfg(unix)]
+pub fn signal_process(pid: u32, group: bool, force: bool) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: caller ensures `pid` is an unreaped child of this process.
+    unsafe {
+        if group {
+            libc::killpg(pid, sig);
+        } else {
+            libc::kill(pid, sig);
+        }
+    }
+}
+
+/// Marks a pipe descriptor non-blocking.
+#[cfg(unix)]
+pub fn set_nonblocking(fd: std::os::fd::RawFd) {
+    // SAFETY: fcntl F_GETFL/F_SETFL on an open file descriptor owned by the caller.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+/// Polls up to 4 descriptors for readability/hangup with `timeout_ms` (`< 0` waits indefinitely).
+/// Returns a bitmask of ready indices.
+#[cfg(unix)]
+pub fn poll_fds(fds: &[std::os::fd::RawFd], timeout_ms: i32) -> io::Result<u8> {
+    let count = fds.len().min(4);
+    let mut entries = [libc::pollfd {
+        fd: -1,
+        events: libc::POLLIN,
+        revents: 0,
+    }; 4];
+    for (slot, &fd) in entries.iter_mut().zip(fds.iter().take(count)) {
+        slot.fd = fd;
+    }
+    let deadline = (timeout_ms >= 0)
+        .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
+    loop {
+        let wait = match deadline {
+            None => -1,
+            Some(until) => until
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32,
+        };
+        // SAFETY: `entries[..count]` are valid pollfd structs for open descriptors.
+        let r = unsafe { libc::poll(entries.as_mut_ptr(), count as libc::nfds_t, wait) };
+        if r < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        let mut mask = 0u8;
+        for (i, entry) in entries.iter().take(count).enumerate() {
+            if entry.revents != 0 {
+                mask |= 1u8 << i;
+            }
+        }
+        return Ok(mask);
+    }
+}
+
+/// Reads from an open descriptor, retrying on EINTR.
+#[cfg(unix)]
+pub fn read_fd(fd: std::os::fd::RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        // SAFETY: `fd` is open and `buf` is writable for `buf.len()` bytes.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        return Ok(n as usize);
+    }
+}
+
+/// Writes to an open descriptor, retrying on EINTR.
+#[cfg(unix)]
+pub fn write_fd(fd: std::os::fd::RawFd, buf: &[u8]) -> io::Result<usize> {
+    loop {
+        // SAFETY: `fd` is open and `buf` is readable for `buf.len()` bytes.
+        let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        return Ok(n as usize);
     }
 }
 

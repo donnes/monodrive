@@ -11,6 +11,10 @@ enum Act {
     Again(str)
     /// Runs a saved command, and says how it went once it ends.
     Run { name: str, paths: Vec<str>, agent: bool }
+    /// Runs a saved command, waits until its output contains `wait_for`, then cancels it.
+    RunCancel { name: str, paths: Vec<str>, wait_for: str }
+    /// Cancels a run by id.
+    CancelRun { run: u64 }
     /// Something else changing the files.
     Shell(str)
     /// Trashes copies as a scan verified them.
@@ -47,7 +51,7 @@ layer Scratch(desk: u64, dir: str, trash: str, move left: std.sync.Shared<std.sy
                 monodrive.core.native(desk, 1, .Owner { ask: .Shift { from: from.clone(), to, stamp, from_trash } })?
             }
             .FindTrashed { id, original, taken } => {
-                let paths = monodrive.core.native(desk, 1, .Worktrees { ask: .DirEntries { dir: trash_of(original, dir, trash) } })?
+                let paths = monodrive.core.native(desk, 1, .Disk { ask: .DirEntries { dir: trash_of(original, dir, trash) } })?
                 let paths: Vec<str> = scratch_answer(paths)?
                 let ids: Vec<Try<FileId>> = scratch_answer(monodrive.core.native(desk, 1, .Owner { ask: .Ids { paths: paths.clone() } })?)?
                 let found: Option<str> = .None
@@ -98,6 +102,12 @@ priv fn Act.request_line(act: Act, dir: str, trash: str, id: u64) -> Option<str>
             let origin = if agent { "{\"type\":\"agent\",\"client\":\"parity\"}" } else { "{\"type\":\"window\"}" }
             return .Some("{\"run_command\":{\"id\":\"r$id\",\"origin\":$origin,\"name\":${std.json.encode(name)},\"paths\":${std.json.encode(full)}}}")
         }
+        .RunCancel { name, paths, .. } => {
+            let full: Vec<str> = []
+            for path in paths { full.push(join(dir, path)) }
+            return .Some("{\"run_command\":{\"id\":\"r$id\",\"origin\":{\"type\":\"window\"},\"name\":${std.json.encode(name)},\"paths\":${std.json.encode(full)}}}")
+        }
+        .CancelRun { run } => return .Some("{\"cancel_run\":{\"run\":$run}}")
         .Agent(request) => ("{\"type\":\"agent\",\"client\":\"parity\"}", request.replace("@", dir))
         .Spare { keep, trash: copies } => {
             let (kept, going): (Vec<Seen>, Vec<Seen>) = ([], [])
@@ -236,6 +246,16 @@ priv fn Scene.rust(s: Scene, root: str, name: str) -> Told needs { monodrive.cor
                 let runs = hear(mut owner, "\"runs\"")?
                 while going(runs) { runs = hear(mut owner, "\"runs\"")? }
                 said.push(runs)
+            } else if s.acts[i] is .RunCancel { wait_for, .. } {
+                let runs = hear(mut owner, "\"runs\"")?
+                while going(runs) && (wait_for != "" && !runs.contains(wait_for)) {
+                    runs = hear(mut owner, "\"runs\"")?
+                }
+                let run_id = first_run_id(runs)
+                said.push(hear(mut owner, "{\"cancel_run\":{\"run\":$run_id}}")?)
+                let after = hear(mut owner, "\"runs\"")?
+                while going(after) { after = hear(mut owner, "\"runs\"")? }
+                said.push(after)
             }
         }
     }
@@ -258,6 +278,15 @@ priv fn hear(mut owner: std.sys.IoChild, line: str) -> str fails { std.sys.IoErr
 
 priv fn going(runs: str) -> bool { runs.contains("\"state\":\"running\"") }
 
+priv fn first_run_id(runs: str) -> u64 {
+    let key = "\"id\":"
+    let .Ok(at) = try runs.find(key) else { return 1 }
+    let start = at + key.len()
+    let end = start
+    while end < runs.len() && runs.byte(end) >= '0' && runs.byte(end) <= '9' { end += 1 }
+    std.num.parse_u64(runs[start..end]) ?? 1
+}
+
 /// Runs jobs to their end on this thread, in the order they start.
 priv fn work_all(engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core, std.sys.Clock } {
     loop {
@@ -268,7 +297,7 @@ priv fn work_all(engine: std.sync.Mutex<Engine>) needs { monodrive.core.Core, st
 
 /// Runs the scene through Blood's owner, which stops for good after `most`
 /// changes. Says how many it made.
-priv fn Scene.blood(s: Scene, stage: Stage, most: i64, mut said: Vec<str>) -> i64 needs { monodrive.core.Calls, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero } {
+priv fn Scene.blood(s: Scene, stage: Stage, most: i64, mut said: Vec<str>) -> i64 needs { monodrive.core.Calls, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refused, std.sys.IoError, std.sys.Nonzero } {
     let desk = monodrive.core.Calls.open()
     defer monodrive.core.Calls.close(desk)
     monodrive.core.Calls.begin(desk, 1)
@@ -277,20 +306,39 @@ priv fn Scene.blood(s: Scene, stage: Stage, most: i64, mut said: Vec<str>) -> i6
     let counted = left.share()
     provide { Scratch(desk, stage.dir, stage.trash, move counted) } {
         let engine = std.sync.Mutex.new(Engine.open(stage.paths)?)
-        defer { let _ = std.sync.Mutex.into_inner(move engine) }
-        for i in 0..s.acts.len() {
-            if left.with({ left => left.load(.SeqCst) }) < 0 { break }
-            let line = try { s.acts[i].request_line(stage.dir, stage.trash, i)? } catch { Refused { .. } | std.sys.IoError { .. } | std.sys.Nonzero { .. } => .None }
-            let line = line ?? { continue }
-            said.push(reply(engine, line, stage.paths))
-            work_all(engine)
-            said.push(reply(engine, "\"jobs\"", stage.paths))
-            if s.acts[i] is .Run { .. } { 
-                let runs = reply(engine, "\"runs\"", stage.paths)
-                while going(runs) { runs = reply(engine, "\"runs\"", stage.paths) }
-                said.push(runs)
+        let runs = std.sync.Mutex.new(RunsState.new())
+        let cmd_work = std.sync.Channel.unbounded<u64>()
+        scope {
+            let worker = fork { run_through(runs, cmd_work) }
+            for i in 0..s.acts.len() {
+                if left.with({ left => left.load(.SeqCst) }) < 0 { break }
+                let line = try { s.acts[i].request_line(stage.dir, stage.trash, i)? } catch { Refused { .. } | std.sys.IoError { .. } | std.sys.Nonzero { .. } => .None }
+                let line = line ?? { continue }
+                said.push(reply(engine, runs, cmd_work, line, stage.paths))
+                work_all(engine)
+                said.push(reply(engine, runs, cmd_work, "\"jobs\"", stage.paths))
+                if s.acts[i] is .Run { .. } {
+                    let cur = reply(engine, runs, cmd_work, "\"runs\"", stage.paths)
+                    while going(cur) { cur = reply(engine, runs, cmd_work, "\"runs\"", stage.paths) }
+                    said.push(cur)
+                } else if s.acts[i] is .RunCancel { wait_for, .. } {
+                    let cur = reply(engine, runs, cmd_work, "\"runs\"", stage.paths)
+                    while going(cur) && (wait_for != "" && !cur.contains(wait_for)) {
+                        cur = reply(engine, runs, cmd_work, "\"runs\"", stage.paths)
+                    }
+                    let run_id = first_run_id(cur)
+                    said.push(reply(engine, runs, cmd_work, "{\"cancel_run\":{\"run\":$run_id}}", stage.paths))
+                    let after = reply(engine, runs, cmd_work, "\"runs\"", stage.paths)
+                    while going(after) { after = reply(engine, runs, cmd_work, "\"runs\"", stage.paths) }
+                    said.push(after)
+                }
             }
+            std.sync.Channel.close(cmd_work)
+            std.tasks.Task.join_ok(move worker)
         }
+        std.sync.Channel.release(move cmd_work)
+        let _ = std.sync.Mutex.into_inner(move runs)
+        let _ = std.sync.Mutex.into_inner(move engine)
     }
     most - left.with { left => left.load(.SeqCst) }
 }
@@ -315,7 +363,7 @@ priv fn Told.apart(rust: Told, blood: Told) -> str {
 }
 
 /// Where the two owners part over the scene, or "".
-fn Scene.compare(s: Scene, root: str) -> (str, Told) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn Scene.compare(s: Scene, root: str) -> (str, Told) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let rust = s.rust(root, "rusty")?
     let stage = s.stage(root, "blood")?
     let said: Vec<str> = []
@@ -325,7 +373,7 @@ fn Scene.compare(s: Scene, root: str) -> (str, Told) needs { monodrive.core.Call
 }
 
 test "both owners rename, make, trash, put back, undo and redo the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
         defer std.r#test.TempDir.close(move tmp)?
         let scene = Scene {
@@ -370,7 +418,7 @@ priv fn contents_of(tree: str) -> Vec<str> {
 /// Stops Blood's owner after every `step`th change it makes over the scene, then has
 /// Rust's settle one folder left so and Blood's its twin. Says where the two
 /// part, or which contents either lost.
-fn Scene.crash(s: Scene, root: str, step: i64, keeps_all: bool) -> str needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+fn Scene.crash(s: Scene, root: str, step: i64, keeps_all: bool) -> str needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let whole = s.stage(root, "whole")?
     let before = contents_of(whole.tree()?)
     let ignored: Vec<str> = []
@@ -415,16 +463,22 @@ priv fn Stage.after_blood(s: Stage) -> Told needs { monodrive.core.Calls, std.sy
     let said: Vec<str> = []
     provide { Scratch(desk, s.dir, s.trash, move left) } {
         let engine = std.sync.Mutex.new(Engine.open(s.paths)?)
-        defer { let _ = std.sync.Mutex.into_inner(move engine) }
-        said.push(reply(engine, "\"jobs\"", s.paths))
-        for line in after_lines() { said.push(reply(engine, line, s.paths)) }
+        let runs = std.sync.Mutex.new(RunsState.new())
+        let cmd_work = std.sync.Channel.unbounded<u64>()
+        defer {
+            std.sync.Channel.release(move cmd_work)
+            let _ = std.sync.Mutex.into_inner(move runs)
+            let _ = std.sync.Mutex.into_inner(move engine)
+        }
+        said.push(reply(engine, runs, cmd_work, "\"jobs\"", s.paths))
+        for line in after_lines() { said.push(reply(engine, runs, cmd_work, line, s.paths)) }
     }
     s.told(said)?
 }
 
 /// Compares the owners over the scene and, every `step` changes, over what a
 /// crash there leaves; 0 never stops one.
-priv fn both(scene: Scene, step: i64, keeps_all: bool) -> Told needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.test.Asserts } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+priv fn both(scene: Scene, step: i64, keeps_all: bool) -> Told needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, std.test.Asserts } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
     defer std.r#test.TempDir.close(move tmp)?
     let root = std.sys.Fs.resolve(tmp.path())?
@@ -438,7 +492,7 @@ priv fn both(scene: Scene, step: i64, keeps_all: bool) -> Told needs { monodrive
 }
 
 test "an owner stopped at any change leaves what both owners settle the same way, with every file" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let _ = both(Scene {
             files: "echo a > a; echo b > b; mkdir dir; echo x > dir/x; echo c > c; echo e > e"
             acts: [
@@ -456,7 +510,7 @@ priv const FROM: str = "\"paths\":[\"@/from/a\",\"@/from/dir\",\"@/from/b\"]"
 priv fn closely(choice: str) -> i64 { if choice == "replace" { 1 } else { 3 } }
 
 test "both owners copy under each conflict choice, and settle any of it the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         for choice in ["keep_both", "replace", "skip", "stop"] {
             let _ = both(Scene { files: TAKEN, acts: [.Ask("{\"type\":\"copy\",$FROM,\"into\":\"@/into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")] }, closely(choice), true)?
         }
@@ -464,7 +518,7 @@ test "both owners copy under each conflict choice, and settle any of it the same
 }
 
 test "both owners move under each conflict choice, and settle any of it the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         for choice in ["keep_both", "replace", "skip", "stop"] {
             let _ = both(Scene { files: TAKEN, acts: [.Ask("{\"type\":\"move\",$FROM,\"into\":\"@/to-into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, closely(choice), true)?
         }
@@ -472,7 +526,7 @@ test "both owners move under each conflict choice, and settle any of it the same
 }
 
 test "both owners answer, continue, cancel and refuse jobs the same way, and settle any of it so" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let told = both(Scene { files: TAKEN, acts: [
             .Ask("{\"type\":\"copy\",$FROM,\"into\":\"@/into\"}"), .Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"skip\"}"), .Ask("{\"type\":\"retry\",\"job\":1}"), .Ask("{\"type\":\"undo\"}")
             .Ask("{\"type\":\"move\",$FROM,\"into\":\"@/into\"}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":40}"), .Ask("{\"type\":\"retry\",\"job\":4,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"undo\"}")
@@ -485,7 +539,7 @@ test "both owners answer, continue, cancel and refuse jobs the same way, and set
 }
 
 test "both owners compress and extract the same way, and settle any of it so" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let files = "mkdir site into; echo index > site/index; mkdir site/img; printf 'png' > site/img/p.png; echo a > a; echo b > b; find . -exec touch -t 202311142213 {} +"
         for make in ["zip", "7z", "tar.zst"] {
             let archive = "site.$make"
@@ -502,7 +556,7 @@ test "both owners compress and extract the same way, and settle any of it so" {
 }
 
 test "both owners rename a batch through swaps and cycles, and settle any of it the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let three = "\"paths\":[\"@/a\",\"@/b\",\"@/c\"]"
         let _ = both(Scene { files: "echo 1 > a; echo 2 > b; echo 3 > c; echo 4 > d", acts: [
             .Ask("{\"type\":\"rename_many\",$three,\"rule\":{\"type\":\"names\",\"names\":[\"b\",\"c\",\"a\"]}}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")
@@ -523,7 +577,7 @@ test "both owners rename a batch through swaps and cycles, and settle any of it 
 }
 
 test "both owners clean up, sort, save edits, empty the Trash and settle any of it the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let files = "for f in a b c; do echo same > $$f; done; echo photo > photo.jpg; echo edited > .monodrive-edit-1.jpg; echo edited > .monodrive-edit-2.png; mkdir there; echo t > there/c; echo 1 > one; echo 2 > two"
         let _ = both(Scene { files: files.clone(), acts: [.Spare { keep: ["a"], trash: ["b", "c"] }, .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}"), .Sort { folder: "sorted", items: ["one", "two"] }, .Save { source: "photo.jpg", prepared: ".monodrive-edit-1.jpg", save: "{\"type\":\"replace\"}" }] }, 1, true)?
         let _ = both(Scene { files: files.clone(), acts: [
@@ -541,7 +595,7 @@ test "both owners clean up, sort, save edits, empty the Trash and settle any of 
 }
 
 test "both owners send many items to the Trash as a job, and settle any of it the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let paths: Vec<str> = []
         for i in 0..102 { paths.push("\"@/f$i\"") }
         paths.push("\"@/none\"")
@@ -551,20 +605,50 @@ test "both owners send many items to the Trash as a job, and settle any of it th
 }
 
 test "both owners run a saved command on what it's given, and only one that's saved" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let saved = "{\"commands\":[{\"name\":\"Count\",\"program\":\"wc\",\"args\":[\"-c\",\"{path}\"]},{\"name\":\"Say\",\"program\":\"/bin/sh\",\"args\":[\"-c\",\"echo $$V é; exit 3\"],\"cwd\":\"home\",\"env\":{\"V\":\"v\"}}]}"
         let told = both(Scene { files: "echo a > 'a b'; echo '$saved' > ../places.json; echo cc > c", acts: [
             .Run { name: "Count", paths: ["a b", "c"], agent: false }, .Run { name: "Say", paths: [], agent: true }, .Run { name: "Count", paths: [], agent: false }, .Run { name: "Gone", paths: ["c"], agent: false }
             .Shell("echo '{\"agents_change_files\":false}' > ../settings.json"), .Run { name: "Say", paths: ["c"], agent: true }, .Run { name: "Say", paths: ["c"], agent: false }
+            .CancelRun { run: 1 }, .CancelRun { run: 99 }
         ] }, 0, true)?
         assert told.said[2].contains("a b") && told.said[5].contains("v é")
+    }
+}
+
+test "both owners handle SIGTERM-ignoring commands, grandchildren holding output, output limits, timeouts and cancellation the same way" {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
+        let cmds = r#"{"commands":[
+            {"name":"IgnoreTerm","program":"/bin/sh","args":["-c","trap '' TERM; echo stubborn; sleep 30"],"cwd":"home","timeout_seconds":1},
+            {"name":"Grandchild","program":"/bin/sh","args":["-c","sh -c 'sleep 30' & echo parent"],"cwd":"home","timeout_seconds":10},
+            {"name":"Flood","program":"/bin/sh","args":["-c","printf 'HEAD'; i=0; while [ $i -lt 400 ]; do printf '0123456789'; i=$((i+1)); done; printf 'TAIL'"],"cwd":"home","output_limit":1024},
+            {"name":"TimeoutContinue","program":"/bin/sh","args":["-c","if [ \"$(basename \"$1\")\" = slow ]; then echo first; sleep 30; else echo second; fi","sh","{path}"],"cwd":"selection","timeout_seconds":1},
+            {"name":"CancelDuring","program":"/bin/sh","args":["-c","echo running-1; sleep 30; echo never","sh","{path}"],"cwd":"selection","timeout_seconds":30},
+            {"name":"CancelMulti","program":"/bin/sh","args":["-c","b=$(basename \"$1\"); if [ \"$b\" = a ]; then echo done-a; elif [ \"$b\" = b ]; then echo ready-b; sleep 30; else echo never-c; fi","sh","{path}"],"cwd":"selection","timeout_seconds":30}
+        ]}"#
+        let told = both(Scene {
+            files: "touch slow fast a b c\ncat <<'EOF' > ../places.json\n$cmds\nEOF\n"
+            acts: [
+                .Run { name: "IgnoreTerm", paths: [], agent: false }
+                .Run { name: "Grandchild", paths: [], agent: false }
+                .Run { name: "Flood", paths: [], agent: false }
+                .Run { name: "TimeoutContinue", paths: ["slow", "fast"], agent: false }
+                .RunCancel { name: "CancelDuring", paths: ["a", "b"], wait_for: "running-1" }
+                .RunCancel { name: "CancelMulti", paths: ["a", "b", "c"], wait_for: "ready-b" }
+            ]
+        }, 0, true)?
+        let all = std.text.join(told.said, "\n")
+        assert all.contains("stubborn") && all.contains("\"timed_out\"")
+        assert all.contains("parent") && all.contains("\"completed\"")
+        assert all.contains("HEAD") && all.contains("TAIL") && all.contains("\"total\":4008,\"kept\":1024")
+        assert all.contains("second") && all.contains("\"cancelled\"") && all.contains("done-a") && !all.contains("never-c")
     }
 }
 
 priv const GIT: str = "export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000' GIT_CONFIG_GLOBAL=/dev/null"
 
 test "both owners remove a worktree only at the risk confirmed, and settle any of it the same way" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let files = "$GIT; git init -q -b main repo; cd repo; echo a > a; git add .; git commit -qm one; git worktree add -q ../side -b side; echo mine > ../side/mine; git worktree add -q ../gone -b gone; mv ../gone ../../elsewhere"
         let _ = both(Scene { files: files.clone(), acts: [.RemoveWorktree { repo: "repo", path: "side" }, .Ask("{\"type\":\"undo\"}"), .RemoveWorktree { repo: "repo", path: "gone" }] }, 1, true)?
         let told = both(Scene { files, acts: [
@@ -580,7 +664,7 @@ test "both owners remove a worktree only at the risk confirmed, and settle any o
 // Linux always has a second volume a test may write to.
 test "both owners move between volumes by copying first, and settle any of it with every file" {
     if !(std.os.target() is .Linux) { return }
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let far = std.r#test.TempDir.new_in("/dev/shm", "md-")?
         defer std.r#test.TempDir.close(move far)?
         let files = "mkdir -p dir/in \"${far.path()}/$$(basename \"$$(dirname @)\")\"; ln -s \"${far.path()}/$$(basename \"$$(dirname @)\")\" far; mkdir -p \"far/.Trashes/$$(id -u)\"; echo a > a; echo x > dir/in/x; echo old > far/a"
@@ -592,7 +676,7 @@ test "both owners move between volumes by copying first, and settle any of it wi
 }
 
 /// Damages the journals two twins left, then has each owner open one.
-priv fn reopened(damage: str) -> (Try<Told>, Try<Told>) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+priv fn reopened(damage: str) -> (Try<Told>, Try<Told>) needs { monodrive.core.Calls, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Refused, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
     defer std.r#test.TempDir.close(move tmp)?
     let root = std.sys.Fs.resolve(tmp.path())?
@@ -609,7 +693,7 @@ priv fn reopened(damage: str) -> (Try<Told>, Try<Told>) needs { monodrive.core.C
 }
 
 test "a journal opens however its last append was torn, and never past a line that doesn't read" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         for damage in ["truncate -s -9 journal.jsonl", "truncate -s -1 journal.jsonl", "printf '{\"record\":\"be' >> journal.jsonl", "l=$$(tail -n 1 journal.jsonl); sed -i.bak '$$d' journal.jsonl; printf '{\"record\":\"end\",\"op\":%s\\n' \"$$l\" >> journal.jsonl", ": > journal.jsonl", "rm journal.jsonl"] {
             let (rust, blood) = reopened(damage)?
             let a = if rust is .Ok(told) { told } else { std.r#test.fail_msg("Rust refused after $damage"); return }
@@ -623,7 +707,7 @@ test "a journal opens however its last append was torn, and never past a line th
 }
 
 test "a long journal is trimmed to its latest operations, which undo still reaches" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
         defer std.r#test.TempDir.close(move tmp)?
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -641,7 +725,7 @@ test "a long journal is trimmed to its latest operations, which undo still reach
 }
 
 test "what agents changed is told from the journal, newest first, without an owner" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "md-")?
         defer std.r#test.TempDir.close(move tmp)?
         let scene = Scene { files: "echo a > a; echo b > b; mkdir dir", acts: [
@@ -672,7 +756,7 @@ priv fn has_server() -> bool needs { std.sys.Fs, std.sys.Env } {
 priv const SERVER: str = "echo '{\"remotes\":[{\"id\":\"box\",\"host\":\"box\"}]}' > ../places.json; mkdir -p srv/dir here/d; echo one > srv/a; echo in > srv/dir/in; ln -s in srv/dir/link; echo mine > here/a; echo new > here/b; echo deep > here/d/deep; touch -t 202311142213 srv/a srv/dir/in here/a here/b here/d/deep"
 
 test "both owners copy from a server the same way, and settle any of it with every file" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         if !has_server() { return }
         let from = "\"paths\":[{\"source\":\"box\",\"path\":\"@/srv/a\"},{\"source\":\"box\",\"path\":\"@/srv/dir\"}],\"into\":\"@/here\""
         let _ = both(Scene { files: SERVER, acts: [.Ask("{\"type\":\"download\",$from,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"undo\"}")] }, 4, true)?
@@ -685,7 +769,7 @@ test "both owners copy from a server the same way, and settle any of it with eve
 }
 
 test "both owners copy to a server the same way, and settle any of it with every file" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
         if !has_server() { return }
         let _ = both(Scene { files: SERVER, acts: [.Ask("{\"type\":\"upload\",\"paths\":[\"@/here/b\",\"@/here/d\"],\"into\":{\"source\":\"box\",\"path\":\"@/srv\"}}")] }, 3, true)?
         let to = "\"into\":{\"source\":\"box\",\"path\":\"@/srv\"}"

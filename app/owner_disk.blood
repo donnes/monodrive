@@ -67,11 +67,6 @@ pub enum Ask {
     Reply { client: u64, line: str }
     Wake
     Close
-
-    StartRun { id: str, origin: monodrive.core.Origin, plan: Invoked }
-    Runs
-    CancelRun { run: u64 }
-    RunsBusy
 }
 
 /// When a journal line must reach the disk.
@@ -100,13 +95,6 @@ impl std.Json for SeenRemote {
 
 @derive(std.Json)
 pub struct Looked { found: Try<Found>, folder: bool, package: bool }
-
-/// A command's run as core starts it.
-@derive(std.Json)
-pub struct Invoked { name: str, invocations: Vec<InvokedOne>, env: Map<str, str>, timeout_seconds: u64, output_limit: u64 }
-
-@derive(std.Json)
-pub struct InvokedOne { argv: Vec<str>, cwd: str }
 
 /// Why nothing changed, or why something couldn't, for the person to read.
 pub struct Refused { why: str }

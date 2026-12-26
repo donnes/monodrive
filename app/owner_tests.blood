@@ -34,3 +34,73 @@ test "a server that hangs up can't end the process, whatever is being written to
         assert ignored()? & 0x1000 != 0
     }
 }
+
+/// Signals `closed` the moment the first invocation finishes (`Proc.Close`) and
+/// waits for `ack` before returning, so the test cancels strictly between invocations.
+priv layer CancelBetweenCore(desk: u64, closed: std.sync.Channel<bool>, ack: std.sync.Channel<bool>): monodrive.core.Core needs { monodrive.core.Calls } {
+    fn ask(ask: monodrive.core.Ask) -> Vec<u8> fails { monodrive.core.Failure } {
+        let closing = ask is .Proc { ask: .Close { .. } }
+        let out = monodrive.core.native(desk, 1, ask)?
+        if closing {
+            let _ = closed.try_send(true)
+            let _ = try ack.recv()
+        }
+        move out
+    }
+}
+
+test "cancelling a saved command between invocations stops remaining invocations and keeps the first's exit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, monodrive.core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-cmd-between-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let desk = monodrive.core.Calls.open()
+        defer monodrive.core.Calls.close(desk)
+        monodrive.core.Calls.begin(desk, 1)
+
+        let plan = monodrive.core.CommandPlan {
+            name: "Two"
+            invocations: [
+                monodrive.core.CommandInvocation { argv: ["/bin/sh", "-c", "echo first"], cwd: dir.clone() }
+                monodrive.core.CommandInvocation { argv: ["/bin/sh", "-c", "echo second"], cwd: dir.clone() }
+            ]
+            env: Map.new()
+            timeout_seconds: 10
+            output_limit: 4096
+        }
+        let runs = std.sync.Mutex.new(RunsState.new())
+        defer { let _ = std.sync.Mutex.into_inner(move runs) }
+        let (id, is_new) = runs.with { mut r => r.start("req-1", .Window, plan.clone(), 100)? }
+        assert id == 1 && is_new
+        // Idempotent retry returns the same run id.
+        let (same_id, again) = runs.with { mut r => r.start("req-1", .Window, plan.clone(), 100)? }
+        assert same_id == 1 && !again
+
+        let closed = std.sync.Channel.unbounded<bool>()
+        defer std.sync.Channel.release(move closed)
+        let ack = std.sync.Channel.unbounded<bool>()
+        defer std.sync.Channel.release(move ack)
+        scope {
+            let runner = fork {
+                provide { CancelBetweenCore(desk, closed, ack) } {
+                    execute_run(runs, id)
+                }
+            }
+            let _ = try closed.recv()
+            runs.with { mut r => let _ = try r.cancel(id) }
+            let _ = ack.try_send(true)
+            std.tasks.Task.join_ok(move runner)
+        }
+        let json = runs.with { r => r.list_json(0) }
+        assert json.contains("\"state\":\"cancelled\"")
+        assert json.contains("\"progress\":[{\"ended\":{\"exited\":0}")
+        assert json.contains("\"output\":{\"head\":\"first\\n\",\"tail\":\"\",\"total\":6,\"kept\":6}")
+
+        // Refuses a 9th concurrent run.
+        for i in 0..CMD_MAX_RUNNING {
+            let _ = runs.with { mut r => r.start("slot-$i", .Window, plan.clone(), 100)? }
+        }
+        let ninth = try { let _ = runs.with { mut r => r.start("slot-9", .Window, plan.clone(), 100)? }; "" } catch { Refused { why } => why }
+        assert ninth.contains("8 commands are already running")
+    }
+}

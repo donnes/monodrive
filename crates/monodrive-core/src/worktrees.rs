@@ -2,26 +2,37 @@
 //! worktree's changes, read from Git itself. Git stays the authority; Monodrive
 //! keeps only the repositories the user registered, in places.json.
 
+#[cfg(feature = "rules")]
 use crate::disk::{executable, exited};
+#[cfg(feature = "rules")]
 use crate::os_ext::{CommandExt as _, OsStrExt};
 #[cfg(feature = "rules")]
 use crate::places::{self, Registration};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "rules")]
 use std::io::{self, Read};
+#[cfg(feature = "rules")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "rules")]
 use std::process::{Child, Command, Stdio};
+#[cfg(feature = "rules")]
 use std::sync::mpsc;
+#[cfg(feature = "rules")]
 use std::time::{Duration, Instant};
 
 /// The most Monodrive reads of what git prints, and of what it says went
 /// wrong.
+#[cfg(feature = "rules")]
 const OUTPUT_LIMIT: u64 = 8 << 20;
+#[cfg(feature = "rules")]
 const ERROR_LIMIT: u64 = 64 << 10;
 /// The most read of a `.git` file or a worktree's `gitdir`, which hold a
 /// path.
+#[cfg(feature = "rules")]
 const LINK_LIMIT: u64 = 64 << 10;
 
 /// The git Monodrive runs, and how long one command may take.
+#[cfg(feature = "rules")]
 #[derive(Clone, Debug)]
 pub struct Git {
     pub program: PathBuf,
@@ -181,6 +192,7 @@ impl Risk {
     }
 }
 
+#[cfg(feature = "rules")]
 impl Git {
     /// The first `git` on `PATH`, then Homebrew's, so the window, which
     /// gets launchd's `PATH`, finds the git a terminal does. `/usr/bin/git`
@@ -322,6 +334,7 @@ impl Git {
 }
 
 /// Kills the git this call started, and only it, and reaps it.
+#[cfg(feature = "rules")]
 fn stop(child: &mut Child, why: String) -> String {
     let _ = child.kill();
     let _ = child.wait();
@@ -330,6 +343,7 @@ fn stop(child: &mut Child, why: String) -> String {
 
 /// Whether Xcode or the Command Line Tools are installed, asked of
 /// `xcode-select`, which never offers to install them.
+#[cfg(feature = "rules")]
 fn developer_tools() -> bool {
     let Ok(out) = Command::new("/usr/bin/xcode-select")
         .arg("-p")
@@ -344,6 +358,7 @@ fn developer_tools() -> bool {
 }
 
 /// The folder `dir` is checked to be one Git can be asked about.
+#[cfg(feature = "rules")]
 pub fn folder(dir: &Path) -> Result<(), String> {
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
@@ -835,6 +850,7 @@ fn link(file: &Path, prefix: &[u8]) -> io::Result<Option<PathBuf>> {
 }
 
 /// What a safe non-blocking read of a link file (`.git`, `gitdir`, `commondir`) found.
+#[cfg(feature = "rules")]
 #[derive(Serialize)]
 pub enum LinkFile {
     Dir,
@@ -844,6 +860,7 @@ pub enum LinkFile {
 }
 
 /// Reads a small link file without blocking on a FIFO or filling memory.
+#[cfg(feature = "rules")]
 pub fn read_link_file(path: &Path) -> LinkFile {
     match std::fs::metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,

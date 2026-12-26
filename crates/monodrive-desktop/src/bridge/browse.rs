@@ -60,6 +60,12 @@ pub(super) enum Ask {
         wanted: Wanted,
         limit: usize,
     },
+    /// Entries matching `query` from an already-running index, plus `suggested`'s `.git`.
+    IndexGitFiles {
+        query: String,
+        limit: usize,
+        suggested: Vec<PathBuf>,
+    },
     #[cfg(target_os = "linux")]
     UserDirs {
         home: PathBuf,
@@ -389,6 +395,46 @@ impl Ask {
                     &Head::default(),
                     found.iter().map(|entry| row(entry, false)),
                 )
+            }
+            Self::IndexGitFiles {
+                query,
+                limit,
+                suggested,
+            } => {
+                #[derive(Serialize)]
+                struct IndexHit {
+                    name: String,
+                    path: String,
+                }
+                #[derive(Serialize)]
+                struct IndexResult {
+                    entries: Vec<IndexHit>,
+                    error: Option<String>,
+                }
+                let mut hits = Vec::new();
+                let mut error = None;
+                match desk.find(&query, limit) {
+                    Some(Ok(found)) => {
+                        hits.extend(found.into_iter().map(|entry| IndexHit {
+                            name: entry.name,
+                            path: entry.path.to_string_lossy().into_owned(),
+                        }));
+                    }
+                    Some(Err(why)) => error = Some(why),
+                    None => {}
+                }
+                for path in &suggested {
+                    if let Ok(entry) = entries::entry_at(&path.join(".git")) {
+                        hits.push(IndexHit {
+                            name: entry.name,
+                            path: entry.path.to_string_lossy().into_owned(),
+                        });
+                    }
+                }
+                json(&IndexResult {
+                    entries: hits,
+                    error,
+                })
             }
             #[cfg(target_os = "linux")]
             Self::UserDirs { home } => json(

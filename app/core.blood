@@ -41,10 +41,10 @@ pub enum Ask {
     Overview { ask: OverviewAsk }
     Owner { ask: monodrive.owner.Ask }
     Plans { ask: PlansAsk }
+    Proc { ask: ProcAsk }
     Settings { ask: SettingsAsk }
     Sharing { ask: SharingAsk }
     Space { ask: SpaceAsk }
-    Worktrees { ask: WorktreesAsk }
 }
 
 /// `monodrive_core`, for the request `run` of the desktop `desk`.

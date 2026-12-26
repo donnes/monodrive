@@ -420,3 +420,43 @@ test "usage payload carries only versions and disables person profiles and geoip
     assert member(props, r#"$os_version"#).as_str() == .Some("6.12")
     if props is .Object { keys, .. } { assert keys.len() == 5 } else { assert false }
 }
+
+test "saved commands, repositories and recents preserve other places.json keys and cap recents at 50" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-places-ext-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let m = MadeUp.under(dir)?
+        let desk = core.Calls.open()
+        core.Calls.begin(desk, 1)
+        defer core.Calls.close(desk)
+
+        provide { MadeUpCore(desk, 1, m) } {
+            let store = m.store.clone()
+            std.sys.write_text(store.places, "{\"keep\":true}\n")?
+
+            let cmd = core.CommandDef { name: "  Echo  ", program: "/bin/echo", args: [core.CMD_PATHS] }
+            let saved = core.save_command(store, cmd)?
+            assert saved.name == "Echo"
+            assert core.saved_commands(store)?.len() == 1
+            assert core.saved_command(store, "Echo")?.program == "/bin/echo"
+            assert std.sys.Fs.read_text(store.places)?.contains("\"keep\"")
+
+            core.remove_command(store, "Echo")?
+            assert core.saved_commands(store)?.is_empty()
+            assert (try core.saved_command(store, "Echo")) is .Err(_)
+
+            for i in 0..55u64 {
+                core.record_recent(store, "$dir/f$i.txt")?
+            }
+            core.record_recent(store, "$dir/f10.txt")?
+            let recents = core.recents_list(store)?
+            assert recents.len() == 50 && recents[0] == "$dir/f10.txt" && recents[1] == "$dir/f54.txt"
+
+            // Corrupt recents.json is never overwritten.
+            std.sys.write_text(store.recents, "{ broken")?
+            assert (try core.record_recent(store, "$dir/x.txt")) is .Err(_)
+            assert std.sys.Fs.read_text(store.recents)? == "{ broken"
+        }
+    }
+}

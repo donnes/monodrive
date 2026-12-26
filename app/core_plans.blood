@@ -4,6 +4,7 @@ namespace monodrive.core
 pub enum PlansAsk {
     Rename { paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<monodrive.owner.Planned> }
     EmptyTrash
+    HoldRemoval { repo: str, path: str, confirmed: Risk, with_folder: bool }
 }
 
 @derive(std.Json, Copy)
@@ -17,3 +18,8 @@ pub fn hold_rename(paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<mon
 
 /// Counts what Empty Trash would erase, which core holds as `hold_rename` does.
 pub fn count_trash() -> Trashed needs { Core } fails { Failure } { read(.Plans { ask: .EmptyTrash })? }
+
+/// Holds a reviewed worktree removal under this request's id for `Confirm`.
+pub fn hold_removal(repo: str, path: str, confirmed: Risk, with_folder: bool) needs { Core } fails { Failure } {
+    let _: bool = read(.Plans { ask: .HoldRemoval { repo: repo.clone(), path: path.clone(), confirmed: confirmed.clone(), with_folder } })?
+}

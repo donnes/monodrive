@@ -35,6 +35,7 @@ pub(crate) fn display<T: std::fmt::Display, S: Serializer>(
 }
 
 /// `path` for a variant that doesn't name it.
+#[cfg(feature = "rules")]
 pub(crate) fn unnamed_path<S: Serializer>(value: &Path, to: S) -> Result<S::Ok, S::Error> {
     unnamed(&value.to_string_lossy(), to)
 }

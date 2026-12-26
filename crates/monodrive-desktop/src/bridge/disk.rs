@@ -4,9 +4,14 @@ use super::{Answer, json};
 use monodrive_core::{cloud, disk, paths, sizes};
 use serde::{Deserialize, Serialize};
 use std::{
+    io::{self, Read as _},
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+/// The most read of a `.git` file or a worktree's `gitdir`, which hold a path.
+const LINK_LIMIT: u64 = 64 << 10;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -20,6 +25,16 @@ pub(super) enum Ask {
     FolderStates { paths: Vec<PathBuf> },
     /// Canonical path for each path, or the error string.
     Canonical { paths: Vec<PathBuf> },
+    /// Canonical path for each path, keeping NotFound distinct from other errors.
+    ResolvePaths { paths: Vec<PathBuf> },
+    /// Metadata kind and symlink status for each path.
+    Probe { paths: Vec<PathBuf> },
+    /// Non-blocking bounded read (<= 64 KB) for `.git`, `gitdir`, `commondir`.
+    ReadLinks { paths: Vec<PathBuf> },
+    /// Immediate entry paths inside `dir`, keeping the OS error.
+    DirEntries { dir: PathBuf },
+    /// Whether each path is an executable file.
+    Executable { paths: Vec<PathBuf> },
     /// When the item at `path` last changed, in seconds since 1970.
     Modified { path: PathBuf },
     /// What each file says, when it's text.
@@ -80,6 +95,36 @@ enum FolderState {
 #[derive(Serialize)]
 enum Canonical {
     Ok { path: String },
+    Err { message: String },
+}
+
+#[derive(Serialize)]
+enum Canon {
+    Ok { path: String },
+    NotFound { message: String },
+    Err { message: String },
+}
+
+#[derive(Serialize)]
+enum ProbeKind {
+    Folder,
+    File,
+    Other,
+    Missing { message: String },
+    Err { message: String },
+}
+
+#[derive(Serialize)]
+struct Probed {
+    kind: ProbeKind,
+    symlink: bool,
+}
+
+#[derive(Serialize)]
+enum LinkFile {
+    Dir,
+    Regular { text: String },
+    Missing,
     Err { message: String },
 }
 
@@ -151,6 +196,88 @@ fn canonical(path: &Path) -> Canonical {
     }
 }
 
+fn resolve_path(path: &Path) -> Canon {
+    match paths::canonical(path) {
+        Ok(real) => Canon::Ok {
+            path: real.to_string_lossy().into_owned(),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Canon::NotFound {
+            message: e.to_string(),
+        },
+        Err(e) => Canon::Err {
+            message: e.to_string(),
+        },
+    }
+}
+
+fn probe_one(path: &Path) -> Probed {
+    let symlink = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
+    let kind = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => ProbeKind::Folder,
+        Ok(meta) if meta.is_file() => ProbeKind::File,
+        Ok(_) => ProbeKind::Other,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => ProbeKind::Missing {
+            message: e.to_string(),
+        },
+        Err(e) => ProbeKind::Err {
+            message: e.to_string(),
+        },
+    };
+    Probed { kind, symlink }
+}
+
+fn read_link_file(path: &Path) -> LinkFile {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
+        Err(e) => {
+            return LinkFile::Err {
+                message: e.to_string(),
+            };
+        }
+        Ok(meta) if meta.is_dir() => return LinkFile::Dir,
+        Ok(_) => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(disk::O_NONBLOCK);
+    let opened = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return LinkFile::Missing,
+        Err(e) => {
+            return LinkFile::Err {
+                message: e.to_string(),
+            };
+        }
+    };
+    let shown = path.display();
+    match opened.metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return LinkFile::Err {
+                message: format!("{shown} isn't a regular file."),
+            };
+        }
+        Err(e) => {
+            return LinkFile::Err {
+                message: e.to_string(),
+            };
+        }
+    }
+    let mut bytes = Vec::new();
+    if let Err(e) = opened.take(LINK_LIMIT + 1).read_to_end(&mut bytes) {
+        return LinkFile::Err {
+            message: e.to_string(),
+        };
+    }
+    if bytes.len() as u64 > LINK_LIMIT {
+        return LinkFile::Err {
+            message: format!("{shown} is over {} KB.", LINK_LIMIT >> 10),
+        };
+    }
+    LinkFile::Regular {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
 fn read_strict(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -209,6 +336,18 @@ impl Ask {
             Self::SymlinkKinds { paths } => each(&paths, symlink_kind),
             Self::FolderStates { paths } => each(&paths, folder_state),
             Self::Canonical { paths } => each(&paths, canonical),
+            Self::ResolvePaths { paths } => each(&paths, resolve_path),
+            Self::Probe { paths } => each(&paths, probe_one),
+            Self::ReadLinks { paths } => each(&paths, read_link_file),
+            Self::DirEntries { dir } => {
+                let entries = std::fs::read_dir(&dir)
+                    .map_err(|e| format!("{}: {e}", dir.display()))?
+                    .flatten()
+                    .map(|entry| entry.path().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                json(&entries)
+            }
+            Self::Executable { paths } => each(&paths, disk::executable),
             Self::Modified { path } => json(&modified(&path)),
             Self::Texts { paths } => each(&paths, |path| std::fs::read_to_string(path).ok()),
             Self::ReadStrict { path } => json(&read_strict(&path)?),

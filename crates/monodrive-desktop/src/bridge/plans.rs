@@ -6,6 +6,7 @@ use monodrive_core::{
         rename::{Fingerprint, Rule},
     },
     volumes::{self, Volume},
+    worktrees,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,6 +25,13 @@ pub(super) enum Ask {
     },
     /// Holds exactly the items it counts.
     EmptyTrash,
+    /// Holds the reviewed worktree removal under the window's run id for `Confirm`.
+    HoldRemoval {
+        repo: PathBuf,
+        path: PathBuf,
+        confirmed: worktrees::Risk,
+        with_folder: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -51,6 +59,20 @@ impl Ask {
             Self::EmptyTrash => {
                 let trash = disk::home_trash().ok_or("Couldn't locate the Trash.")?;
                 count_trash(run, &trash, &volumes::list())
+            }
+            Self::HoldRemoval {
+                repo,
+                path,
+                confirmed,
+                with_folder,
+            } => {
+                run.hold(Request::RemoveWorktree {
+                    repo,
+                    path,
+                    confirmed,
+                    with_folder,
+                });
+                json(&true)
             }
         }
     }

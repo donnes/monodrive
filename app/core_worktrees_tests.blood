@@ -265,3 +265,41 @@ test "Blood worktrees rules match every Git state, filter guard, risk, removal g
         }
     }
 }
+
+test "git_run enforces clean environment, timeout, 8 MB stdout limit, 64 KB stderr cap and escaping stderr holder" {
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-gitrun-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+
+        // 1. Clean environment check: GIT_DIR is stripped, GIT_OPTIONAL_LOCKS=0, GIT_TERMINAL_PROMPT=0, LANG=C.
+        let env_probe = wt_script(root, "env-git", "printf 'LOCKS=%s PROMPT=%s LANG=%s DIR=%s\\n' \"$$GIT_OPTIONAL_LOCKS\" \"$$GIT_TERMINAL_PROMPT\" \"$$LANG\" \"$$GIT_DIR\"")?
+        // 2. Timeout check: ignores work until killed.
+        let slow_git = wt_script(root, "slow-git", "sleep 30")?
+        // 3. Output limit (> 8 MB) check.
+        let flood_git = wt_script(root, "flood-git", "dd if=/dev/zero bs=1048576 count=10 2>/dev/null")?
+        // 4. Error limit (> 64 KB) + non-zero exit with stderr holder check.
+        let noisy_err = wt_script(root, "noisy-err", "printf 'first-line\\n' >&2; dd if=/dev/zero bs=1024 count=80 2>/dev/null | tr '\\0' 'x' >&2; exit 2")?
+        let holder_err = wt_script(root, "holder-err", "sh -c 'sleep 2' >/dev/null & echo 'boom' >&2; exit 3")?
+
+        provide { core.Native(desk, 1) } {
+            let env_out = core.utf8_lossy(core.git_run_with(env_probe, root, ["status"])?.view_of())
+            assert env_out.contains("LOCKS=0 PROMPT=0 LANG=C DIR=")
+
+            let timed = wt_why(try core.git_run_with(slow_git, root, ["status"], .Some(1)))
+            assert timed.contains("git didn't finish within 1s")
+
+            let flooded = wt_why(try core.git_run_with(flood_git, root, ["status"], .Some(5)))
+            assert flooded.contains("git printed more than 8 MB")
+
+            let noisy = wt_why(try core.git_run_with(noisy_err, root, ["status"], .Some(5)))
+            assert noisy.len() > 0 && noisy.len() <= 65_536
+
+            let held = wt_why(try core.git_run_with(holder_err, root, ["status"], .Some(1)))
+            assert held.contains("git failed: exit status: 3") || held.contains("boom")
+        }
+    }
+}

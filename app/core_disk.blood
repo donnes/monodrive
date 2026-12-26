@@ -7,6 +7,11 @@ pub enum DiskAsk {
     SymlinkKinds { paths: Vec<str> }
     FolderStates { paths: Vec<str> }
     Canonical { paths: Vec<str> }
+    ResolvePaths { paths: Vec<str> }
+    Probe { paths: Vec<str> }
+    ReadLinks { paths: Vec<str> }
+    DirEntries { dir: str }
+    Executable { paths: Vec<str> }
     Modified { path: str }
     Texts { paths: Vec<str> }
     ReadStrict { path: str }
@@ -46,6 +51,33 @@ pub enum Canonical {
     Err { message: str }
 }
 
+@derive(std.Json, Eq)
+pub enum Canon {
+    Ok { path: str }
+    NotFound { message: str }
+    Err { message: str }
+}
+
+@derive(std.Json, Eq)
+pub enum ProbeKind {
+    Folder
+    File
+    Other
+    Missing { message: str }
+    Err { message: str }
+}
+
+@derive(std.Json, Eq)
+pub struct Probed { kind: ProbeKind, symlink: bool }
+
+@derive(std.Json, Eq)
+pub enum LinkFile {
+    Dir
+    Regular { text: str }
+    Missing
+    Err { message: str }
+}
+
 /// What a strict shared-file edit decides to do.
 pub enum SharedEdit<R> {
     Save { text: str, result: R }
@@ -72,6 +104,30 @@ pub fn folder_states(paths: Vec<str>) -> Vec<FolderState> needs { Core } fails {
 
 /// Each path canonicalized, or why it couldn't be.
 pub fn canonical(paths: Vec<str>) -> Vec<Canonical> needs { Core } fails { Failure } { disk(.Canonical { paths: paths.clone() })? }
+
+pub fn canonical_paths(paths: Vec<str>) -> Vec<Canon> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    disk(.ResolvePaths { paths: paths.clone() })?
+}
+
+pub fn probe_paths(paths: Vec<str>) -> Vec<Probed> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    disk(.Probe { paths: paths.clone() })?
+}
+
+pub fn read_links(paths: Vec<str>) -> Vec<LinkFile> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    disk(.ReadLinks { paths: paths.clone() })?
+}
+
+pub fn dir_entries(dir: str) -> Vec<str> needs { Core } fails { Failure } {
+    disk(.DirEntries { dir: dir.clone() })?
+}
+
+pub fn executable_paths(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {
+    if paths.is_empty() { return [] }
+    disk(.Executable { paths: paths.clone() })?
+}
 
 /// Those of `paths` that are folders, links followed.
 pub fn only_folders(paths: Vec<str>) -> Vec<str> needs { Core } fails { Failure } {

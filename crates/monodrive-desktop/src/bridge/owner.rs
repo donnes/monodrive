@@ -5,7 +5,6 @@
 
 use super::{Answer, json, lock};
 use monodrive_core::{
-    Origin,
     archives::{self, Below},
     cloud,
     disk::{self, FileId, Meter, Stamp},
@@ -15,11 +14,10 @@ use monodrive_core::{
     remote::{
         Connection, Connections, RemoteEntry, RemoteError, RemotePath, Tree, ssh, walk_local,
     },
-    user_commands::{Invocation, Plan, Runs},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs::File,
     io::Write as _,
     os::unix::{
@@ -277,49 +275,6 @@ pub(super) enum Ask {
     },
     Wake,
     Close,
-
-    StartRun {
-        id: String,
-        origin: Origin,
-        plan: Planned,
-    },
-    Runs,
-    CancelRun {
-        run: u64,
-    },
-    RunsBusy,
-}
-
-/// A command's `Plan`, its arguments as text.
-#[derive(Deserialize)]
-pub(super) struct Planned {
-    name: String,
-    invocations: Vec<Invoked>,
-    env: BTreeMap<String, String>,
-    timeout_seconds: u64,
-    output_limit: u64,
-}
-
-#[derive(Deserialize)]
-struct Invoked {
-    argv: Vec<String>,
-    cwd: PathBuf,
-}
-
-impl From<Planned> for Plan {
-    fn from(plan: Planned) -> Self {
-        let invocations = plan.invocations.into_iter().map(|one| Invocation {
-            argv: one.argv.into_iter().map(Into::into).collect(),
-            cwd: one.cwd,
-        });
-        Self {
-            name: plan.name,
-            invocations: invocations.collect(),
-            env: plan.env,
-            timeout_seconds: plan.timeout_seconds,
-            output_limit: plan.output_limit,
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -391,7 +346,6 @@ pub(super) struct State {
     claim: Mutex<Option<Claim>>,
     post: Mutex<Option<Post>>,
     wake: Mutex<Option<UnixStream>>,
-    runs: OnceLock<Arc<Runs>>,
 }
 
 /// What a job's thread keeps between its asks.
@@ -814,21 +768,6 @@ impl State {
                 *lock(&self.post) = None;
                 json(&())
             }
-
-            Ask::StartRun { id, origin, plan } => {
-                json(&self.runs().start(id, origin, plan.into())?)
-            }
-            Ask::Runs => json(&self.runs().list()),
-            Ask::CancelRun { run } => json(&self.runs().cancel(run)?),
-            Ask::RunsBusy => json(&self.runs.get().is_some_and(|runs| runs.busy())),
         }
-    }
-
-    /// The commands' runs, whose ends wake the owner.
-    fn runs(&self) -> &Arc<Runs> {
-        self.runs.get_or_init(|| {
-            let wake = lock(&self.wake).as_ref().and_then(|w| w.try_clone().ok());
-            Runs::new(wake)
-        })
     }
 }

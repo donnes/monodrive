@@ -21,7 +21,7 @@ priv fn stats(which: str) -> str {
 priv fn extract(archive: str, entries: str = "[]") -> Act { .Ask("{\"type\":\"extract\",\"archive\":\"@/$archive\",\"entries\":$entries,\"into\":\"@/into\",\"conflict\":\"keep_both\"}") }
 
 test "both owners extract the same from odd archives, and refuse the same" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, monodrive.core.Calls, std.tasks.PoolTasks } {
         let files = std.text.join([
             "mkdir into; echo hello > plain.zip; : > empty.zip; ln -s odd.zip aka.zip", unpack("odd.zip", ODD), unpack("climb.zip", CLIMB), unpack("link.zip", LINK), unpack("twice.zip", TWICE)
             unpack("inside.zip", INSIDE), unpack("bad.zip", BAD), unpack("pax.tgz", PAX), "head -c 200 odd.zip > cut.zip; head -c 100 pax.tgz > cut.tgz", "find . -exec touch -h -t 202311142213 {} +"
@@ -38,7 +38,7 @@ test "both owners extract the same from odd archives, and refuse the same" {
 }
 
 test "both owners compress the same bytes from odd names, links, modes and sizes" {
-    provide { std.sys.Host, monodrive.core.Calls } {
+    provide { std.sys.Host, monodrive.core.Calls, std.tasks.PoolTasks } {
         let files = "mkdir -p 'o d/é \"q\"' 'o d/none' into; cd 'o d'; echo x > 'a b'; : > nothing; seq 1 400000 > numbers; head -c 3000000 numbers > flat.PNG; ln -s 'a b' ln; ln -s ../../x out; mkfifo pipe; echo 🎉 > 'é \"q\"/🎉'; chmod 755 'a b'; chmod 600 nothing; head -c 700 numbers | gzip -n > z.bin; touch -t 197001020000 nothing; touch -t 202103280230 'a b'; cd ..; echo top > .hid; echo b > B; find into . -name flat.PNG -exec touch -t 204501010101.09 {} +; touch -t 202311142213 .hid B; find 'o d' -type d -exec touch -t 202311142213 {} +; touch -h -t 202311142213 'o d/ln' 'o d/out' 'o d/numbers' 'o d/z.bin' 'o d/é \"q\"/🎉'; touch -t 202311142213 'o d/é \"q\"' 'o d' into"
         for make in ["zip", "7z", "tar.zst"] {
             let _ = both(Scene { files: files.clone(), acts: [

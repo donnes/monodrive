@@ -84,14 +84,6 @@ pub struct CommandPlan {
     output_limit: u64
 }
 
-pub fn saved_commands(store: Store) -> Vec<CommandDef> needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Commands { store: store.clone() } })?
-}
-
-pub fn saved_command(store: Store, name: str) -> CommandDef needs { Core } fails { Failure } {
-    read(.Worktrees { ask: .Command { store: store.clone(), name: name.clone() } })?
-}
-
 pub fn command_takes(sources: CommandSources) -> str {
     match sources {
         .Files => "files"
