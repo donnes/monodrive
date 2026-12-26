@@ -3,7 +3,7 @@
 use super::Engine;
 use super::jobs::{self, Shared};
 use crate::Origin;
-use crate::ops::owner::Message;
+use crate::ops::request::Message;
 use crate::ops::{self, Claim, Heard, Outcome, Paths, Post};
 use crate::remote::{Connector, ssh};
 use crate::user_commands::{self, Runs};

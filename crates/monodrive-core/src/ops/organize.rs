@@ -6,16 +6,12 @@
 //! folder. The rules are `propose`'s, and Blood's own for its desktop
 //! (`app/core_organize.blood`).
 
-#[cfg(feature = "rules")]
 mod propose;
 
-#[cfg(feature = "rules")]
 pub use propose::{Proposal, propose};
 
 use crate::disk::{FileId, Stamp};
-use crate::os_ext::OsStrExt;
 use serde::{Deserialize, Serialize};
-use std::ffi::CString;
 use std::path::{Path, PathBuf};
 
 /// Items going to one folder inside the folder being sorted.
@@ -35,7 +31,6 @@ pub struct Member {
 }
 
 /// What could be sorted in a folder, and where to.
-#[cfg(feature = "rules")]
 pub struct Listing {
     /// The names of the folders in it, but hidden ones.
     pub folders: Vec<String>,
@@ -43,7 +38,6 @@ pub struct Listing {
     pub files: Vec<Loose>,
 }
 
-#[cfg(feature = "rules")]
 pub struct Loose {
     /// The file's name as it shows.
     pub name: String,
@@ -55,7 +49,6 @@ pub struct Loose {
 }
 
 /// Reads `folder` and changes nothing.
-#[cfg(feature = "rules")]
 pub fn list(folder: &Path) -> Result<Listing, String> {
     let listed = std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut folders = Vec::new();
@@ -77,21 +70,11 @@ pub fn list(folder: &Path) -> Result<Listing, String> {
         .into_iter()
         .map(|(name, path)| Loose {
             name,
-            screenshot: is_screenshot(&path),
+            screenshot: crate::naming::is_screenshot(&path),
             member: crate::disk::stamp(&path)
                 .ok()
                 .map(|(id, stamp)| Member { path, id, stamp }),
         })
         .collect();
     Ok(Listing { folders, files })
-}
-
-/// Whether Spotlight's attribute marks `path` a screenshot. Reading an
-/// attribute opens nothing and downloads nothing.
-pub fn is_screenshot(path: &Path) -> bool {
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    crate::disk::xattr(&path, c"com.apple.metadata:kMDItemIsScreenCapture", 64)
-        .is_some_and(|value| !value.is_empty())
 }

@@ -1,5 +1,6 @@
 use super::super::tests::{engine, moved, paths_of, run, status, submission, trash_fixture};
 use super::{Confirmed, Shared};
+use crate::Origin;
 use crate::ops::*;
 use crate::worktrees::tests::{fixture, real_tempdir, repo};
 use crate::worktrees::{self, Git, Risk};

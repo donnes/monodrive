@@ -2,15 +2,11 @@
 //! operation; the window and each `monodrive mcp` reach it over a Unix
 //! socket, one JSON line each way, in a folder only this user can open.
 
-use super::{JOURNAL, Job, Outcome, Paths, Request, Submission};
-use crate::Origin;
+use super::{JOURNAL, Paths};
 use crate::disk::{Watch, lock, try_lock};
 use crate::os_ext::CommandExt as _;
 #[cfg(unix)]
 use crate::os_ext::{MetadataExt, PermissionsExt};
-#[cfg(feature = "rules")]
-use crate::user_commands::Run;
-use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
@@ -35,32 +31,6 @@ const STARTING: &str = "starting.lock";
 const FIRST_CLIENT_MS: i32 = 30_000;
 /// A client that stops partway through a line is dropped after this.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// What a client asks the owner, one per line.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Message {
-    /// Answered with a `Result<Outcome, String>`.
-    Submit(Submission),
-    /// Answered with a `Result<Vec<Job>, String>`.
-    Jobs,
-    /// Runs the saved command `name` on `paths`. Answered with a
-    /// `Result<u64, String>`: the run's id. Sending the same `id` again
-    /// returns that run instead of starting another.
-    RunCommand {
-        id: String,
-        origin: Origin,
-        name: String,
-        paths: Vec<PathBuf>,
-    },
-    /// Answered with a `Result<Vec<Run>, String>`.
-    Runs,
-    /// Answered with a `Result<(), String>`.
-    CancelRun { run: u64 },
-    /// Answered with a `Result<Vec<Option<PathBuf>>, String>`: where each
-    /// of these items in the Trash came from, if Monodrive knows.
-    Origins { paths: Vec<PathBuf> },
-}
 
 /// The owner's end of its clients' connections, whoever answers them.
 pub struct Post {
@@ -331,7 +301,7 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 /// A connection to the owner, opened on the first request and kept, which
 /// keeps the owner running.
 pub struct Client {
-    paths: Paths,
+    pub(super) paths: Paths,
     /// The Monodrive binary, to start an owner for `Paths::user` when none
     /// is running. Without it the client only connects.
     exe: Option<PathBuf>,
@@ -355,107 +325,10 @@ impl Client {
         }
     }
 
-    /// Runs `request` through the owner, starting one if needed. An error
-    /// means nothing changed, or that the owner couldn't be reached.
-    pub fn submit(&mut self, origin: Origin, request: Request) -> Result<Outcome, String> {
-        self.submit_as(None, origin, request)
-    }
-
-    /// As `submit`, under the caller's own request id when it gives one: an
-    /// agent that lost a reply sends the same id again, from any session,
-    /// and gets the first outcome instead of a second change.
-    pub fn submit_as(
-        &mut self,
-        id: Option<&str>,
-        origin: Origin,
-        request: Request,
-    ) -> Result<Outcome, String> {
-        let id = match id {
-            Some(id) => format!("agent-{id}"),
-            None => self.next_id(),
-        };
-        let submission = Submission {
-            id,
-            origin,
-            request,
-        };
-        // A lost connection may have lost the reply after the work was
-        // done. The retry carries the same id, so the owner answers it from
-        // its journal instead of running it again.
-        self.ask(&Message::Submit(submission))
-    }
-
-    #[cfg(feature = "rules")]
-    /// Where each of these items in the Trash came from, if this history
-    /// says: what Put Back would put them back to.
-    pub fn origins(&mut self, paths: &[PathBuf]) -> Result<Vec<Option<PathBuf>>, String> {
-        self.ask(&Message::Origins {
-            paths: paths.to_vec(),
-        })
-    }
-
-    /// Every job still going and the latest finished, newest first.
-    pub fn jobs(&mut self) -> Result<Vec<Job>, String> {
-        self.ask(&Message::Jobs)
-    }
-
-    #[cfg(feature = "rules")]
-    /// Runs the saved command `name` on `paths` and returns the run's id at
-    /// once. Nothing it changes can be undone.
-    pub fn run_command(
-        &mut self,
-        origin: Origin,
-        name: &str,
-        paths: Vec<PathBuf>,
-    ) -> Result<u64, String> {
-        let id = self.next_id();
-        self.ask(&Message::RunCommand {
-            id,
-            origin,
-            name: name.into(),
-            paths,
-        })
-    }
-
-    #[cfg(feature = "rules")]
-    /// Every command run going and the latest ended, newest first.
-    pub fn runs(&mut self) -> Result<Vec<Run>, String> {
-        self.ask(&Message::Runs)
-    }
-
-    #[cfg(feature = "rules")]
-    pub fn cancel_run(&mut self, run: u64) -> Result<(), String> {
-        self.ask(&Message::CancelRun { run })
-    }
-
-    #[cfg(feature = "rules")]
-    /// What agents changed since `since`. Read here, not by the owner, so it
-    /// needs no connection.
-    pub fn agent_changes(&self, since: u64, limit: usize) -> Vec<super::AgentChange> {
-        super::agent_changes(&self.paths, since, limit)
-    }
-
-    /// Where Empty Trash looks.
-    pub fn trash(&self) -> &Path {
-        &self.paths.trash
-    }
-
-    /// The Agents setting, for changes outside the owner, such as Eject.
-    pub fn agents_change_files(&self) -> bool {
-        super::agents_change_files(&self.paths)
-    }
-
     /// Calls `changed` each time the owner's journal changes; see `Watch`.
     pub fn watch(&self, changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
         private_dir(&self.paths.state).map_err(io::Error::other)?;
         Watch::start(&self.paths.state, JOURNAL.as_ref(), changed)
-    }
-
-    /// Sends `message`, again on a new connection if the first is lost.
-    fn ask<T: for<'de> Deserialize<'de>>(&mut self, message: &Message) -> Result<T, String> {
-        let reply = self.relay(serde_json::to_string(message).map_err(|e| e.to_string())?)?;
-        serde_json::from_str::<Result<T, String>>(&reply)
-            .map_err(|e| format!("Monodrive's file operations replied oddly: {e}"))?
     }
 
     /// Sends one line as it is, again on a new connection if the first is lost,

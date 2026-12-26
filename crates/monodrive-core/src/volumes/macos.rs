@@ -231,7 +231,7 @@ pub(crate) const FIXED_DISKS_EJECT: bool = true;
 
 /// Unmounts `volume`, with its whole disk when `ejected_with` says so.
 /// Never forces, and waits for macOS.
-pub(crate) fn unmount(volume: &Volume) -> Result<(), String> {
+pub fn unmount(volume: &Volume) -> Result<(), String> {
     let mut options = NSFileManagerUnmountOptions::WithoutUI;
     if whole_disk(volume) {
         options |= NSFileManagerUnmountOptions::AllPartitionsAndEjectDisk;

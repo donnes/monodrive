@@ -26,6 +26,7 @@ pub mod overview;
 pub mod paths;
 pub mod places;
 pub mod preview;
+#[cfg(feature = "rules")]
 pub mod remote;
 pub mod reveal;
 #[cfg(feature = "rules")]
@@ -38,9 +39,11 @@ pub mod thumbnails;
 #[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub mod updates;
 pub mod usage;
+#[cfg(feature = "rules")]
 pub mod user_commands;
 pub mod volumes;
 mod wire;
+#[cfg(feature = "rules")]
 pub mod worktrees;
 
 /// Who asked. An agent is known by the name its MCP client gives, not by

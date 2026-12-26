@@ -85,3 +85,14 @@ fn start_of(path: &Path) -> Result<String, String> {
         }
     }
 }
+
+/// Whether Spotlight's attribute marks `path` a screenshot. Reading an
+/// attribute opens nothing and downloads nothing.
+pub fn is_screenshot(path: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(crate::os_ext::OsStrExt::as_bytes(path.as_os_str()))
+    else {
+        return false;
+    };
+    crate::disk::xattr(&path, c"com.apple.metadata:kMDItemIsScreenCapture", 64)
+        .is_some_and(|value| !value.is_empty())
+}

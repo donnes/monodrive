@@ -2,7 +2,7 @@
 //! reads.
 
 use super::{Answer, json};
-use monodrive_core::{naming, ops::organize};
+use monodrive_core::naming;
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -22,7 +22,7 @@ impl Ask {
     pub(super) fn answer(self) -> Answer {
         match self {
             Self::Screenshots { paths } => {
-                let marked = paths.iter().map(|path| organize::is_screenshot(path));
+                let marked = paths.iter().map(|path| naming::is_screenshot(path));
                 json(&marked.collect::<Vec<_>>())
             }
             Self::Read { path, source } => json(&naming::read(&path, source)?),
