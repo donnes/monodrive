@@ -12,11 +12,8 @@ use crate::{
     sharing,
 };
 use monodrive_core::{
-    archives, cloud, disk, info,
-    ops::{self, organize},
-    paths,
+    archives, cloud, disk, info, ops, paths,
     reveal::{self, Asker},
-    storage::{Compare, Verified},
     volumes,
 };
 use serde::{Deserialize, Serialize};
@@ -88,22 +85,10 @@ impl Sender {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id)
     }
-
-    /// Looks at what's held for `id`, and leaves it held.
-    pub(crate) fn held<T>(&self, id: u64, look: impl FnOnce(&Pending) -> Option<T>) -> Option<T> {
-        let reviews = self.reviews.lock().unwrap_or_else(|e| e.into_inner());
-        look(reviews.get(&id)?)
-    }
 }
 
 pub(crate) enum Pending {
     Operation(ops::Request),
-    /// A folder's files, being looked through for copies.
-    Compare(Arc<Compare>),
-    /// The files a cleanup can be made of, by their places in the scan.
-    Verified(HashMap<usize, Verified>),
-    /// What Organize found in the folder.
-    Loose(PathBuf, Vec<Option<organize::Member>>),
 }
 
 #[derive(Serialize)]

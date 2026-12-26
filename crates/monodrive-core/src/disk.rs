@@ -34,12 +34,13 @@ pub(crate) use platform::percent_encode;
 pub(crate) use platform::swap;
 #[cfg(windows)]
 pub(crate) use platform::trashed_name;
+pub use platform::unshared;
 #[cfg(target_os = "linux")]
 pub use platform::user_dirs;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use platform::{clone_whole, copy_each};
-pub(crate) use platform::{clones, set_xattr, unshared, xattr};
+pub(crate) use platform::{clones, set_xattr, xattr};
 
 /// Watches the immediate contents of an open folder until the guard is dropped.
 #[cfg(unix)]

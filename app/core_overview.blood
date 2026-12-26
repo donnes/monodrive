@@ -5,8 +5,6 @@ pub enum OverviewAsk {
     Env
     Volumes
     CloudFolders
-    Total { folder: str, within: Option<u64> }
-    ScanDrive { mount: str }
 }
 
 @derive(std.Json)
@@ -34,11 +32,9 @@ pub struct Volume {
 @derive(std.Json)
 pub struct CloudFolder { name: str, path: str }
 
-@derive(std.Json)
-priv struct Taken { path: str, on_disk: u64, unshared: u64, complete: bool }
+pub struct Taken { path: str, on_disk: u64, unshared: u64, complete: bool }
 
 /// What core keeps of a drive's scan: its total and its largest folders.
-@derive(std.Json)
 pub struct ScanSummary { total: Taken, folders: Vec<Taken> }
 
 /// A change an agent made, as the operation owner's journal has it. `client` is
@@ -709,18 +705,18 @@ priv fn Taken.at(taken: Taken, now: u64) -> Measured {
 /// Measures `folder` and saves its total, for `within` milliseconds at most.
 /// `None` when it can't be read at all, as the Trash can't without Full Disk
 /// Access.
-pub fn measure(env: Env, folder: str, within: Option<u64>, now: u64) -> Option<Measured> needs { Core } fails { Failure } {
-    let total: Option<Taken> = said(try overview_ask<Option<Taken>>(.Total { folder: folder.clone(), within }))? ?? .None
-    let .Some(taken) = total else { return .None }
-    let size = taken.at(now)
+pub fn measure(env: Env, folder: str, within: Option<u64>, now: u64) -> Option<Measured> needs { Core, std.sys.Clock } fails { Failure } {
+    let ends: Option<u64> = if within is .Some(most) { .Some(std.sys.Clock.now() + most * 1_000_000) } else { .None }
+    let total = said(try walk_folder(folder, Walking { one_volume: true, ends }) { _ => })? ?? { return .None }
+    let own = total.folders[0]
+    let size = Measured { on_disk: own.space.on_disk, unshared: own.space.unshared, at: now, complete: total.stopped.is_none() && !own.unreadable }
     if whole(folder) { let _ = said(try change_saved(env) { mut saved => saved.totals.insert(folder.clone(), size) })? }
     .Some(size)
 }
 
 /// Scans the volume at `mount` and keeps its totals for `overview`.
-pub fn scan_volume(env: Env, mount: str, now: u64) needs { Core } fails { Failure } {
-    let scan: Option<ScanSummary> = overview_ask(.ScanDrive { mount: mount.clone() })?
-    let .Some(summary) = scan else { return }
+pub fn scan_volume(env: Env, mount: str, now: u64) needs { Core, std.sys.Clock } fails { Failure } {
+    let summary = walk_folder(mount, Walking { keeps: true }) { _ => }?.summary()
     let .Some(volume) = volume_at(volumes()?, mount) else { fail .Said("$mount is no longer mounted.") }
     keep_scan(env, volume, summary, now)?
 }

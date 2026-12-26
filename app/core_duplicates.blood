@@ -6,13 +6,14 @@ pub enum Match { Size, Sample, Content }
 
 @derive(std.Json)
 pub struct Copy {
-    /// Its place in the scan, which a cleanup names it by.
-    file: u64 = 0
     path: str
     on_disk: u64 = 0
     /// What trashing it alone frees once the Trash is emptied: less than its
     /// size when it's a clone or a snapshot holds it.
     unshared: u64
+    /// What it was just before it was read whole, which is all a cleanup can be
+    /// made of.
+    found: Option<monodrive.owner.Found> = .None
 }
 
 @derive(std.Json)
@@ -49,26 +50,47 @@ pub struct Cleanup { groups: Vec<Copies>, frees: u64 }
 /// The bytes all but one of its members hold.
 pub fn CopyGroup.wasted(group: CopyGroup) -> u64 { group.size * (group.members.len() - 1) }
 
+/// What a page says about the scan its copies came from.
+@derive(std.Json)
+pub struct Met { path: str = "", files: u64, unreadable: u64, stopped: Option<Stop> = .None, most: u64 = MOST_MET }
+
+pub fn Walked.met(scan: Walked) -> Met {
+    Met { path: plain_path(scan.folders[0].path), files: scan.folders[0].space.files, unreadable: scan.unreadable.len(), stopped: scan.stopped }
+}
+
 /// Files that may be copies of each other, by their places in the scan.
 priv struct Alike { size: u64, matched: Match, files: Vec<u64> }
 
-/// The files as large as another, one for each file on the disk: hard links
-/// to one file are that file, never its duplicates. A cloud placeholder is
-/// never read, so it's set aside.
-priv fn alike(move found: Vec<Candidate>) -> (Vec<Alike>, Vec<u64>) {
-    found.sort_by { (a: Candidate, b: Candidate) -> std.Ordering =>
-        if a.size != b.size { b.size.cmp(a.size) } else if a.dev != b.dev { a.dev.cmp(b.dev) } else { a.ino.cmp(b.ino) }
+/// The files of `least` bytes and up, and of one of `sizes` when given, that are
+/// as large as another, one for each file on the disk: hard links to one file
+/// are that file, never its duplicates. A cloud placeholder is never read, so
+/// it's set aside.
+priv fn alike(files: Vec<ScanFile>, least: u64, sizes: Option<Vec<u64>>) -> (Vec<Alike>, Vec<u64>) {
+    let counts = Map.new<u64, u64>()
+    let wanted: Vec<u64> = []
+    for i in 0..files.len() {
+        let size = files[i].space.bytes
+        if size < least || sizes is .Some(only) && !only.contains(size) { continue }
+        wanted.push(i)
+        counts.insert(size, (counts.lookup(size) ?? 0) + 1)
+    }
+    wanted.retain { i => (counts.lookup(files[i].space.bytes) ?? 0) > 1 }
+    wanted.sort_by { (x: u64, y: u64) -> std.Ordering =>
+        let a = files[x]
+        let b = files[y]
+        b.space.bytes.cmp(a.space.bytes).then(a.id.dev.cmp(b.id.dev)).then(a.id.ino.cmp(b.id.ino))
     }
     let groups: Vec<Alike> = []
     let cloud: Vec<u64> = []
     let from = 0u64
-    while from < found.len() {
-        let size = found[from].size
+    while from < wanted.len() {
+        let size = files[wanted[from]].space.bytes
         let (here, away): (Vec<u64>, Vec<u64>) = ([], [])
         let i = from
-        while i < found.len() && found[i].size == size {
-            let known = i > from && found[i].ino != 0 && found[i].dev == found[i - 1].dev && found[i].ino == found[i - 1].ino
-            if !known { if found[i].placeholder { away.push(found[i].file) } else { here.push(found[i].file) } }
+        while i < wanted.len() && files[wanted[i]].space.bytes == size {
+            let file = wanted[i]
+            let known = i > from && files[file].id.ino != 0 && files[file].id == files[wanted[i - 1]].id
+            if !known { if files[file].space.placeholders > 0 { away.push(file) } else { here.push(file) } }
             i += 1
         }
         if here.len() + away.len() > 1 { for file in away { cloud.push(file) } }
@@ -78,84 +100,78 @@ priv fn alike(move found: Vec<Candidate>) -> (Vec<Alike>, Vec<u64>) {
     (move groups, move cloud)
 }
 
-/// `group` as reading its files leaves it: without those that failed, and
-/// split by contents once every one was read. `at` is where its files are in
-/// `read`.
-priv fn Alike.split(group: Alike, read: ReadFiles, failed: Set<u64>, at: u64) -> Vec<Alike> {
+/// `group` as reading its files leaves it: without those that failed, and split
+/// by contents once every one was read. `at` is where its files are in `read`.
+priv fn Alike.split(group: Alike, read: Vec<Option<Hashed>>, at: u64) -> Vec<Alike> {
     let left: Vec<u64> = []
     let parts: Vec<Alike> = []
-    let numbers: Map<u64, u64> = Map.new()
+    let numbers: Map<str, u64> = Map.new()
     let reached = true
     for i in 0..group.files.len() {
         let file = group.files[i]
-        if failed.contains(file) { continue }
+        if at + i < read.len() && read[at + i] is .Some(one) {
+            if one.failed.is_some() { continue }
+            let part = numbers.lookup(one.hash) ?? parts.len()
+            if part == parts.len() {
+                numbers.insert(one.hash.clone(), part)
+                parts.push(Alike { size: group.size, matched: .Content, files: [] })
+            }
+            parts[part].files.push(file)
+            if one.found.is_none() { parts[part].matched = .Sample }
+        } else { reached = false }
         left.push(file)
-        let .Some(same) = read.same[at + i] else { reached = false; continue }
-        let part = numbers.lookup(same) ?? parts.len()
-        if part == parts.len() {
-            numbers.insert(same, part)
-            parts.push(Alike { size: group.size, matched: .Content, files: [] })
-        }
-        parts[part].files.push(file)
-        if !read.whole[at + i] { parts[part].matched = .Sample }
     }
     if !reached { return if left.len() > 1 { [Alike { files: move left, size: group.size, matched: group.matched }] } else { [] } }
     parts.retain { part => part.files.len() > 1 }
     parts
 }
 
-/// Groups the files `meet_files` met of `least` bytes and up, and of one of
-/// `sizes` when given, that have the same contents. Those of one size are
+/// Meets every file in `folder`, for `seconds` at most.
+pub fn meet_files(folder: str, seconds: Option<u64>, say: |u64| -> ()) -> Walked needs { Core, std.sys.Clock } fails { Failure } {
+    walk_folder(folder, Walking { keeps: true, ends: if seconds is .Some(most) { ends_in(most) } else { .None } }, say)?
+}
+
+/// Groups the files `scan` met of `least` bytes and up, and of one of `sizes`
+/// when given, that have the same contents, in the time it has left. Those of one size are
 /// candidates; reading each one's start, middle and end splits them; reading
 /// them whole, and finding them unchanged after, verifies them. An empty file
 /// is no one's copy. A group it stopped before it finished reading stays as it
-/// was. Core keeps the verified ones for a cleanup.
-pub fn find_copies(met: Met, least: u64, sizes: Option<Vec<u64>>) -> Duplicates needs { Core } fails { Failure } {
-    let (groups, cloud) = alike(same_size(std.num.max(least, 1), sizes)?)
-    let unreadable: Vec<str> = []
-    let stopped: Option<Stop> = .None
+/// was.
+pub fn find_copies(scan: Walked, least: u64, sizes: Option<Vec<u64>>) -> Duplicates needs { Core, std.sys.Clock } fails { Failure } {
+    let (groups, cloud) = alike(scan.files, std.num.max(least, 1), sizes)
+    let found = Duplicates { groups: [], stopped: scan.stopped }
+    // What each file read whole was just before.
+    let whole = Map.new<u64, monodrive.owner.Found>()
     for from in [Match.Size, Match.Sample] {
         let picked: Vec<u64> = []
         for group in groups { if group.matched == from { for file in group.files { picked.push(file) } } }
         if picked.is_empty() { continue }
-        let read = read_files(picked, from == .Sample)?
-        let failed = Set.new<u64>()
-        for why in read.failed {
-            let _ = failed.insert(why.a)
-            unreadable.push(why.b.clone())
+        let read = scan.hashed(picked, from == .Sample)?
+        for i in 0..std.num.min(picked.len(), read.files.len()) {
+            if read.files[i] is .Some(one) {
+                if one.failed is .Some(why) { found.unreadable.push(why.clone()) }
+                if one.found is .Some(was) { whole.insert(picked[i], was) }
+            }
         }
         let next: Vec<Alike> = []
         let at = 0u64
         for group in move groups {
             if group.matched != from { next.push(move group); continue }
             let files = group.files.len()
-            for part in move group.split(read, failed, at) { next.push(move part) }
+            for part in move group.split(read.files, at) { next.push(move part) }
             at += files
         }
         groups = move next
-        stopped = read.stopped
-        if stopped.is_some() { break }
+        if read.stopped.is_some() { found.stopped = read.stopped; break }
     }
-    unreadable.sort()
-    let verified: Vec<u64> = []
-    let named: Vec<u64> = cloud.clone()
-    for group in groups {
-        for file in group.files {
-            named.push(file)
-            if group.matched == .Content { verified.push(file) }
-        }
-    }
-    let looked = look_at(named)?
-    keep_verified(verified)?
-    let at = cloud.len()
-    let found = Duplicates { groups: [], unreadable: move unreadable, stopped: if stopped.is_some() { stopped } else { met.stopped } }
-    for i in 0..cloud.len() { found.not_downloaded.push(looked[i].path.clone()) }
+    found.unreadable.sort()
+    for file in cloud { found.not_downloaded.push(plain_path(scan.path_of(file))) }
     found.not_downloaded.sort_by { (a: str, b: str) -> std.Ordering => path_order(a, b) }
     for group in groups {
         let members = Vec.with_capacity<Copy>(group.files.len())
         for file in group.files {
-            members.push(Copy { file, path: looked[at].path.clone(), on_disk: looked[at].on_disk, unshared: looked[at].unshared })
-            at += 1
+            let space = scan.files[file].space
+            members.push(Copy { path: plain_path(scan.path_of(file)), on_disk: space.on_disk, unshared: space.unshared, found: whole.lookup(file) })
         }
         members.sort_by { (a: Copy, b: Copy) -> std.Ordering => path_order(a.path, b.path) }
         found.groups.push(CopyGroup { size: group.size, matched: group.matched, members: move members })
@@ -203,12 +219,30 @@ pub fn plan_cleanup(groups: Vec<CopyGroup>, trash: Vec<str>) -> Cleanup fails { 
     move plan
 }
 
-/// Holds `plan` under this request's id, over what the request `scan`, or this
-/// one, found. It names files core read whole, as they were then, and the
-/// operation owner refuses each that isn't by then, and every copy of a group
-/// none of whose kept copies is.
-pub fn hold_cleanup(scan: Option<u64>, plan: Cleanup) needs { Core } fails { Failure } {
-    tell_space(.HoldCleanup { scan, groups: plan.groups.map { copies => Chosen {
-        keep: copies.keep.map { copy => copy.file }, trash: copies.trash.map { copy => copy.file }
-    } } })?
+priv fn Walked.hashed(scan: Walked, files: Vec<u64>, whole: bool) -> HashedFiles needs { Core, std.sys.Clock } fails { Failure } {
+    let named = Vec.with_capacity<HashFile>(files.len())
+    for at in files {
+        let file = scan.files[at]
+        named.push(HashFile { path: scan.path_of(at), id: file.id, size: file.space.bytes, modified: file.modified.clone() })
+    }
+    let left: Option<u64> = if scan.ends is .Some(end) { .Some(end.saturating_sub(std.sys.Clock.now()) / 1_000_000) } else { .None }
+    space(.Hash { files: move named, whole, left })?
+}
+
+/// `plan` as the operation owner takes it. It names files that were read whole,
+/// as they were then, and the owner refuses each that isn't by then, and every
+/// copy of a group none of whose kept copies is.
+pub fn Cleanup.request(plan: Cleanup) -> monodrive.owner.Request fails { Failure } {
+    let groups: Vec<monodrive.owner.Copies> = []
+    for copies in plan.groups { groups.push(monodrive.owner.Copies { keep: seen(copies.keep)?, trash: seen(copies.trash)? }) }
+    .TrashDuplicates { groups }
+}
+
+priv fn seen(copies: Vec<Copy>) -> Vec<monodrive.owner.Seen> fails { Failure } {
+    let out: Vec<monodrive.owner.Seen> = []
+    for copy in copies {
+        let .Some(found) = copy.found else { fail .Said("${copy.path}: wasn't read whole, so it stays.") }
+        out.push(monodrive.owner.Seen { path: copy.path.clone(), found })
+    }
+    move out
 }

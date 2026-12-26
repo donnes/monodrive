@@ -700,7 +700,7 @@ fn Browser.reply_pages(mut b: Browser, id: u64, move event: PagesEvent) {
             for tab in mut b.tabs {
                 for p in mut tab.panes {
                     if p.pages.duplicates.scan_token == id {
-                        p.pages.duplicates.met = items
+                        p.pages.duplicates.met = std.num.max(items, p.pages.duplicates.met)
                         p.pages.duplicates.read_bytes = read
                     }
                 }

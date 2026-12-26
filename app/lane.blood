@@ -150,7 +150,7 @@ fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.s
                 .ScanDuplicates { folder, smaller } => .Pages { event: .DuplicatesFound {
                     data: find_duplicates(folder, smaller) { move event => say(move event) }?
                 } }
-                .ReviewDuplicates { token, groups, trash } => .Pages { event: .DuplicatesReview { review: review_copies(token, groups, trash)? } }
+                .ReviewDuplicates { groups, trash, .. } => .Pages { event: .DuplicatesReview { review: review_copies(groups, trash)? } }
                 .ProposeOrganize { folder } => .Pages { event: .OrganizeProposal { data: propose_folders(folder)? } }
                 .PreviewBatch { paths, rule, folder } => .Pages { event: .BatchPreview { preview: preview_names(paths, rule, folder)? } }
                 .SuggestBatch { paths, sentence_case } => .Pages { event: .BatchSuggestions { rows: suggest_names(paths, name_style(sentence_case))? } }

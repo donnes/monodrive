@@ -2,160 +2,36 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum SpaceAsk {
-    Measure { folder: str, seconds: u64 }
-    Scan { folder: str, seconds: u64, largest: u64, depth: u64, limit: u64 }
-    Meet { folder: str, seconds: Option<u64> }
-    SameSize { least: u64, sizes: Option<Vec<u64>> }
-    Read { files: Vec<u64>, whole: bool }
-    Look { files: Vec<u64> }
-    Keep { files: Vec<u64> }
-    HoldCleanup { scan: Option<u64>, groups: Vec<Chosen> }
-    Forget
+    /// Where a walk of `folder` starts, its links resolved, and the folders that
+    /// opening would show a privacy prompt for.
+    WalkFrom { folder: str }
+    /// The items directly in a folder, as `walk_folder` reads them.
+    Inside { folder: str, unshared: bool }
+    /// Hashes each file, `whole` or at its start, middle and end, for `left`
+    /// milliseconds at most.
+    Hash { files: Vec<HashFile>, whole: bool, left: Option<u64> }
+    /// Holds a change under this request's id for a `Confirm`.
+    Hold { request: monodrive.owner.Request }
 }
+
+/// A file to hash, only while it's as it was met.
+@derive(std.Json)
+pub struct HashFile { path: str, id: monodrive.owner.FileId, size: u64, modified: Pair<i64, i64> }
 
 @derive(std.Json, Copy, Eq)
 pub enum Stop { Cancelled, Deadline, Budget }
 
-/// A folder added up, until it stopped.
-@derive(std.Json, Copy)
-pub struct FolderTotal {
-    bytes: u64
-    on_disk: u64
-    files: u64
-    folders: u64
-    /// Folders that couldn't be read whole.
-    unreadable: u64
-    /// Cloud placeholders, counted at their size.
-    placeholders: u64
-    complete: bool
-}
-
-/// What a file or folder takes up.
+/// What reading a file found: a hash that's the same for the same contents, and
+/// what the file was just before when all of it was read; or why it has none.
 @derive(std.Json)
-pub struct Used {
-    path: str
-    bytes: u64
-    on_disk: u64
-    /// The part of `on_disk` no clone or snapshot shares.
-    unshared: u64
-    placeholders: u64
-}
+priv struct Hashed { hash: str = "", found: Option<monodrive.owner.Found> = .None, failed: Option<str> = .None }
 
-/// A folder in the tree of the largest, each before those inside it.
+/// What reading some files found, in the order they were asked about, `None` for
+/// one it didn't reach.
 @derive(std.Json)
-pub struct Branch {
-    /// 0 for one directly in the folder scanned.
-    level: u64
-    used: Used
-    unreadable: bool
-    /// How many folders are directly inside it.
-    folders: u64
-}
-
-@derive(std.Json)
-pub struct FolderScan {
-    total: Used
-    files: u64
-    folders: u64
-    /// How many folders are directly inside it.
-    top: u64
-    largest: Vec<Used>
-    tree: Vec<Branch>
-    unreadable: Vec<str>
-    stopped: Option<Stop>
-    /// How many files and folders a scan meets before it stops.
-    most: u64
-    summary: ScanSummary
-}
-
-@derive(std.Json)
-pub struct Met { path: str = "", files: u64, unreadable: u64, stopped: Option<Stop> = .None, most: u64 = 0 }
-
-/// A file as large as another in its scan, by its place there.
-@derive(Copy)
-priv struct Candidate { file: u64, size: u64, dev: u64, ino: u64, placeholder: bool }
-
-@derive(std.Json)
-priv struct ReadFiles {
-    /// The same number for the same contents.
-    same: Vec<Option<u64>>
-    /// Whether all of the file was read, not only its start, middle and end.
-    whole: Vec<bool>
-    failed: Vec<Pair<u64, str>>
-    stopped: Option<Stop>
-}
-
-priv struct Looked { path: str, on_disk: u64, unshared: u64 }
-
-/// Files of one cleanup, by their places in the scan.
-@derive(std.Json)
-pub struct Chosen { keep: Vec<u64>, trash: Vec<u64> }
+priv struct HashedFiles { files: Vec<Option<Hashed>>, stopped: Option<Stop> }
 
 priv fn space<T: std.Json>(move ask: SpaceAsk) -> T needs { Core } fails { Failure } { read(.Space { ask: move ask })? }
 
-priv fn tell_space(move ask: SpaceAsk) needs { Core } fails { Failure } { let _ = Core.ask(.Space { ask: move ask })? }
-
-/// Adds up `folder` for `seconds` at most.
-pub fn measure_folder(folder: str, seconds: u64) -> FolderTotal needs { Core } fails { Failure } {
-    space(.Measure { folder: folder.clone(), seconds })?
-}
-
-/// Scans `folder` for `seconds` at most: its totals, its `largest` files and
-/// `depth` levels of its largest folders, `limit` of each.
-pub fn scan_folder(folder: str, seconds: u64, largest: u64, depth: u64, limit: u64) -> FolderScan needs { Core } fails { Failure } {
-    space(.Scan { folder: folder.clone(), seconds, largest, depth, limit })?
-}
-
-/// Meets every file in `folder`. Core keeps them for this request, and what
-/// follows shares its `seconds`.
-pub fn meet_files(folder: str, seconds: Option<u64>) -> Met needs { Core } fails { Failure } {
-    space(.Meet { folder: folder.clone(), seconds })?
-}
-
-/// The files met of `least` bytes and up, and of one of `sizes` when given,
-/// that are as large as another.
-priv fn same_size(least: u64, sizes: Option<Vec<u64>>) -> Vec<Candidate> needs { Core } fails { Failure } {
-    let rows = Core.ask(.Space { ask: .SameSize { least, sizes: sizes.clone() } })?
-    if rows.len() % 40 != 0 { fail .Said(UNREADABLE) }
-    let block = rows.view_of()
-    let found = Vec.with_capacity<Candidate>(rows.len() / 40)
-    for i in 0..rows.len() / 40 {
-        let at = i * 40
-        found.push(Candidate {
-            file: std.bytes.load_u64_le(block, at), size: std.bytes.load_u64_le(block, at + 8)
-            dev: std.bytes.load_u64_le(block, at + 16), ino: std.bytes.load_u64_le(block, at + 24)
-            placeholder: std.bytes.load_u64_le(block, at + 32) != 0
-        })
-    }
-    found
-}
-
-/// Which of `files` have the same contents, `whole` or at their start, middle
-/// and end.
-priv fn read_files(files: Vec<u64>, whole: bool) -> ReadFiles needs { Core } fails { Failure } { space(.Read { files: files.clone(), whole })? }
-
-/// What each of `files` is, in their order.
-priv fn look_at(files: Vec<u64>) -> Vec<Looked> needs { Core } fails { Failure } {
-    let rows = Core.ask(.Space { ask: .Look { files: files.clone() } })?
-    let block = rows.view_of()
-    let looked = Vec.with_capacity<Looked>(files.len())
-    let at = 0u64
-    for _ in files {
-        if at + 24 > block.len { fail .Said(UNREADABLE) }
-        let end = at + 24 + std.bytes.load_u64_le(block, at + 16)
-        if end > block.len { fail .Said(UNREADABLE) }
-        looked.push(Looked {
-            path: std.text.from_utf8_slice(block[at + 24..end]) ?? { fail .Said(UNREADABLE) }
-            on_disk: std.bytes.load_u64_le(block, at), unshared: std.bytes.load_u64_le(block, at + 8)
-        })
-        at = end
-    }
-    looked
-}
-
-/// Forgets the scan but for those of `files` that were read whole, which a
-/// cleanup can name.
-priv fn keep_verified(files: Vec<u64>) needs { Core } fails { Failure } { tell_space(.Keep { files: files.clone() })? }
-
-/// Forgets the scan this request met.
-pub fn forget_scan() needs { Core } fails { Failure } { tell_space(.Forget)? }
+/// Holds `request` for a `Confirm` with this request's id.
+pub fn hold(move request: monodrive.owner.Request) needs { Core } fails { Failure } { let _ = Core.ask(.Space { ask: .Hold { request: move request } })? }

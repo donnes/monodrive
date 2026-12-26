@@ -2,17 +2,17 @@ namespace monodrive
 
 priv const DUPLICATES_FLOOR: u64 = 1_000_000
 
-fn find_duplicates(folder: str, smaller: bool, say: |move Event| -> ()) -> DuplicatePageData needs { core.Core } fails { core.Failure } {
+fn find_duplicates(folder: str, smaller: bool, say: |move Event| -> ()) -> DuplicatePageData needs { core.Core, std.sys.Clock } fails { core.Failure } {
     if !folder.starts_with("/") { fail .Said("$folder: paths must be absolute.") }
     if core.need_consent([folder.clone()])?[0] { fail .Said("Open this folder to grant access first.") }
     let home = core.env()?.home
-    let met = try { core.meet_files(folder, .None)? } catch {
+    let scan = try { core.meet_files(folder, .None) { met => say(.Pages { event: .DuplicatesProgress { items: met, read: 0 } }) }? } catch {
         core.Failure.Said(why) => fail core.Failure.Said(short_reason(why, [std.path.parent(folder) ?? "/"], home))
         core.Failure.Cancelled => fail core.Failure.Cancelled
     }
     say(.Pages { event: .DuplicatesReading })
-    let found = core.find_copies(met, if smaller { 1 } else { DUPLICATES_FLOOR }, .None)?
-    duplicates_data(met, found, folder, home)
+    let found = core.find_copies(scan, if smaller { 1 } else { DUPLICATES_FLOOR }, .None)?
+    duplicates_data(scan.met(), found, folder, home)
 }
 
 fn duplicates_data(met: core.Met, found: core.Duplicates, folder: str, home: str) -> DuplicatePageData {
@@ -48,9 +48,9 @@ priv fn within(folder: str, looked: str, home: str) -> str {
     "${path_name(looked)} › ${below.replace("/", " › ")}"
 }
 
-/// Reviews moving `trash`, of the `groups` the request `scan` found, to the
+/// Reviews moving `trash`, of the `groups` a scan found, to the
 /// Trash, and holds exactly that for a `Confirm`.
-fn review_copies(scan: u64, groups: Vec<DupGroup>, trash: Vec<str>) -> DupReviewData needs { core.Core } fails { core.Failure } {
+fn review_copies(groups: Vec<DupGroup>, trash: Vec<str>) -> DupReviewData needs { core.Core } fails { core.Failure } {
     let home = core.env()?.home
     let plan = core.plan_cleanup(groups.map { group => core.CopyGroup {
         size: group.bytes, matched: group.matched, members: group.members.map { member => member.copy.clone() }
@@ -61,7 +61,7 @@ fn review_copies(scan: u64, groups: Vec<DupGroup>, trash: Vec<str>) -> DupReview
         for i in 0..there.len() { if there[i] { kept.push(copies.keep[i].clone()) } }
         copies.keep = move kept
     }
-    core.hold_cleanup(.Some(scan), plan)?
+    core.hold(plan.request()?)?
     let review = DupReviewData { moving: 0, frees: plan.frees }
     for copies in plan.groups {
         review.moving += copies.trash.len()

@@ -606,7 +606,7 @@ pub(crate) fn set_xattr(path: &CString, name: &std::ffi::CStr, value: &[u8]) -> 
 
 /// What APFS says deleting the file at `path` would free: the bytes no
 /// clone or snapshot shares. `None` where the volume doesn't say.
-pub(crate) fn unshared(path: &Path) -> Option<u64> {
+pub fn unshared(path: &Path) -> Option<u64> {
     #[repr(C, packed(4))]
     struct Reply {
         length: u32,

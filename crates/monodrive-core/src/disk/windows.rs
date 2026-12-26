@@ -835,7 +835,7 @@ pub(crate) fn clones(_from: &Path, _into: &Path) -> bool {
     false
 }
 
-pub(crate) fn unshared(_path: &Path) -> Option<u64> {
+pub fn unshared(_path: &Path) -> Option<u64> {
     None
 }
 

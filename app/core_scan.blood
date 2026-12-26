@@ -1,0 +1,322 @@
+namespace monodrive.core
+
+/// A scan that keeps what it meets stops after this many files and folders.
+pub const MOST_MET: u64 = 500_000
+/// Past this many distinct hard-linked files, further ones may count twice. It
+/// bounds memory on trees full of hard links, such as old backups.
+priv const MOST_LINKED: u64 = 100_000
+/// How often, in files and folders met, a scan says how far it is.
+priv const SAY_EVERY: u64 = 4096
+/// How often, in the same, it looks whether its time is up.
+priv const LOOK_EVERY: u64 = 64
+/// The most folders a summary names.
+priv const SUMMARY_FOLDERS: u64 = 12
+
+/// What files take up. Each hard-linked file counts once, in the first folder it
+/// was met in.
+@derive(Copy)
+pub struct Space {
+    /// Their lengths, as Finder's Size.
+    bytes: u64 = 0
+    /// The blocks they take up.
+    on_disk: u64 = 0
+    /// The part of `on_disk` no APFS clone or snapshot shares: what trashing each
+    /// file alone frees once the Trash is emptied. Where a volume doesn't say, all
+    /// of `on_disk`.
+    unshared: u64 = 0
+    /// Files, links and special files.
+    files: u64 = 0
+    /// Files and folders that are cloud placeholders, counted without
+    /// downloading: a file at its size on no blocks, a folder without its items.
+    placeholders: u64 = 0
+}
+
+priv fn Space.add(mut s: Space, other: Space) {
+    s.bytes += other.bytes
+    s.on_disk += other.on_disk
+    s.unshared += other.unshared
+    s.files += other.files
+    s.placeholders += other.placeholders
+}
+
+/// Everything under a folder, and the folders directly in it, most on disk first
+/// and then by path. `unreadable` when some of it couldn't be read.
+pub struct ScanFolder { path: str, parent: u64 = 0, space: Space = Space {}, children: Vec<u64> = [], unreadable: bool = false }
+
+/// A regular file a scan met: its folder holds the path.
+pub struct ScanFile { folder: u64, name: str, space: Space, id: monodrive.owner.FileId, modified: Pair<i64, i64> }
+
+pub struct Walked {
+    /// The folder scanned first, with everything under it. The rest only when
+    /// what's met is kept.
+    folders: Vec<ScanFolder>
+    files: Vec<ScanFile> = []
+    /// Each folder or item that couldn't be read, with the system's reason.
+    unreadable: Vec<str> = []
+    /// `None` when it met everything.
+    stopped: Option<Stop> = .None
+    /// How many folders are under it, and how many couldn't be read whole.
+    inside: u64 = 0
+    unread: u64 = 0
+    /// When it gives up, on the clock that only goes forward.
+    ends: Option<u64> = .None
+}
+
+/// How to walk a folder: `keeps` what it meets, so it has a budget, or only adds
+/// up; stays on `one_volume`, as `du -x` does; and asks what's `unshared`, which
+/// takes a call for each file.
+pub struct Walking { keeps: bool = false, one_volume: bool = false, unshared: bool = true, ends: Option<u64> = .None }
+
+/// When `seconds` from now is.
+pub fn ends_in(seconds: u64) -> Option<u64> needs { std.sys.Clock } { .Some(std.sys.Clock.now().saturating_add(seconds.saturating_mul(1_000_000_000))) }
+
+@derive(std.Json)
+priv struct WalkRoot { path: str, dev: u64, gated: Vec<str> }
+
+/// The rows of a folder, front to back: a kind, which `AWAY` marks as a cloud
+/// placeholder, the name, then its numbers, or for `UNREAD` why it couldn't be
+/// read.
+priv const FILE: u8 = 0
+priv const FOLDER: u8 = 1
+priv const UNREAD: u8 = 3
+priv const AWAY: u8 = 4
+
+/// Walks everything under `folder` without following links or opening what would
+/// show a privacy prompt or a placeholder folder, until its time or its budget is
+/// up. A link given as `folder` is resolved first. Each file and folder is met in
+/// the order the disk lists them. Fails only when `folder` itself can't be listed,
+/// or is a placeholder. `say` hears how many it's met every few thousand.
+pub fn walk_folder(folder: str, how: Walking, say: |u64| -> ()) -> Walked needs { Core, std.sys.Clock } fails { Failure } {
+    let root: WalkRoot = space(.WalkFrom { folder: folder.clone() })?
+    let scan = Walked { folders: [ScanFolder { path: root.path.clone() }], ends: how.ends }
+    let linked = Set.new<monodrive.owner.FileId>()
+    let met = 0u64
+    let pending: Vec<(str, u64)> = [(root.path.clone(), 0)]
+    while !pending.is_empty() {
+        scan.stopped = stop_now(how, met)
+        if scan.stopped.is_some() { break }
+        let (dir, at) = pending.pop() ?? break
+        let listed = if guarded(dir, root.gated) { std.bytes.of_str("\u{1}\0needs Full Disk Access") } else { Core.ask(.Space { ask: .Inside { folder: dir.clone(), unshared: how.unshared } })? }
+        let rows = std.bytes.Reader.new(listed.view_of())
+        let refused = (rows.u8() ?? 1) != 0
+        if (rows.u8() ?? 0) != 0 { scan.stopped = .Some(.Cancelled); break }
+        if refused {
+            let why = std.text.from_utf8_lossy(rows.view_of()[2..])
+            if met == 0 && dir == root.path { fail .Said("$folder: $why") }
+            scan.unread += 1
+            if how.keeps { scan.folders[at].unreadable = true; scan.unreadable.push("${plain_path(dir)}: $why") } else { scan.folders[0].unreadable = true }
+            met += 1
+            continue
+        }
+        let short = false
+        while !rows.is_empty() {
+            if met % LOOK_EVERY == 0 || met >= MOST_MET {
+                scan.stopped = stop_now(how, met)
+                if scan.stopped.is_some() { break }
+            }
+            let tag = rows.u8() ?? UNREAD
+            let name = monodrive.read_string(mut rows)
+            let away = tag & AWAY != 0
+            let kind = tag & 3
+            if kind == UNREAD {
+                let why = monodrive.read_string(mut rows)
+                short = true
+                if how.keeps { scan.unreadable.push("${plain_path(if name == "" { dir.clone() } else { std.path.join(dir, name) })}: $why") }
+                met += 1
+                continue
+            }
+            let own = Space { bytes: rows.u64_le() ?? 0, on_disk: rows.u64_le() ?? 0, unshared: rows.u64_le() ?? 0, files: 1, placeholders: if away { 1 } else { 0 } }
+            let id = monodrive.owner.FileId { dev: rows.u64_le() ?? 0, ino: rows.u64_le() ?? 0 }
+            let links = rows.u64_le() ?? 0
+            let modified = Pair<i64, i64> { a: rows.i64_le() ?? 0, b: rows.i64_le() ?? 0 }
+            if kind == FOLDER {
+                if how.one_volume && id.dev != root.dev { continue }
+                scan.inside += 1
+                let path = std.path.join(dir, name)
+                let here = if how.keeps { scan.folders.len() } else { 0u64 }
+                if how.keeps { scan.folders.push(ScanFolder { path: path.clone(), parent: at }) }
+                if away { scan.folders[here].space.placeholders += 1 } else { pending.push((move path, here)) }
+            } else {
+                if links > 1 {
+                    if linked.contains(id) { continue }
+                    if linked.len() < MOST_LINKED { let _ = linked.insert(id) }
+                }
+                scan.folders[at].space.add(own)
+                if how.keeps && kind == FILE { scan.files.push(ScanFile { folder: at, name: move name, space: own, id, modified }) }
+            }
+            met += 1
+            if met % SAY_EVERY == 0 { say(met) }
+        }
+        if short { scan.unread += 1; scan.folders[at].unreadable = true }
+        if scan.stopped.is_some() { break }
+    }
+    scan.add_up()
+    scan
+}
+
+priv fn stop_now(how: Walking, met: u64) -> Option<Stop> needs { std.sys.Clock } {
+    if how.ends is .Some(end) && std.sys.Clock.now() >= end { return .Some(.Deadline) }
+    if how.keeps && met >= MOST_MET { .Some(.Budget) } else { .None }
+}
+
+/// Whether opening `path` would show a privacy prompt and block until it's
+/// answered, which no deadline interrupts.
+priv fn guarded(path: str, gated: Vec<str>) -> bool {
+    for gate in gated { if within(path, gate) { return true } }
+    false
+}
+
+/// Adds each folder to the one it's in. A folder is numbered after the one
+/// holding it, so from the last every total is whole.
+priv fn Walked.add_up(mut scan: Walked) {
+    let at = scan.folders.len()
+    while at > 1 {
+        at -= 1
+        let (parent, own, unreadable) = (scan.folders[at].parent, scan.folders[at].space, scan.folders[at].unreadable)
+        scan.folders[parent].space.add(own)
+        if unreadable { scan.folders[parent].unreadable = true }
+        scan.folders[parent].children.push(at)
+    }
+    for i in 0..scan.folders.len() {
+        if scan.folders[i].children.len() < 2 { continue }
+        let children = std.mem.take(mut scan.folders[i].children)
+        children.sort_by { (a: u64, b: u64) -> std.Ordering =>
+            scan.folders[b].space.on_disk.cmp(scan.folders[a].space.on_disk).then_with(|| path_order(scan.folders[a].path, scan.folders[b].path))
+        }
+        scan.folders[i].children = move children
+    }
+}
+
+/// A path as people read it. What isn't UTF-8 in one crosses as marks Rust reads
+/// back, so the disk can still be asked about it.
+pub fn plain_path(path: str) -> str {
+    let marked = for i in 0..path.len() { if path.byte(i) == 0xF4 { break true } } else { false }
+    if !marked { return path.clone() }
+    let out = ""
+    for c in path.chars() { std.text.push_scalar(mut out, if c >= 0x10FF00 { 0xFFFD } else { c }) }
+    out
+}
+
+pub fn Walked.path_of(scan: Walked, file: u64) -> str { std.path.join(scan.folders[scan.files[file].folder].path, scan.files[file].name) }
+
+/// What a file or folder takes up.
+pub struct Used {
+    path: str
+    bytes: u64
+    on_disk: u64
+    /// The part of `on_disk` no clone or snapshot shares.
+    unshared: u64
+    placeholders: u64
+}
+
+priv fn used(path: str, space: Space) -> Used {
+    Used { path: plain_path(path), bytes: space.bytes, on_disk: space.on_disk, unshared: space.unshared, placeholders: space.placeholders }
+}
+
+/// A folder in the tree of the largest, each before those inside it.
+pub struct Branch {
+    /// 0 for one directly in the folder scanned.
+    level: u64
+    used: Used
+    unreadable: bool
+    /// How many folders are directly inside it.
+    folders: u64
+}
+
+pub struct FolderScan {
+    total: Used
+    files: u64
+    folders: u64
+    /// How many folders are directly inside it.
+    top: u64
+    largest: Vec<Used>
+    tree: Vec<Branch>
+    unreadable: Vec<str>
+    stopped: Option<Stop>
+    /// How many files and folders a scan meets before it stops.
+    most: u64 = MOST_MET
+    summary: ScanSummary
+}
+
+/// Scans `folder` for `seconds` at most: its totals, its `largest` files and
+/// `depth` levels of its largest folders, `limit` of each.
+pub fn scan_folder(folder: str, seconds: u64, largest: u64, depth: u64, limit: u64) -> FolderScan needs { Core, std.sys.Clock } fails { Failure } {
+    let scan = walk_folder(folder, Walking { keeps: true, ends: ends_in(seconds) }) { _ => }?
+    let tree: Vec<Branch> = []
+    scan.branches(0, 0, depth, limit, mut tree)
+    let root = scan.folders[0]
+    FolderScan {
+        total: used(root.path, root.space), files: root.space.files, folders: scan.inside, top: root.children.len()
+        largest: scan.largest(largest).map { file => used(scan.path_of(file), scan.files[file].space) }
+        tree: move tree, unreadable: scan.unreadable.clone(), stopped: scan.stopped, summary: scan.summary()
+    }
+}
+
+priv fn Walked.branches(scan: Walked, at: u64, level: u64, depth: u64, limit: u64, mut out: Vec<Branch>) {
+    if level == depth { return }
+    let children = scan.folders[at].children
+    for i in 0..std.num.min(children.len(), limit) {
+        let folder = scan.folders[children[i]]
+        out.push(Branch { level, used: used(folder.path, folder.space), unreadable: folder.unreadable, folders: folder.children.len() })
+        scan.branches(children[i], level + 1, depth, limit, mut out)
+    }
+}
+
+/// The `n` files that take up the most on disk, largest first, then by length,
+/// then in the order the scan met them. Sorts only once twice as many are held,
+/// so each file costs little however many are wanted.
+priv fn Walked.largest(scan: Walked, n: u64) -> Vec<u64> {
+    let top: Vec<u64> = []
+    if n == 0 { return move top }
+    for i in 0..scan.files.len() {
+        top.push(i)
+        if top.len() >= n.saturating_mul(2) && top.len() >= 1024 { scan.keep_largest(mut top, n) }
+    }
+    scan.keep_largest(mut top, n)
+    move top
+}
+
+priv fn Walked.keep_largest(scan: Walked, mut top: Vec<u64>, n: u64) {
+    top.sort_by { (a: u64, b: u64) -> std.Ordering =>
+        let first = scan.files[a].space
+        let second = scan.files[b].space
+        second.on_disk.cmp(first.on_disk).then(second.bytes.cmp(first.bytes)).then(a.cmp(b))
+    }
+    if top.len() > n { top.truncate(n) }
+}
+
+/// What's kept of a drive's scan.
+pub fn Walked.summary(scan: Walked) -> ScanSummary {
+    let root = scan.folders[0]
+    let folders: Vec<Taken> = []
+    for i in 0..std.num.min(root.children.len(), SUMMARY_FOLDERS) { folders.push(scan.taken(root.children[i], true)) }
+    ScanSummary { total: scan.taken(0, scan.stopped.is_none()), folders }
+}
+
+priv fn Walked.taken(scan: Walked, at: u64, whole: bool) -> Taken {
+    let folder = scan.folders[at]
+    Taken { path: plain_path(folder.path), on_disk: folder.space.on_disk, unshared: folder.space.unshared, complete: whole && !folder.unreadable }
+}
+
+/// A folder added up, until it stopped.
+pub struct FolderTotal {
+    bytes: u64
+    on_disk: u64
+    files: u64
+    folders: u64
+    /// Folders that couldn't be read whole.
+    unreadable: u64
+    /// Cloud placeholders, counted at their size.
+    placeholders: u64
+    complete: bool
+}
+
+/// Adds up `folder` for `seconds` at most.
+pub fn measure_folder(folder: str, seconds: u64) -> FolderTotal needs { Core, std.sys.Clock } fails { Failure } {
+    let scan = walk_folder(folder, Walking { unshared: false, ends: ends_in(seconds) }) { _ => }?
+    let own = scan.folders[0].space
+    FolderTotal {
+        bytes: own.bytes, on_disk: own.on_disk, files: own.files, folders: scan.inside, unreadable: scan.unread
+        placeholders: own.placeholders, complete: scan.stopped.is_none()
+    }
+}

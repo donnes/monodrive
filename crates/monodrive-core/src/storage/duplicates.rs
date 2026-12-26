@@ -68,7 +68,7 @@ impl Report {
                 match result {
                     Ok(read) => {
                         digests.insert(i, read.hash);
-                        if let Some(stamp) = read.stamp {
+                        if let Some(stamp) = read.found {
                             found.insert(i, stamp);
                         }
                     }

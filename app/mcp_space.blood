@@ -26,7 +26,7 @@ fn folder_size_tool() -> ToolSpec {
     }
 }
 
-fn run_folder_size(args: FolderSizeArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_folder_size(args: FolderSizeArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let folder = OwnTool.FolderSize.local([args.path.clone()])?[0].clone()
     let size = core.measure_folder(folder, args.timeout_seconds)?
     let text = "$folder/\nsize: ${size.bytes} bytes (${size.on_disk} on disk)\nfiles: ${size.files}\nfolders: ${size.folders}\n"
@@ -207,11 +207,11 @@ fn duplicates_tool() -> ToolSpec {
     }
 }
 
-fn run_duplicates(args: DuplicatesArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
+fn run_duplicates(args: DuplicatesArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let folder = OwnTool.Duplicates.local([args.path.clone()])?[0].clone()
-    defer core.forget_scan()?
-    let met = core.meet_files(folder, .Some(args.timeout_seconds))?
-    let found = core.find_copies(met, args.min_size, .None)?
+    let scan = core.meet_files(folder, .Some(args.timeout_seconds)) { _ => }?
+    let met = scan.met()
+    let found = core.find_copies(scan, args.min_size, .None)?
     let said = DuplicatesSaid {
         path: met.path.clone(), groups: [], wasted: 0, not_downloaded: found.not_downloaded.clone(), unreadable: found.unreadable.clone()
         truncated: found.groups.len() > args.limit, partial: found.stopped.is_some()
@@ -287,17 +287,16 @@ fn run_cleanup_duplicates(mut session: McpSession, args: CleanupDuplicatesArgs) 
     if args.path is .Some(path) && args.dry_run {
         let named = core.items_at(tool.local(args.trash)?)?
         let folder = tool.local([path.clone()])?[0].clone()
-        defer core.forget_scan()?
-        let met = core.meet_files(folder, .Some(args.timeout_seconds))?
-        let found = core.find_copies(met, 1, .Some(named.map { item => item.size }))?
+        let scan = core.meet_files(folder, .Some(args.timeout_seconds)) { _ => }?
+        let found = core.find_copies(scan, 1, .Some(named.map { item => item.size }))?
         let plan = try { core.plan_cleanup(found.groups, named.map { item => item.path.clone() })? } catch {
             core.Failure.Said(why) => {
-                let stopped = stopped_said(found.stopped, args.timeout_seconds, met.most)
+                let stopped = stopped_said(found.stopped, args.timeout_seconds, core.MOST_MET)
                 fail core.Failure.Said(if stopped == "" { why } else { "$why\n$stopped" })
             }
             core.Failure.Cancelled => fail core.Failure.Cancelled
         }
-        core.hold_cleanup(.None, plan)?
+        core.hold(plan.request()?)?
         return session.planned(tool, cleanup_text(plan), cleanup_said(plan))?
     }
     fail ToolError.new(.InvalidArgument, "Dry run first with path, trash and dry_run: true, then confirm its token.")

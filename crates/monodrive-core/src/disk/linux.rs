@@ -775,7 +775,7 @@ fn clones_on(path: &Path) -> bool {
 
 /// What deleting the file at `path` would free, which Linux's filesystems
 /// don't say.
-pub(crate) fn unshared(_path: &Path) -> Option<u64> {
+pub fn unshared(_path: &Path) -> Option<u64> {
     None
 }
 

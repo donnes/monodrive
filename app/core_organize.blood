@@ -2,36 +2,32 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum NamesAsk {
-    List { folder: str }
-    HoldOrganize { groups: Vec<Placed> }
+    /// Which of these files macOS marked as screenshots.
+    Screenshots { paths: Vec<str> }
     Read { path: str, source: Option<Source> }
 }
 
-/// A file Organize could move, by its place in its folder's list.
-@derive(std.Json)
+/// A file Organize could move.
 pub struct Loose {
     name: str
     /// macOS marked it a screenshot.
     screenshot: bool = false
-    /// What it's like now is known, so whether it changes can be told.
-    movable: bool = true
+    /// What it's like now, so whether it changes can be told. `None` when that
+    /// can't be read, so it can't be moved.
+    found: Option<monodrive.owner.Found>
 }
 
 /// What's in a folder, but hidden items and links.
-@derive(std.Json)
 pub struct Sortable { folders: Vec<str>, files: Vec<Loose> }
-
-@derive(std.Json)
-priv struct Placed { name: str, reason: str, files: Vec<u64> }
 
 /// Files going to one folder inside the one being sorted.
 pub struct Destination {
     folder: str
     /// Why, in words a person reads.
     reason: str
-    /// The names of its files.
+    /// The names of its files, and the files as they were listed.
     items: Vec<str> = []
-    priv files: Vec<u64> = []
+    files: Vec<monodrive.owner.Member> = []
 }
 
 /// What sorting a folder would do. Most files first.
@@ -84,8 +80,7 @@ fn propose(folder: str, found: Sortable, problems: Vec<str> -> Vec<Option<str>> 
 
     let proposal = Proposal { groups: [], unplaced: 0 }
     let places: Map<str, u64> = Map.new()
-    for i in 0..found.files.len() {
-        let file = found.files[i]
+    for file in found.files {
         let extension = std.text.lower(std.path.extension(file.name) ?? "")
         let start = series_start(file.name)
         let rule: Option<(str, str)> = if file.screenshot { .Some(("Screenshots", "macOS marked these as screenshots")) }
@@ -93,7 +88,8 @@ fn propose(folder: str, found: Sortable, problems: Vec<str> -> Vec<Option<str>> 
             else if start is .Some(shared) && (starts.lookup(shared) ?? 0) >= SERIES { .Some((shared.clone(), "Names starting with \"$shared\"")) }
             else { kind_folder(extension) }
         let .Some((wanted, reason)) = rule else { proposal.unplaced += 1; continue }
-        if !file.movable || !whole(file.name) { proposal.unplaced += 1; continue }
+        let .Some(was) = file.found else { proposal.unplaced += 1; continue }
+        if !whole(file.name) { proposal.unplaced += 1; continue }
         // An existing folder of that name is where they go, as it's spelled.
         let name = existing.lookup(std.text.lower(wanted)) ?? wanted.clone()
         let at = places.lookup(name) ?? proposal.groups.len()
@@ -102,7 +98,7 @@ fn propose(folder: str, found: Sortable, problems: Vec<str> -> Vec<Option<str>> 
             proposal.groups.push(Destination { folder: std.path.join(folder, name), reason: reason.clone() })
         }
         proposal.groups[at].items.push(file.name.clone())
-        proposal.groups[at].files.push(i)
+        proposal.groups[at].files.push(monodrive.owner.Member { path: std.path.join(folder, file.name), id: was.id, stamp: was.stamp })
     }
     let why = problems(proposal.groups.map { group => monodrive.path_name(group.folder) })?
     for i in 0..why.len() { if why[i].is_some() { proposal.unplaced += proposal.groups[i].files.len(); proposal.groups[i].files = [] } }
@@ -113,17 +109,28 @@ fn propose(folder: str, found: Sortable, problems: Vec<str> -> Vec<Option<str>> 
     move proposal
 }
 
-/// What sorting `folder` would do. Core keeps its files as they are now, for
-/// `hold_organize`.
+/// What sorting `folder` would do. Reads names and marks, and opens nothing.
 pub fn organize(folder: str) -> Proposal needs { Core } fails { Failure } {
-    let found: Sortable = read(.Names { ask: .List { folder: folder.clone() } })?
+    let inside: Vec<Member> = read(.Archives { ask: .Inside { folder: folder.clone() } })?
+    let found = Sortable { folders: [], files: [] }
+    let names: Vec<str> = []
+    for item in inside {
+        let name = item.name.clone() ?? "\u{FFFD}"
+        if name.starts_with(".") { continue }
+        if item.kind == .Dir { found.folders.push(move name) } else if item.kind == .File { names.push(move name) }
+    }
+    names.sort()
+    let paths = names.map { name => std.path.join(folder, name) }
+    let marked: Vec<bool> = read(.Names { ask: .Screenshots { paths: paths.clone() } })?
+    let looked: Vec<monodrive.owner.Looked> = read(.Owner { ask: .Look { paths: move paths } })?
+    for i in 0..names.len() {
+        found.files.push(Loose { name: names[i].clone(), screenshot: marked[i], found: if looked[i].found is .Ok(was) { .Some(was) } else { .None } })
+    }
     propose(folder, found) { names => name_problems(names)? }?
 }
 
 /// Holds `groups` under this request's id. The operation owner refuses it
 /// whole when a file isn't as it was listed.
 pub fn hold_organize(groups: Vec<Destination>) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Names { ask: .HoldOrganize { groups: groups.map { group => Placed {
-        name: monodrive.path_name(group.folder), reason: group.reason.clone(), files: group.files.clone()
-    } } } })?
+    hold(.Organize { groups: groups.map { group => monodrive.owner.Group { folder: group.folder.clone(), reason: group.reason.clone(), items: group.files.clone() } } })?
 }

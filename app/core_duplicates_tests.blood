@@ -1,54 +1,36 @@
 namespace monodrive.core
 
-/// Core over files made up: `size.contents` for each, by its place. One marked
+/// A scan of files made up: `size.contents` for each, by its place. One marked
 /// `~` is a cloud placeholder, `!` can't be read, `?` isn't reached, and `=N` is
-/// a hard link to file N. What's read is noted in `asked`.
+/// a hard link to file N.
+priv fn scan_of(files: Vec<str>) -> Walked {
+    let scan = Walked { folders: [ScanFolder { path: "/f" }] }
+    for i in 0..files.len() {
+        let size = std.num.parse_u64(files[i].split(".")[0]) ?? 0
+        let ino = 100 + if files[i].contains("=") { std.num.parse_u64(files[i].split("=")[1]) ?? 0 } else { i }
+        scan.files.push(ScanFile {
+            folder: 0, name: "$i", id: monodrive.owner.FileId { dev: 1, ino }, modified: Pair { a: 0, b: 0 }
+            space: Space { bytes: size, on_disk: 10, unshared: 5, files: 1, placeholders: if files[i].contains("~") { 1 } else { 0 } }
+        })
+    }
+    scan
+}
+
+/// Reads those files. What's read is noted in `asked`.
 layer MadeUpFiles(files: Vec<str>, stopped: bool, asked: std.sync.Channel<str>): Core {
     fn ask(ask: Ask) -> Vec<u8> fails { Failure } {
-        match ask {
-            .Space { ask: .SameSize { .. } } => {
-                let out = std.bytes.Bytes.new()
-                for i in 0..files.len() {
-                    out.push_u64_le(i)
-                    out.push_u64_le(std.num.parse_u64(files[i].split(".")[0]) ?? 0)
-                    out.push_u64_le(1)
-                    out.push_u64_le(100 + if files[i].contains("=") { std.num.parse_u64(files[i].split("=")[1]) ?? 0 } else { i })
-                    out.push_u64_le(if files[i].contains("~") { 1u64 } else { 0u64 })
-                }
-                std.bytes.Bytes.into_vec(move out)
-            }
-            .Space { ask: .Read { files: picked, whole } } => {
-                let read = ReadFiles { same: [], whole: [], failed: [], stopped: if stopped { .Some(.Deadline) } else { .None } }
-                let seen: Vec<str> = []
-                for file in picked {
-                    let _ = asked.try_send("$file${if whole { "w" } else { "s" }}")
-                    let said = files[file].split(".")[1]
-                    let small = files[file].starts_with("4.")
-                    if said.contains("!") { read.failed.push(Pair { a: file, b: "f$file can't be read" }) }
-                    if said.contains("!") || said.contains("?") { read.same.push(.None); read.whole.push(false); continue }
-                    let shown = if whole || small { said } else { said[..1].clone() }
-                    let at = for i in 0..seen.len() { if seen[i] == shown { break i } } else { seen.len() }
-                    if at == seen.len() { seen.push(shown.clone()) }
-                    read.same.push(.Some(at))
-                    read.whole.push(whole || small)
-                }
-                std.bytes.of_str(std.json.encode(read))
-            }
-            .Space { ask: .Look { files: named } } => {
-                let out = std.bytes.Bytes.new()
-                for file in named {
-                    let path = "/f/$file"
-                    for n in [10u64, 5u64, path.len()] { out.push_u64_le(n) }
-                    out.push_str(path)
-                }
-                std.bytes.Bytes.into_vec(move out)
-            }
-            .Space { ask: .Keep { files: verified } } => {
-                let _ = asked.try_send("keeps ${verified.len()}")
-                std.bytes.of_str("null")
-            }
-            _ => fail .Said("nothing else is asked")
+        let .Space { ask: .Hash { files: picked, whole, .. } } = ask else { fail .Said("nothing else is asked") }
+        let read = HashedFiles { files: [], stopped: if stopped { .Some(.Deadline) } else { .None } }
+        for one in picked {
+            let file = std.num.parse_u64(monodrive.path_name(one.path)) ?? 0
+            let _ = asked.try_send("$file${if whole { "w" } else { "s" }}")
+            let said = files[file].split(".")[1]
+            if said.contains("?") { read.files.push(.None); continue }
+            if said.contains("!") { read.files.push(.Some(Hashed { failed: .Some("f$file can't be read") })); continue }
+            let all = whole || files[file].starts_with("4.")
+            read.files.push(.Some(Hashed { hash: if all { said.clone() } else { said[..1].clone() }, found: if all { .Some(AS_IT_WAS) } else { .None } }))
         }
+        std.bytes.of_str(std.json.encode(read))
     }
 }
 
@@ -73,20 +55,22 @@ test "only files read whole and found the same are verified copies" {
     defer std.sync.Channel.release(move asked)
     // 0 and 1 are the same; 2 only starts as they do; 3 doesn't. 4 and 5 are
     // small, so once is enough. 7 is a link to 6, which leaves it alone.
-    provide { MadeUpFiles(["900.aa", "900.aa", "900.ab", "900.b", "4.same", "4.same", "50.a", "50.a=6"], false, asked) } {
-        let found = find_copies(Met { files: 8, unreadable: 0 }, 1, .None)?
+    let files: Vec<str> = ["900.aa", "900.aa", "900.ab", "900.b", "4.same", "4.same", "50.a", "50.a=6"]
+    provide { std.sys.Clock.Fixed, MadeUpFiles(files, false, asked) } {
+        let found = find_copies(scan_of(files), 1, .None)?
         assert shown(found) == ["same /f/0 /f/1", "same /f/4 /f/5"]
         assert found.stopped.is_none() && found.unreadable.is_empty()
-        assert found.groups[0].wasted() == 900 && found.groups[0].members[1].file == 1
+        assert found.groups[0].wasted() == 900 && found.groups[0].members[1].found.is_some()
     }
-    assert heard(asked) == ["0s", "1s", "2s", "3s", "4s", "5s", "0w", "1w", "2w", "keeps 4"]
+    assert heard(asked) == ["0s", "1s", "2s", "3s", "4s", "5s", "0w", "1w", "2w"]
 }
 
 test "a placeholder is never read, and one that can't be read is no copy" {
     let asked = std.sync.Channel.unbounded<str>()
     defer std.sync.Channel.release(move asked)
-    provide { MadeUpFiles(["900.aa", "900.aa~", "900.aa", "70.x", "70.x~", "60.y!", "60.y", "60.y", "40.z!", "40.z", "30.q~", "30.q~"], false, asked) } {
-        let found = find_copies(Met { files: 12, unreadable: 0 }, 1, .None)?
+    let files: Vec<str> = ["900.aa", "900.aa~", "900.aa", "70.x", "70.x~", "60.y!", "60.y", "60.y", "40.z!", "40.z", "30.q~", "30.q~"]
+    provide { std.sys.Clock.Fixed, MadeUpFiles(files, false, asked) } {
+        let found = find_copies(scan_of(files), 1, .None)?
         assert shown(found) == ["same /f/0 /f/2", "same /f/6 /f/7"]
         assert found.not_downloaded == ["/f/1", "/f/10", "/f/11", "/f/4"]
         assert found.unreadable == ["f5 can't be read", "f8 can't be read"]
@@ -97,13 +81,13 @@ test "a placeholder is never read, and one that can't be read is no copy" {
 test "stopping leaves a group it hadn't finished reading as it was, and unverified" {
     let asked = std.sync.Channel.unbounded<str>()
     defer std.sync.Channel.release(move asked)
-    provide { MadeUpFiles(["900.aa", "900.aa", "70.x", "70.x?", "60.a!", "60.a", "60.a?"], true, asked) } {
-        let found = find_copies(Met { files: 7, unreadable: 0 }, 1, .None)?
+    let files: Vec<str> = ["900.aa", "900.aa", "70.x", "70.x?", "60.a!", "60.a", "60.a?"]
+    provide { std.sys.Clock.Fixed, MadeUpFiles(files, true, asked) } {
+        let found = find_copies(scan_of(files), 1, .None)?
         assert shown(found) == ["sample /f/0 /f/1", "size /f/2 /f/3", "size /f/5 /f/6"]
         assert found.stopped == .Some(.Deadline)
         for path in ["/f/0", "/f/2"] { assert refusal(found.groups, [path.clone()]) == "$path: not a verified duplicate in this scan." }
     }
-    assert heard(asked).contains("keeps 0")
 }
 
 priv fn refusal(groups: Vec<CopyGroup>, trash: Vec<str>) -> str {
@@ -112,7 +96,7 @@ priv fn refusal(groups: Vec<CopyGroup>, trash: Vec<str>) -> str {
 
 priv fn group_of(matched: Match, paths: Vec<str>) -> CopyGroup {
     let group = CopyGroup { size: 10, matched, members: [] }
-    for path in paths { group.members.push(Copy { file: group.members.len(), path: path.clone(), unshared: 4 }) }
+    for path in paths { group.members.push(Copy { path: path.clone(), unshared: 4, found: if matched == .Content { .Some(AS_IT_WAS) } else { .None } }) }
     group
 }
 
@@ -124,7 +108,7 @@ test "a cleanup trashes only the verified copies it names and keeps one of each"
     assert refusal(groups, ["/x", "/s", "/y", "/none"]) == "/s: not a verified duplicate in this scan.\n/none: not a verified duplicate in this scan.\nKeep at least one of /x, /y."
     let plan = plan_cleanup(groups, ["/c", "/a", "/y"])?
     assert plan.groups.len() == 2 && plan.frees == 12
-    assert plan.groups[0].keep.map { copy => copy.path.clone() } == ["/b"] && plan.groups[0].trash.map { copy => copy.file } == [0u64, 2u64]
+    assert plan.groups[0].keep.map { copy => copy.path.clone() } == ["/b"] && plan.groups[0].trash.map { copy => copy.path.clone() } == ["/a", "/c"]
     assert plan.groups[1].keep[0].path == "/x" && plan.groups[1].trash[0].path == "/y"
 }
 

@@ -1,9 +1,11 @@
 namespace monodrive.core
 
+priv const AS_IT_WAS: monodrive.owner.Found = monodrive.owner.Found { id: monodrive.owner.FileId { dev: 1, ino: 2 }, stamp: monodrive.owner.Stamp { entries: 0, size: 3, digest: 4 } }
+
 /// Where each file goes, a folder at a time, by the names of `files` in order.
 /// `mark` ends the name of a screenshot, `lost` one whose state isn't known.
 priv fn sorted(folders: Vec<str>, files: Vec<str>) -> (Vec<str>, u64) {
-    let loose = files.map { name => Loose { name: name.replace("*", ""), screenshot: name.ends_with("*"), movable: !name.starts_with("lost") } }
+    let loose = files.map { name => Loose { name: name.replace("*", ""), screenshot: name.ends_with("*"), found: if name.starts_with("lost") { .None } else { .Some(AS_IT_WAS) } } }
     let proposal = propose("/in", Sortable { folders: folders.clone(), files: move loose }) { names => names.map { name => if name == "Bad" { Option.Some("no") } else { .None } } }
     (proposal.groups.map { group => "${group.folder}: ${std.text.join(group.items, " ")}" }, proposal.unplaced)
 }

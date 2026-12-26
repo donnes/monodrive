@@ -34,7 +34,6 @@ fn run_organize(mut session: McpSession, args: OrganizeArgs) -> ToolReply needs 
     if args.confirm is .Some(token) { return session.confirm(tool, token, args.request_id)? }
     if args.path is .Some(path) && args.dry_run {
         let folder = tool.local([path.clone()])?[0].clone()
-        defer core.forget_scan()?
         let proposal = core.organize(folder)?
         let text = ""
         let plan = OrganizeSaid { groups: [], unplaced: proposal.unplaced }
