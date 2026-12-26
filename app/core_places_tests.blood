@@ -433,18 +433,11 @@ test "saved commands, repositories and recents preserve other places.json keys a
 
         provide { MadeUpCore(desk, 1, m) } {
             let store = m.store.clone()
-            std.sys.write_text(store.places, "{\"keep\":true}\n")?
+            std.sys.write_text(store.places, r#"{"keep":true,"commands":[{"name":"Echo","program":"/bin/echo","args":["{paths}"]}]}"#)?
 
-            let cmd = core.CommandDef { name: "  Echo  ", program: "/bin/echo", args: [core.CMD_PATHS] }
-            let saved = core.save_command(store, cmd)?
-            assert saved.name == "Echo"
             assert core.saved_commands(store)?.len() == 1
             assert core.saved_command(store, "Echo")?.program == "/bin/echo"
-            assert std.sys.Fs.read_text(store.places)?.contains("\"keep\"")
-
-            core.remove_command(store, "Echo")?
-            assert core.saved_commands(store)?.is_empty()
-            assert (try core.saved_command(store, "Echo")) is .Err(_)
+            assert (try core.saved_command(store, "Missing")) is .Err(_)
 
             for i in 0..55u64 {
                 core.record_recent(store, "$dir/f$i.txt")?

@@ -300,14 +300,14 @@ test "concurrent settings saves merge cleanly without losing keys, and agent CLI
             provide { std.tasks.PoolTasks } {
                 core.Calls.threads(8)
                 scope {
-                    let t0 = fork { let _ = try { core.save_settings(support, "{\"k0\":0}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
-                    let t1 = fork { let _ = try { core.save_settings(support, "{\"k1\":1}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
-                    let t2 = fork { let _ = try { core.save_settings(support, "{\"k2\":2}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
-                    let t3 = fork { let _ = try { core.save_settings(support, "{\"k3\":3}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
-                    std.tasks.Task.join_ok(move t0)
-                    std.tasks.Task.join_ok(move t1)
-                    std.tasks.Task.join_ok(move t2)
-                    std.tasks.Task.join_ok(move t3)
+                    let t0 = fork { (try core.save_settings(support, "{\"k0\":0}")).is_ok() }
+                    let t1 = fork { (try core.save_settings(support, "{\"k1\":1}")).is_ok() }
+                    let t2 = fork { (try core.save_settings(support, "{\"k2\":2}")).is_ok() }
+                    let t3 = fork { (try core.save_settings(support, "{\"k3\":3}")).is_ok() }
+                    assert std.tasks.Task.join_ok(move t0)
+                    assert std.tasks.Task.join_ok(move t1)
+                    assert std.tasks.Task.join_ok(move t2)
+                    assert std.tasks.Task.join_ok(move t3)
                 }
             }
             let saved = std.json.Value.parse(std.sys.Fs.read_text("$support/settings.json")?)?

@@ -970,46 +970,6 @@ pub fn saved_command(store: Store, name: str) -> CommandDef needs { Core } fails
     fail .Said("$name isn't a saved command.")
 }
 
-/// Validates `def` and saves it, replacing any saved under its name where it is.
-pub fn save_command(store: Store, def: CommandDef) -> CommandDef needs { Core } fails { Failure } {
-    let clean = validate_command(def)?
-    change_shared_strict<CommandDef>(store.places) { text =>
-        let .Some(root) = parse_json_object(text) else {
-            return .Fail { why: "${store.places}: invalid JSON" }
-        }
-        let .Some(list) = decode_commands(root) else {
-            return .Fail { why: "${store.places}: invalid commands" }
-        }
-        let updated = false
-        for i in 0..list.len() {
-            if list[i].name == clean.name {
-                list[i] = clean.clone()
-                updated = true
-                break
-            }
-        }
-        if !updated { list.push(clean.clone()) }
-        .Save { text: write_places_with(root, "commands", .Some(encode_commands(list))), result: clean.clone() }
-    }?
-}
-
-pub fn remove_command(store: Store, name: str) needs { Core } fails { Failure } {
-    let _: bool = change_shared_strict<bool>(store.places) { text =>
-        let .Some(root) = parse_json_object(text) else {
-            return .Fail { why: "${store.places}: invalid JSON" }
-        }
-        let .Some(list) = decode_commands(root) else {
-            return .Fail { why: "${store.places}: invalid commands" }
-        }
-        let found: Option<u64> = for i in 0..list.len() { if list[i].name == name { break .Some(i) } } else { .None }
-        let .Some(ix) = found else { return .Fail { why: "$name isn't a saved command." } }
-        let rest: Vec<CommandDef> = []
-        for i in 0..list.len() { if i != ix { rest.push(list[i].clone()) } }
-        let raw: Option<str> = if rest.is_empty() { .None } else { .Some(encode_commands(rest)) }
-        .Save { text: write_places_with(root, "commands", raw), result: true }
-    }?
-}
-
 /// Last index of ASCII byte `needle` in `text`.
 pub fn rfind_byte(text: str, needle: u8) -> Option<u64> {
     let found: Option<u64> = .None

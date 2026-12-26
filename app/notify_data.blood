@@ -64,7 +64,7 @@ priv fn read_said() -> core.Said needs { core.Core } {
 priv fn save_said(said: core.Said) needs { core.Core } {
     let support = try { core.support_dir()? } catch { core.Failure.Said(_) => return, core.Failure.Cancelled => return }
     let path = std.path.join(support, "notified.json")
-    let _ = try { core.write_in_place(path, std.json.encode(said))? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () }
+    let _ = try core.write_in_place(path, std.json.encode(said))
 }
 
 priv fn read_watched() -> Option<core.Watched> needs { core.Core } fails { core.Failure } {

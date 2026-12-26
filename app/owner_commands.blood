@@ -360,7 +360,7 @@ priv fn invoke_one(
     for i in 1..inv.argv.len() { args.push(inv.argv[i].clone()) }
 
     let probed = try { monodrive.core.probe_paths([inv.cwd.clone()])? } catch {
-        _ => return .Failed("${inv.cwd} isn't a folder.")
+        monodrive.core.Failure.Said(_) | monodrive.core.Failure.Cancelled => return .Failed("${inv.cwd} isn't a folder.")
     }
     if probed.is_empty() || probed[0].kind != .Folder {
         return .Failed("${inv.cwd} isn't a folder.")
@@ -411,7 +411,7 @@ priv fn invoke_one(
             continue
         }
         let ev = try { monodrive.core.proc_next(child_id, .Some(until - elapsed), 65_536)? } catch {
-            _ => break
+            monodrive.core.Failure.Said(_) | monodrive.core.Failure.Cancelled => break
         }
         match ev {
             .Stdout { bytes, elapsed_ms } => {
@@ -431,7 +431,9 @@ priv fn invoke_one(
     // The leader isn't reaped yet, so its group's id can't belong to anyone else.
     let _ = try monodrive.core.proc_signal(child_id, true)
     while !done {
-        let ev = try { monodrive.core.proc_next(child_id, .None, 65_536)? } catch { _ => break }
+        let ev = try { monodrive.core.proc_next(child_id, .None, 65_536)? } catch {
+            monodrive.core.Failure.Said(_) | monodrive.core.Failure.Cancelled => break
+        }
         match ev {
             .Stdout { bytes, elapsed_ms } => {
                 elapsed = elapsed_ms
@@ -453,7 +455,7 @@ priv fn invoke_one(
     let drain_until = elapsed + CMD_GRACE_MS
     while !closed && elapsed < drain_until {
         let ev = try { monodrive.core.proc_next(child_id, .Some(drain_until - elapsed), 65_536)? } catch {
-            _ => break
+            monodrive.core.Failure.Said(_) | monodrive.core.Failure.Cancelled => break
         }
         match ev {
             .Stdout { bytes, elapsed_ms } => {

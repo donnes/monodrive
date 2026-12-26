@@ -103,7 +103,7 @@ pub fn open_terminal(path: str, terminal: Option<str>) needs { Core } fails { Fa
 }
 
 pub fn run_finder(task: monodrive.FinderTask) -> monodrive.FinderStatus needs { Core } fails { Failure } {
-    read(.Host { ask: .Finder { task: task.clone() } })?
+    read(.Host { ask: .Finder { task } })?
 }
 
 pub fn run_feedback(task: monodrive.FeedbackTask) needs { Core } fails { Failure } {
