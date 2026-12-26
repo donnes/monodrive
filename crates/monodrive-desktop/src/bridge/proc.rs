@@ -69,6 +69,15 @@ pub(super) enum Ask {
     },
 }
 
+impl Ask {
+    pub(super) fn releases(&self) -> bool {
+        matches!(
+            self,
+            Self::Signal { .. } | Self::Reap { .. } | Self::Close { .. }
+        )
+    }
+}
+
 #[derive(Serialize)]
 enum Reaped {
     Exited { code: i32 },

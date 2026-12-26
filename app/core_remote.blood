@@ -1022,8 +1022,8 @@ pub fn Remotes.connect_index(mut r: Remotes, store: Store, id: str) -> u64 needs
     r.conns.len() - 1
 }
 
-/// Saves a source for `host` and connects to it. A new source stays saved only
-/// if it connected and wasn't cancelled; one saved before stays whatever happens.
+/// Connects to `host`, and saves a source for it once that worked. One saved
+/// before stays whatever happens.
 pub fn Remotes.add(mut r: Remotes, store: Store, host: str, start: Option<str>) -> monodrive.RemoteSource needs { Core, std.sys.Clock } fails { RemoteError } {
     let checked = try { new_remote_source("new", host, start)? } catch {
         Failure.Said(why) => fail RemoteError.BadPath(why)
@@ -1033,24 +1033,19 @@ pub fn Remotes.add(mut r: Remotes, store: Store, host: str, start: Option<str>) 
         Failure.Said(why) => fail RemoteError.Failed(why)
         Failure.Cancelled => fail RemoteError.Cancelled
     }
-    let known = for s in existing {
-        if s.host == checked.host && s.start == checked.start { break true }
-    } else { false }
-    let source = try { add_remote(store, host, .None, start)? } catch {
-        Failure.Said(why) => fail RemoteError.Failed(why)
-        Failure.Cancelled => fail RemoteError.Cancelled
-    }
-    let connected: Option<RemoteError> = try {
-        let _ = r.connect_index(store, source.id)?
-        .None
-    } catch { e => .Some(e) }
-    if connected is .Some(err) {
-        if !known {
-            let _ = r.disconnect(source.id)
-            let _ = try { let _ = forget_remote(store, source.id)?; true } catch { Failure.Said(_) | Failure.Cancelled => false }
+    for source in existing {
+        if source.host == checked.host && source.start == checked.start {
+            let _ = r.connect_index(store, source.id)?
+            return source.clone()
         }
-        fail move err
     }
+    let conn = RemoteConn.open_ssh(move checked)?
+    let source = try { add_remote(store, host, .None, start)? } catch { failure => {
+        conn.close()
+        fail match failure { .Said(why) => RemoteError.Failed(why.clone()), .Cancelled => RemoteError.Cancelled }
+    } }
+    conn.source = source.clone()
+    r.conns.push(move conn)
     move source
 }
 

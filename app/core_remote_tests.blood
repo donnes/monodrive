@@ -283,6 +283,30 @@ if mode == "hang_on_read":
             send(frame(101, rid, status(0)))
     sys.exit(0)
 
+if mode == "split_frame":
+    # Half of the first READ's reply comes before a cancel, half after it.
+    gate, late = sys.argv[2], b""
+    while True:
+        req = recv()
+        if req is None:
+            break
+        send(late)
+        late = b""
+        kind, rid, _ = req
+        if kind in (7, 17):
+            send(frame(105, rid, attrs(size=100, perm=0o100644, mtime=1700000000)))
+        elif kind == 3:
+            send(frame(102, rid, sbytes(b"h")))
+        elif kind == 5:
+            reply = frame(103, rid, sbytes(b"x" * 100))
+            send(reply[:4])
+            late = reply[4:]
+            with open(gate, "w") as f:
+                f.write("r")
+        else:
+            send(frame(101, rid, status(0)))
+    sys.exit(0)
+
 if mode == "no_posix_rename":
     while True:
         req = recv()
@@ -557,6 +581,75 @@ test "scripted hostile and broken SFTP servers are caught without hanging" {
             assert no_pr_err is .Unsupported(_)
             no_pr_sftp.close()
         }
+    }
+}
+
+/// Core until something starts `ssh`, which is when the user cancels.
+priv layer CancelledAtStart(desk: u64, cancelled: std.sync.Channel<bool>): Core needs { Calls } {
+    fn ask(ask: Ask) -> Vec<u8> fails { Failure } {
+        if ask is .Remote { ask: .Start { .. } } { let _ = cancelled.try_send(true) }
+        if cancelled.len() > 0 { fail Failure.Cancelled }
+        native(desk, 1, ask)?
+    }
+}
+
+test "a server whose connection was cancelled isn't saved" {
+    provide { std.sys.Host, Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("md-add-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let desk = Calls.open()
+        defer Calls.close(desk)
+        Calls.begin(desk, 1)
+        let store = Store { places: "$dir/places.json", recents: "$dir/recents.json" }
+        let cancelled = std.sync.Channel.unbounded<bool>()
+        provide { CancelledAtStart(desk, cancelled) } {
+            let r = Remotes {}
+            let err: RemoteError = try { let _ = r.add(store, "slow.example", .None)?; .Failed("connected") } catch { e => e }
+            assert err == .Cancelled
+        }
+        std.sync.Channel.release(move cancelled)
+        provide { Native(desk, 1) } { assert remotes(store)?.is_empty() }
+    }
+}
+
+test "an SFTP connection outlives a cancel halfway through a reply" {
+    provide { std.sys.Host, Calls, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("md-split-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let script = "$dir/fake_sftp.py"
+        let gate = "$dir/gate"
+        std.sys.write_text(script, FAKE_SFTP_PY)?
+        let mk = std.sys.command("mkfifo")
+        std.sys.arg(mut mk, gate)
+        let _ = std.sys.Process.run(mk)?
+        let desk = Calls.open()
+        defer Calls.close(desk)
+        Calls.begin(desk, 1)
+        Calls.begin(desk, 2)
+        let said = ""
+        scope {
+            let stopper = fork {
+                provide { Native(desk, 2) } {
+                    let _: Option<str> = try std.sys.Fs.read_text(gate)
+                    let _: Option<Vec<u8>> = try Core.ask(.Owner { ask: .StopJob { job: 78 } })
+                }
+            }
+            provide { Native(desk, 1) } {
+                said = try {
+                    let sftp = SftpConn.open("/usr/bin/python3", ["-u", script.clone(), "split_frame", gate.clone()], "box.example", false, 5000, 5000)?
+                    let conn = RemoteConn.open(monodrive.RemoteSource { id: "box", host: "box.example" }, move sftp)
+                    let a = remote_path_new("box", "/a")?
+                    let err: RemoteError = try { conn.fetch_file(a, "$dir/out", u64.MAX, .Some(78))?; .Failed("none") } catch { e => e }
+                    let after = try { "${conn.metadata(a)?.size} bytes" } catch { e => e.message() }
+                    conn.close()
+                    if err == .Cancelled { after } else { err.message() }
+                } catch { e => e.message() }
+            }
+            stopper.join_ok()
+        }
+        assert said == "100 bytes"
     }
 }
 

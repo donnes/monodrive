@@ -480,6 +480,12 @@ pub fn SftpConn.open(
         Failure.Cancelled => fail RemoteError.Cancelled
     }
     let conn = SftpConn { proc_id, host: host.clone(), alive: true, timeout_ms: connect_ms, buf: std.bytes.Bytes.with_capacity(262_144) }
+    try { conn.agree_on_version(connect_ms)? } catch { e => { conn.close(); fail e } }
+    conn.timeout_ms = request_ms
+    move conn
+}
+
+priv fn SftpConn.agree_on_version(mut conn: SftpConn, connect_ms: u64) needs { Core, std.sys.Clock } fails { RemoteError } {
     let init = std.bytes.Bytes.with_capacity(9)
     init.push_u32_be(5u32)
     init.push_byte(FXP_INIT)
@@ -501,8 +507,6 @@ pub fn SftpConn.open(
         let _ = read_sftp_bytes(mut reader) ?? { fail conn.malformed("sent a reply cut short") }
         if matched { conn.can_replace = true }
     }
-    conn.timeout_ms = request_ms
-    move conn
 }
 
 /// Starts `/usr/bin/ssh` for `host`, honoring `MONODRIVE_SSH_CONFIG` in dev builds.
@@ -621,17 +625,23 @@ priv fn SftpConn.ensure_bytes(mut c: SftpConn, want: u64, deadline_ns: u64, time
     }
 }
 
-priv fn SftpConn.read_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64, job: Option<u64>) -> (u8, u32, Vec<u8>) needs { Core, std.sys.Clock } fails { RemoteError } {
+/// Takes the next frame, which then ends at `c.head`, and returns how long it is
+/// after its length. A wait that's cancelled takes nothing, so the connection
+/// can still be used.
+priv fn SftpConn.next_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64, job: Option<u64>) -> u64 needs { Core, std.sys.Clock } fails { RemoteError } {
     c.ensure_bytes(4, deadline_ns, timeout_ms, job)?
-    let h = c.buf.view_range(c.head, c.head + 4)
-    let length = ((h[0].to_u64() << 24) | (h[1].to_u64() << 16) | (h[2].to_u64() << 8) | h[3].to_u64())
-    c.head += 4
+    let length = std.bytes.load_u32_be(c.buf.view_of(), c.head).to_u64()
     if length == 0 || length > SFTP_MAX_PACKET {
         fail c.lose(.Protocol("the server sent a frame of $length bytes, outside what SFTP allows. A shell startup file printing text on the server does this."))
     }
-    c.ensure_bytes(length, deadline_ns, timeout_ms, job)?
-    let start = c.head
-    c.head += length
+    c.ensure_bytes(4 + length, deadline_ns, timeout_ms, job)?
+    c.head += 4 + length
+    length
+}
+
+priv fn SftpConn.read_frame(mut c: SftpConn, deadline_ns: u64, timeout_ms: u64, job: Option<u64>) -> (u8, u32, Vec<u8>) needs { Core, std.sys.Clock } fails { RemoteError } {
+    let length = c.next_frame(deadline_ns, timeout_ms, job)?
+    let start = c.head - length
     let kind = c.buf.byte(start)
     if kind == FXP_VERSION {
         return (kind, 0u32, c.buf.view_range(start + 1, start + length).to_vec())
@@ -689,16 +699,8 @@ pub fn SftpConn.read_data_into(
     }
     let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
     loop {
-        c.ensure_bytes(4, deadline_ns, timeout_ms, job)?
-        let h = c.buf.view_range(c.head, c.head + 4)
-        let length = ((h[0].to_u64() << 24) | (h[1].to_u64() << 16) | (h[2].to_u64() << 8) | h[3].to_u64())
-        c.head += 4
-        if length == 0 || length > SFTP_MAX_PACKET {
-            fail c.lose(.Protocol("the server sent a frame of $length bytes, outside what SFTP allows. A shell startup file printing text on the server does this."))
-        }
-        c.ensure_bytes(length, deadline_ns, timeout_ms, job)?
-        let start = c.head
-        c.head += length
+        let length = c.next_frame(deadline_ns, timeout_ms, job)?
+        let start = c.head - length
         let kind = c.buf.byte(start)
         if kind == FXP_VERSION { continue }
         if length < 5 { fail c.lose(.Protocol("the server sent a reply too short to read")) }
@@ -743,16 +745,8 @@ pub fn SftpConn.read_checked_range(
     }
     let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000
     loop {
-        c.ensure_bytes(4, deadline_ns, timeout_ms, job)?
-        let h = c.buf.view_range(c.head, c.head + 4)
-        let length = ((h[0].to_u64() << 24) | (h[1].to_u64() << 16) | (h[2].to_u64() << 8) | h[3].to_u64())
-        c.head += 4
-        if length == 0 || length > SFTP_MAX_PACKET {
-            fail c.lose(.Protocol("the server sent a frame of $length bytes, outside what SFTP allows. A shell startup file printing text on the server does this."))
-        }
-        c.ensure_bytes(length, deadline_ns, timeout_ms, job)?
-        let start = c.head
-        c.head += length
+        let length = c.next_frame(deadline_ns, timeout_ms, job)?
+        let start = c.head - length
         let kind = c.buf.byte(start)
         if kind == FXP_VERSION { continue }
         if length < 5 { fail c.lose(.Protocol("the server sent a reply too short to read")) }

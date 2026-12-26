@@ -154,6 +154,18 @@ pub(super) enum Ask {
     },
 }
 
+impl Ask {
+    pub(super) fn releases(&self) -> bool {
+        matches!(
+            self,
+            Self::Stop { .. }
+                | Self::CloseFile { .. }
+                | Self::Unlock { .. }
+                | Self::RemoveCache { .. }
+        )
+    }
+}
+
 #[derive(Serialize)]
 enum Io<T> {
     Ok { value: T },

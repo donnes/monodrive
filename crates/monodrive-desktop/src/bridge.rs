@@ -76,6 +76,17 @@ enum Ask {
     Space { ask: space::Ask },
 }
 
+impl Ask {
+    /// Gives back what an earlier ask took, which a cancelled run still has to.
+    fn releases(&self) -> bool {
+        match self {
+            Self::Proc { ask } => ask.releases(),
+            Self::Remote { ask } => ask.releases(),
+            _ => false,
+        }
+    }
+}
+
 /// Core's answer as JSON, or as a frame of bytes where JSON would be slow.
 type Answer = Result<Vec<u8>, String>;
 
@@ -272,10 +283,11 @@ impl Desk {
     /// `None` once the run is cancelled, whatever core answered.
     fn answer(&self, id: u64, packet: &[u8]) -> Option<Answer> {
         let Stop { progress, mount } = lock(&self.runs).get(&id)?.clone();
-        if progress.is_cancelled() {
+        let (ask, bytes) = unpacked(packet);
+        let ask = serde_json::from_slice::<Ask>(ask).map_err(|e| e.to_string());
+        if progress.is_cancelled() && !ask.as_ref().is_ok_and(Ask::releases) {
             return None;
         }
-        let (ask, bytes) = unpacked(packet);
         let run = Run {
             bytes,
             id,
@@ -283,31 +295,29 @@ impl Desk {
             progress,
             mount,
         };
-        let answer = catch_unwind(AssertUnwindSafe(|| {
-            match serde_json::from_slice(ask).map_err(|e| e.to_string())? {
-                Ask::Archives { ask } => ask.answer(&run),
-                Ask::Browse { ask } => ask.answer(&run),
-                Ask::Changes { ask } => ask.answer(&run),
-                Ask::Disk { ask } => ask.answer(&run),
-                Ask::Edits { ask } => ask.answer(&run),
-                Ask::Files { ask } => ask.answer(&run),
-                Ask::LocalSend { ask } => ask.answer(&run),
-                Ask::Host { ask } => ask.answer(&run),
-                Ask::Linux { ask } => ask.answer(&run),
-                Ask::Markdown { ask } => ask.answer(&run),
-                Ask::Mcp { ask } => ask.answer(&run),
-                Ask::Media { ask } => ask.answer(&run),
-                Ask::Names { ask } => ask.answer(),
-                Ask::Notices { ask } => ask.answer(),
-                Ask::Overview { ask } => ask.answer(),
-                Ask::Owner { ask } => self.owner.answer(ask, run.bytes),
-                Ask::Plans { ask } => ask.answer(&run),
-                Ask::Proc { ask } => self.proc.answer(ask),
-                Ask::Remote { ask } => self.remote.answer(ask, &run),
-                Ask::Settings { ask } => ask.answer(&run),
-                Ask::Sharing { ask } => ask.answer(&run),
-                Ask::Space { ask } => ask.answer(&run),
-            }
+        let answer = catch_unwind(AssertUnwindSafe(|| match ask? {
+            Ask::Archives { ask } => ask.answer(&run),
+            Ask::Browse { ask } => ask.answer(&run),
+            Ask::Changes { ask } => ask.answer(&run),
+            Ask::Disk { ask } => ask.answer(&run),
+            Ask::Edits { ask } => ask.answer(&run),
+            Ask::Files { ask } => ask.answer(&run),
+            Ask::LocalSend { ask } => ask.answer(&run),
+            Ask::Host { ask } => ask.answer(&run),
+            Ask::Linux { ask } => ask.answer(&run),
+            Ask::Markdown { ask } => ask.answer(&run),
+            Ask::Mcp { ask } => ask.answer(&run),
+            Ask::Media { ask } => ask.answer(&run),
+            Ask::Names { ask } => ask.answer(),
+            Ask::Notices { ask } => ask.answer(),
+            Ask::Overview { ask } => ask.answer(),
+            Ask::Owner { ask } => self.owner.answer(ask, run.bytes),
+            Ask::Plans { ask } => ask.answer(&run),
+            Ask::Proc { ask } => self.proc.answer(ask),
+            Ask::Remote { ask } => self.remote.answer(ask, &run),
+            Ask::Settings { ask } => ask.answer(&run),
+            Ask::Sharing { ask } => ask.answer(&run),
+            Ask::Space { ask } => ask.answer(&run),
         }))
         .unwrap_or_else(|_| Err("The desktop service failed.".into()));
         (!run.progress.is_cancelled()).then_some(answer)
