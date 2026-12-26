@@ -29,6 +29,8 @@ pub shareable service Core {
 pub enum Ask {
     Archives { ask: ArchivesAsk }
     Browse { ask: BrowseAsk }
+    /// An ask, encoded, with bytes for Rust to take as they are.
+    Carry { @std.Json(raw: true) ask: str, bytes: Vec<u8> }
     Changes { ask: ChangesAsk }
     Disk { ask: DiskAsk }
     Files { ask: FilesAsk }
@@ -50,8 +52,21 @@ pub layer Native(desk: u64, run: u64): Core needs { Calls } {
     fn ask(ask: Ask) -> Vec<u8> fails { Failure } { native(desk, run, ask)? }
 }
 
+/// Bytes an ask carries cross as they are, after a zero, which JSON never starts
+/// with, and the length of the ask.
+priv fn packet_of(ask: Ask) -> Vec<u8> {
+    if ask is .Carry { ask: words, bytes } {
+        let packet: Vec<u8> = [0u8]
+        for i in 0..8u64 { packet.push((words.len() >> (8 * i)).to_u8()) }
+        packet.append_cloned(std.bytes.of_str(words))
+        packet.append_cloned(bytes)
+        return move packet
+    }
+    std.bytes.of_str(std.json.encode(ask))
+}
+
 pub fn native(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { Failure } {
-    let packet = std.bytes.of_str(std.json.encode(ask))
+    let packet = packet_of(ask)
     let answer: Vec<u64> = [0, 0]
     let how = Calls.call(desk, run, packet.view_of(), mut answer.view_of_mut())
     if how == 2 { fail .Cancelled }

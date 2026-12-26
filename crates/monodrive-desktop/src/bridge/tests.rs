@@ -148,3 +148,10 @@ fn markdown_bridge_streams_binary_events_and_fences() {
     assert_eq!(u32::from_le_bytes(fences[0..4].try_into().unwrap()), 1);
     assert!(u32::from_le_bytes(fences[4..8].try_into().unwrap()) >= 1);
 }
+
+#[test]
+fn an_ask_carries_bytes_beside_its_words() {
+    let packet = [&[0][..], &4u64.to_le_bytes(), b"{\"a\"", b"\0bytes"].concat();
+    assert_eq!(super::unpacked(&packet), (&b"{\"a\""[..], &b"\0bytes"[..]));
+    assert_eq!(super::unpacked(b"{}"), (&b"{}"[..], &b""[..]));
+}

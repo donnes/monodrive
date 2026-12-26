@@ -127,6 +127,9 @@ struct Run<'a> {
     desk: &'a Desk,
     progress: Arc<Progress>,
     mount: Arc<Cancel>,
+    /// What `core.Ask.Carry` carried.
+    #[expect(dead_code, reason = "the first ask that takes bytes comes with SFTP")]
+    bytes: &'a [u8],
 }
 
 impl Run<'_> {
@@ -250,12 +253,14 @@ impl Desk {
     }
 
     /// `None` once the run is cancelled, whatever core answered.
-    fn answer(&self, id: u64, ask: &[u8]) -> Option<Answer> {
+    fn answer(&self, id: u64, packet: &[u8]) -> Option<Answer> {
         let Stop { progress, mount } = lock(&self.runs).get(&id)?.clone();
         if progress.is_cancelled() {
             return None;
         }
+        let (ask, bytes) = unpacked(packet);
         let run = Run {
+            bytes,
             id,
             desk: self,
             progress,
@@ -284,6 +289,18 @@ impl Desk {
         .unwrap_or_else(|_| Err("The desktop service failed.".into()));
         (!run.progress.is_cancelled()).then_some(answer)
     }
+}
+
+/// An ask and the bytes it carries, as `core.packet_of` writes them.
+fn unpacked(packet: &[u8]) -> (&[u8], &[u8]) {
+    let Some((length, rest)) = packet
+        .strip_prefix(&[0])
+        .and_then(|packet| packet.split_first_chunk::<8>())
+    else {
+        return (packet, &[]);
+    };
+    let length = usize::try_from(u64::from_le_bytes(*length)).unwrap_or(usize::MAX);
+    rest.split_at(length.min(rest.len()))
 }
 
 static DESKS: Mutex<BTreeMap<u64, Arc<Desk>>> = Mutex::new(BTreeMap::new());

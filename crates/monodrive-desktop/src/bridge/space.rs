@@ -479,6 +479,7 @@ mod tests {
         begin(&desk, 10);
         let stop = super::super::lock(&desk.runs)[&10].clone();
         let run = Run {
+            bytes: &[],
             id: 10,
             desk: &desk,
             progress: stop.progress,

@@ -179,6 +179,7 @@ mod tests {
         let run = Run {
             id: 7,
             desk: &desk,
+            bytes: &[],
             progress: Arc::default(),
             mount: Arc::default(),
         };
