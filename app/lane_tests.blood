@@ -19,8 +19,10 @@ test "a lane answers in order beside the window, tells every window what they al
             localsend: ls_ch.sink()
             edits: waiting.sink(), edit_renders: waiting.sink(), media: waiting.sink()
         }
+        let memory = std.sync.Mutex.new(LaneMemory {})
+        defer { let _ = std.sync.Mutex.into_inner(move memory) }
         scope {
-            let analysis = fork { work_lane(desk, requests, replies) }
+            let analysis = fork { work_lane(desk, memory, requests, replies) }
             for id in 7u64..10 {
                 assert lanes.send(Request { id, task: .Pages { task: .WorktreeStatus { path: "$dir/$id" } } })
             }
@@ -81,8 +83,10 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
             .Search { query: Query { text: "note" }, limit: 200 }, .Remote { source: "box", path: "", hidden: false, sort: Order {} }
             .Sidebar, .CloudSpace, .PaletteFiles { query: "note" }, .Connect { host: "sftp://box" }
         ]
+        let memory = std.sync.Mutex.new(LaneMemory {})
+        defer { let _ = std.sync.Mutex.into_inner(move memory) }
         scope {
-            let work = fork { work_lane(desk, folders, replies) }
+            let work = fork { work_lane(desk, memory, folders, replies) }
             for i in 0..slow.len() { assert lanes.send(Request { id: 90 + i, task: slow[i].clone() }) }
             for request in b.outbox { assert lanes.send(request) }
             let reply = replies.recv() ?? Reply { id: 0, event: .Done }

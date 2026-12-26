@@ -141,8 +141,8 @@ impl IndexGate {
         self.held.load(Ordering::Acquire)
     }
 
-    pub(crate) fn open(&self) {
-        self.held.store(false, Ordering::Release);
+    pub(crate) fn set_held(&self, held: bool) {
+        self.held.store(held, Ordering::Release);
     }
 
     /// Starts the index unless it has already started. Call off the UI thread.
@@ -164,19 +164,8 @@ impl IndexGate {
         self.index.get()?.as_ref().ok()
     }
 
-    pub(crate) fn index_lacks_access(&self) -> bool {
-        self.index
-            .get()
-            .and_then(|index| index.as_ref().ok())
-            .is_some_and(|index| index.status().full_disk_access == Some(false))
-    }
-
     pub(crate) fn full_disk_access(&self) -> bool {
         self.setup.full_disk_access()
-    }
-
-    pub(crate) fn app_path(&self) -> PathBuf {
-        self.setup.app()
     }
 
     pub(crate) fn status(&self) -> Option<Status> {
@@ -278,7 +267,7 @@ mod tests {
         assert_eq!(gate.for_search().err().as_deref(), Some(WAITING));
         assert_eq!(setup.starts.load(Ordering::SeqCst), 0);
 
-        gate.open();
+        gate.set_held(false);
         assert!(!gate.held());
         assert_eq!(
             gate.for_search().err().as_deref(),

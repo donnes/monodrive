@@ -3,14 +3,14 @@
 
 use crate::details::Picture;
 use image::{ImageReader, RgbaImage, imageops};
-use monodrive_core::{disk, support_dir};
+use monodrive_core::support_dir;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, Cursor},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{LazyLock, Mutex},
 };
 
 #[derive(Default, Deserialize, Serialize)]
@@ -95,53 +95,12 @@ pub(crate) fn read(path: &Path) -> Result<Settings, String> {
     }
 }
 
-pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    disk::replace_file(path, data).map_err(|err| err.to_string())
-}
-
 pub(crate) fn load() -> Result<Settings, String> {
     read(&file("settings.json")?)
 }
 
-/// Saves `changed` over what's in `support`, and keeps every other key, which may be GPUI's. Answers with the settings before and after. One save waits for another, so
-/// neither writes over what the other just read.
-pub(crate) fn save(support: &Path, mut changed: Settings) -> Result<(Settings, Settings), String> {
-    static SAVING: Mutex<()> = Mutex::new(());
-    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
-    let path = support.join("settings.json");
-    let was = read(&path)?;
-    for key in ["hue", "saturation", "dark_lightness", "terminal"] {
-        if changed.0.get(key).is_some_and(serde_json::Value::is_null) {
-            changed.0.remove(key);
-        }
-    }
-    let mut saved = Settings(was.0.clone());
-    saved.0.extend(changed.0);
-    write(
-        &path,
-        &serde_json::to_vec_pretty(&saved).map_err(|err| err.to_string())?,
-    )?;
-    Ok((was, saved))
-}
-
 pub(crate) fn session() -> Option<String> {
     fs::read_to_string(file("blood-windows.json").ok()?).ok()
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn bundled_icon() -> Option<&'static str> {
-    if monodrive_core::VERSION.contains("-blood") {
-        Some("blood")
-    } else if monodrive_core::DEV {
-        None
-    } else if monodrive_core::VERSION.contains("-nightly") {
-        Some("nightly")
-    } else {
-        Some("classic")
-    }
 }
 
 // --- SVG & Sidebar Art rendering ---

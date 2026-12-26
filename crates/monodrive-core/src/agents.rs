@@ -4,13 +4,14 @@
 #[cfg(feature = "rules")]
 use serde_json::{Value, json};
 #[cfg(feature = "rules")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+#[cfg(feature = "rules")]
 use std::process::{Command, Output, Stdio};
 
 /// The name agents know the server by.
 /// A dev build registers under its own name, so adding or removing it leaves
 /// the installed app's entry alone.
+#[cfg(feature = "rules")]
 const NAME: &str = if crate::DEV {
     "monodrive-dev"
 } else {
@@ -283,6 +284,7 @@ impl Harness {
     }
 }
 
+#[cfg(feature = "rules")]
 pub fn run(cli: &str, args: &[String]) -> Result<(), String> {
     let Some(out) = output(cli, args).map_err(|e| format!("Couldn't run {cli}: {e}"))? else {
         return Err(format!(
@@ -310,7 +312,7 @@ pub fn run(cli: &str, args: &[String]) -> Result<(), String> {
 /// Runs a harness's CLI through the user's login shell: an app opened from
 /// the Dock gets launchd's PATH, not the one where agent CLIs live. `None`
 /// when the shell can't find it.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "rules"))]
 fn output(cli: &str, args: &[String]) -> std::io::Result<Option<Output>> {
     let line = std::iter::once(cli)
         .chain(args.iter().map(String::as_str))
@@ -327,7 +329,7 @@ fn output(cli: &str, args: &[String]) -> std::io::Result<Option<Output>> {
 
 /// Runs a harness's CLI from the PATH, with no console window: an `.exe`,
 /// or the `.cmd` npm installs. `None` when there's neither.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "rules"))]
 fn output(cli: &str, args: &[String]) -> std::io::Result<Option<Output>> {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -419,17 +421,20 @@ pub fn toml_has(text: &str, table: &str, key: &str) -> bool {
         .is_ok_and(|config| config.get(table).and_then(|t| t.get(key)).is_some())
 }
 
+#[cfg(feature = "rules")]
 pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
 /// This binary, which serves MCP when run with `mcp`.
+#[cfg(feature = "rules")]
 pub fn exe() -> String {
     crate::current_exe()
         .map(|exe| exe.display().to_string())
         .unwrap_or_else(|_| NAME.into())
 }
 
+#[cfg(feature = "rules")]
 pub fn shell_quote(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,%".contains(c);
     if text.is_empty() || !text.chars().all(plain) {

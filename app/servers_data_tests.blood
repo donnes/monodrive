@@ -52,12 +52,14 @@ test "a server's row says it's connecting only when it isn't connected" {
         provide { LocalSftpCore(d.desk, 7, dir, sftp_bin) } {
             let remotes = core.Remotes.new()
             defer remotes.close_all()
+            let memory = std.sync.Mutex.new(LaneMemory {})
+            defer { let _ = std.sync.Mutex.into_inner(move memory) }
             let said: Vec<str> = []
-            let first = answer_with(.Remote { source: "box", path: "", hidden: false, sort: Order {} }, mut remotes) { move event => said.push(link_of(event)) }
+            let first = answer_with(memory, .Remote { source: "box", path: "", hidden: false, sort: Order {} }, mut remotes) { move event => said.push(link_of(event)) }
             assert said == ["connecting", "connected"]
             assert first is .Remote { path, listing } && path == "$dir/srv" && listing.complete && listing.len() == 1 && listing.folder == ""
             said.clear()
-            let second = answer_with(.Remote { source: "box", path: "$dir/srv", hidden: false, sort: Order {} }, mut remotes) { move event => said.push(link_of(event)) }
+            let second = answer_with(memory, .Remote { source: "box", path: "$dir/srv", hidden: false, sort: Order {} }, mut remotes) { move event => said.push(link_of(event)) }
             assert said == ["connected"]
             assert second is .Remote { path: p2, .. } && p2 == "$dir/srv"
         }
@@ -80,13 +82,15 @@ test "a file on a server is fetched to preview, a folder opens, and only a folde
         provide { LocalSftpCore(d.desk, 7, dir, sftp_bin) } {
             let remotes = core.Remotes.new()
             defer remotes.close_all()
-            let opened_tab = answer_with(.OpenRemote { source: "box", path: "$dir/srv", purpose: .Tab }, mut remotes) { move _ => }
+            let memory = std.sync.Mutex.new(LaneMemory {})
+            defer { let _ = std.sync.Mutex.into_inner(move memory) }
+            let opened_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Tab }, mut remotes) { move _ => }
             assert opened_tab is .OpenedRemote { opened: .Folder { path, source, tab: true } } && path == "$dir/srv" && source == "box"
-            let opened_dir = answer_with(.OpenRemote { source: "box", path: "$dir/srv", purpose: .Open }, mut remotes) { move _ => }
+            let opened_dir = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv", purpose: .Open }, mut remotes) { move _ => }
             assert opened_dir is .OpenedRemote { opened: .Folder { tab: false, .. } }
-            let preview = answer_with(.OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Preview }, mut remotes) { move _ => }
+            let preview = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Preview }, mut remotes) { move _ => }
             assert preview is .OpenedRemote { opened: .Preview { local } } && local.ends_with("/a.pdf") && (std.sys.Fs.read_text(local) ?? "") == "pdf-bytes"
-            let bad_tab = answer_with(.OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Tab }, mut remotes) { move _ => }
+            let bad_tab = answer_with(memory, .OpenRemote { source: "box", path: "$dir/srv/a.pdf", purpose: .Tab }, mut remotes) { move _ => }
             assert bad_tab is .Failed { error } && error == "Choose a folder to open in a new tab."
         }
     }

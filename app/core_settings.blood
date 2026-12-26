@@ -6,37 +6,25 @@ pub enum Channel { Stable, Nightly }
 
 @derive(std.Json)
 pub enum SettingsAsk {
-    TomlHave { texts: Vec<str>, table: str, key: str }
     BuildInfo
     SupportDir
-    Saved { support: str }
-    Save { support: str, @std.Json(raw: true) settings: str }
-    Remember { support: str, session: str }
+    ApplyAppIcon { icon: Option<str> = .None, startup: bool }
     HasApp { bundle_id: str }
     TakesWindowRules
     FloatWindows { class: str, float: bool }
     ImportBackground { source: str, dir: str }
-    AgentEnv
-    RunAgentCli { cli: str, args: Vec<str> }
     NewUsageId
-    UsageConfig
-    PostUsage { url: str, body: str }
     InstalledApp
-    FetchUrl { url: str, head: bool, accept: Option<str> = .None }
-    RememberUpdate { version: str, download: str, size: u64 }
-    InstallUpdate
-    RelaunchUpdate
+    InstallUpdate { file: str, published: str, version: str, app: str }
+    Relaunch { path: Option<str> = .None }
     OpenUrl { url: str }
     FullDiskAccess
+    SavedIndex
     GateHeld
-    ReleaseGate { start_index: bool }
-    IndexLacksAccess
+    SetGateHeld { held: bool }
+    StartIndex
     IndexStatus
-    AppExe
-    Relaunch
-    OmarchyColors
-    OmarchyCorners
-    OmarchyFont
+    Omarchy
 }
 
 @derive(std.Json)
@@ -44,15 +32,11 @@ pub struct BuildInfo {
     version: str
     dev: bool
     usage_available: bool
+    usage_key: Option<str> = .None
+    usage_host: Option<str> = .None
+    os_version: str = ""
     arch: str = "x86_64"
-}
-
-@derive(std.Json)
-pub struct UsageConfig {
-    key: str
-    host: str
-    os: str
-    os_version: str
+    exe: str = ""
 }
 
 @derive(std.Json)
@@ -168,6 +152,13 @@ pub struct OmarchyColors {
     bright_magenta: Option<u32> = .None
 }
 
+@derive(std.Json)
+pub struct OmarchyInfo {
+    colors: Option<OmarchyColors> = .None
+    corners: Option<u32> = .None
+    font: Option<str> = .None
+}
+
 pub fn build_info() -> BuildInfo needs { Core } fails { Failure } {
     read(.Settings { ask: .BuildInfo })?
 }
@@ -176,18 +167,105 @@ pub fn support_dir() -> str needs { Core } fails { Failure } {
     read(.Settings { ask: .SupportDir })?
 }
 
+/// Non-optional GPUI fields that Blood omits when `null` so a save never blanks GPUI's settings.
+priv const KEEP_NON_NULL: [str; 4] = ["hue", "saturation", "dark_lightness", "terminal"]
+
+/// Merges `changed` JSON object over `existing` JSON object, preserving every
+/// other key (including GPUI's and unknown keys) and omitting `null` for
+/// `KEEP_NON_NULL`.
+pub fn merge_settings_json(existing: std.json.Value, changed: std.json.Value) -> str {
+    let keys: Vec<str> = []
+    let vals: Vec<str> = []
+    if existing is .Object { keys: ek, values: ev } {
+        for i in 0..ek.len() {
+            keys.push(ek[i].clone())
+            vals.push(ev[i].encode())
+        }
+    }
+    if changed is .Object { keys: ck, values: cv } {
+        for i in 0..ck.len() {
+            let k = ck[i]
+            let is_keep = for name in KEEP_NON_NULL { if name == k { break true } } else { false }
+            if is_keep && cv[i].is_null() { continue }
+            let raw = cv[i].encode()
+            let found: Option<u64> = for j in 0..keys.len() { if keys[j] == k { break .Some(j) } } else { .None }
+            if found is .Some(ix) {
+                vals[ix] = move raw
+            } else {
+                keys.push(k.clone())
+                vals.push(move raw)
+            }
+        }
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    for i in 0..keys.len() {
+        w.key(keys[i])
+        w.raw(vals[i]) ?? w.null()
+    }
+    w.end_object()
+    let compact = std.json.Writer.finish(move w)
+    std.json.format_pretty(compact) ?? compact
+}
+
+priv fn chosen_icon(obj: std.json.Value, version: str, dev: bool) -> Option<str> {
+    let bundled: Option<str> = if version.contains("-blood") { .Some("blood") }
+        else if dev { .None }
+        else if version.contains("-nightly") { .Some("nightly") }
+        else { .Some("classic") }
+    if obj.get_view("app_icon") is .Some(v) && v.as_str() is .Some(icon) {
+        if bundled == .Some(icon.clone()) { .None } else { .Some(icon.clone()) }
+    } else { .None }
+}
+
 /// What settings.json holds of `T`.
 pub fn saved_settings<T: std.Json>(support: str) -> T needs { Core } fails { Failure } {
-    read(.Settings { ask: .Saved { support: support.clone() } })?
+    if !support.starts_with("/") { fail .Said("$support: paths must be absolute.") }
+    let path = std.path.join(support, "settings.json")
+    let raw = shared_strict(path)? ?? "{}"
+    let obj = parse_json_object(.Some(raw)) ?? { fail .Said("$path: invalid JSON") }
+    try { std.json.decode<T>(obj.encode())? } catch { std.json.Bad { .. } => fail .Said("$path: invalid settings") }
 }
 
 /// Saves the keys in `settings`, a JSON object, and keeps every other key in the file.
 pub fn save_settings(support: str, settings: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .Save { support: support.clone(), settings: settings.clone() } })?
+    if !support.starts_with("/") { fail .Said("$support: paths must be absolute.") }
+    let changed = std.json.Value.parse(settings) ?? { fail .Said("Invalid settings JSON.") }
+    if !changed.is_object() { fail .Said("Settings must be a JSON object.") }
+    let path = std.path.join(support, "settings.json")
+    let (was_text, saved_text) = change_shared_strict<(str, str)>(path) { text =>
+        let .Some(was) = parse_json_object(text) else {
+            return .Fail { why: "$path: invalid JSON" }
+        }
+        let merged = merge_settings_json(was, changed)
+        let before: str = match text { .Some(t) => t.clone(), .None => "{}" }
+        .Save { text: merged.clone(), result: (move before, move merged) }
+    }?
+    if std.os.target() is .MacOs {
+        let info = build_info()?
+        let before = parse_json_object(.Some(was_text))
+        let after = parse_json_object(.Some(saved_text.clone()))
+        if before is .Some(b) && after is .Some(a) {
+            let old_icon = chosen_icon(b, info.version, info.dev)
+            let new_icon = chosen_icon(a, info.version, info.dev)
+            if new_icon != old_icon {
+                let _: bool = read(.Settings { ask: .ApplyAppIcon { icon: move new_icon, startup: false } })?
+            }
+        }
+    }
+}
+
+pub fn apply_app_icon(icon: Option<str>, startup: bool) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .ApplyAppIcon { icon: icon.clone(), startup } })?
 }
 
 pub fn remember(support: str, session: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .Remember { support: support.clone(), session: session.clone() } })?
+    if !support.starts_with("/") { fail .Said("$support: paths must be absolute.") }
+    overwrite_shared(std.path.join(support, "blood-windows.json"), session)?
+}
+
+pub fn read_session(support: str) -> Option<str> needs { Core } fails { Failure } {
+    texts([std.path.join(support, "blood-windows.json")])?[0].clone()
 }
 
 pub fn has_app(bundle_id: str) -> bool needs { Core } fails { Failure } {
@@ -207,43 +285,28 @@ pub fn import_background(source: str, dir: str) -> str needs { Core } fails { Fa
 }
 
 pub fn agent_env() -> AgentEnv needs { Core } fails { Failure } {
-    read(.Settings { ask: .AgentEnv })?
-}
-
-pub fn run_agent_cli(cli: str, args: Vec<str>) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .RunAgentCli { cli: cli.clone(), args: args.clone() } })?
+    let home = env_vars(["HOME"])?[0].clone()
+    let info = build_info()?
+    let exe = if info.exe != "" { info.exe } else { agent_server_name(info.dev) }
+    AgentEnv { home: move home, exe: move exe }
 }
 
 pub fn new_usage_id() -> str needs { Core } fails { Failure } {
     read(.Settings { ask: .NewUsageId })?
 }
 
-pub fn usage_config() -> Option<UsageConfig> needs { Core } fails { Failure } {
-    read(.Settings { ask: .UsageConfig })?
-}
-
-pub fn post_usage(url: str, body: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .PostUsage { url: url.clone(), body: body.clone() } })?
-}
-
-pub fn installed_app() -> bool needs { Core } fails { Failure } {
+pub fn installed_app() -> Option<str> needs { Core } fails { Failure } {
     read(.Settings { ask: .InstalledApp })?
 }
 
-pub fn fetch_url(url: str, head: bool, accept: Option<str>) -> str needs { Core } fails { Failure } {
-    read(.Settings { ask: .FetchUrl { url: url.clone(), head, accept: accept.clone() } })?
+pub fn install_downloaded(file: str, published: str, version: str, app: str) -> Option<str> needs { Core } fails { Failure } {
+    read(.Settings { ask: .InstallUpdate {
+        file: file.clone(), published: published.clone(), version: version.clone(), app: app.clone()
+    } })?
 }
 
-pub fn remember_update(version: str, download: str, size: u64) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .RememberUpdate { version: version.clone(), download: download.clone(), size } })?
-}
-
-pub fn install_update() -> bool needs { Core } fails { Failure } {
-    read(.Settings { ask: .InstallUpdate })?
-}
-
-pub fn relaunch_update() needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .RelaunchUpdate })?
+pub fn relaunch(path: Option<str> = .None) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .Relaunch { path: path.clone() } })?
 }
 
 pub fn open_url(url: str) needs { Core } fails { Failure } {
@@ -254,16 +317,29 @@ pub fn full_disk_access() -> bool needs { Core } fails { Failure } {
     read(.Settings { ask: .FullDiskAccess })?
 }
 
+pub fn saved_index() -> bool needs { Core } fails { Failure } {
+    read(.Settings { ask: .SavedIndex })?
+}
+
 pub fn gate_held() -> bool needs { Core } fails { Failure } {
     read(.Settings { ask: .GateHeld })?
 }
 
-pub fn release_gate(start_index: bool) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .ReleaseGate { start_index } })?
+pub fn set_gate_held(held: bool) needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .SetGateHeld { held } })?
+}
+
+pub fn start_index() needs { Core } fails { Failure } {
+    let _: bool = read(.Settings { ask: .StartIndex })?
+}
+
+pub fn release_gate(start_now: bool) needs { Core } fails { Failure } {
+    set_gate_held(false)?
+    if start_now { start_index()? }
 }
 
 pub fn index_lacks_access() -> bool needs { Core } fails { Failure } {
-    read(.Settings { ask: .IndexLacksAccess })?
+    if index_status()? is .Some(status) { status.full_disk_access == .Some(false) } else { false }
 }
 
 /// Where the index is, if it runs already.
@@ -272,26 +348,10 @@ pub fn index_status() -> Option<IndexStatus> needs { Core } fails { Failure } {
 }
 
 pub fn app_exe() -> str needs { Core } fails { Failure } {
-    read(.Settings { ask: .AppExe })?
+    let exe = build_info()?.exe
+    if exe != "" { exe } else { "Monodrive" }
 }
 
-pub fn relaunch() needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .Relaunch })?
-}
-
-pub fn omarchy_colors() -> Option<OmarchyColors> needs { Core } fails { Failure } {
-    read(.Settings { ask: .OmarchyColors })?
-}
-
-pub fn omarchy_corners() -> Option<u32> needs { Core } fails { Failure } {
-    read(.Settings { ask: .OmarchyCorners })?
-}
-
-pub fn omarchy_font() -> Option<str> needs { Core } fails { Failure } {
-    read(.Settings { ask: .OmarchyFont })?
-}
-
-/// Whether each TOML text has `key` in `table`. One that doesn't read has nothing.
-pub fn toml_have(texts: Vec<str>, table: str, key: str) -> Vec<bool> needs { Core } fails { Failure } {
-    read(.Settings { ask: .TomlHave { texts: texts.clone(), table: table.clone(), key: key.clone() } })?
+pub fn omarchy() -> OmarchyInfo needs { Core } fails { Failure } {
+    read(.Settings { ask: .Omarchy })?
 }

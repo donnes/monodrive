@@ -2,6 +2,27 @@ namespace monodrive
 
 priv const PRIVACY_PANE: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
 
+/// Whether onboarding is due at launch. A launch on a folder or for a file
+/// chooser never shows onboarding, nor does a finished install.
+fn onboarding_due(explicit_folder: bool, chooser: bool, onboarding_version: u64) -> bool {
+    !explicit_folder && !chooser && onboarding_version < ONBOARDING_VERSION
+}
+
+/// Configures the index gate at app startup and returns the launch event.
+fn configure_onboarding_launch(explicit_folder: bool, chooser: bool, onboarding_version: u64) -> OnboardingEvent needs { core.Core } fails { core.Failure } {
+    let is_due = onboarding_due(explicit_folder, chooser, onboarding_version)
+    let app = app_of(core.app_exe()?)
+    let bare = is_bare_app(app)
+    if !is_due {
+        core.set_gate_held(false)?
+        return .Launch { due: false, granted: true, held: false, app_path: move app, bare }
+    }
+    let granted = core.full_disk_access()?
+    let held = !granted && !(core.saved_index()?)
+    core.set_gate_held(held)?
+    .Launch { due: true, granted, held, app_path: move app, bare }
+}
+
 fn app_of(exe: str) -> str {
     let cur = exe.clone()
     loop {

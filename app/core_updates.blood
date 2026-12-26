@@ -292,6 +292,63 @@ priv fn strip_pr_suffix(line: str) -> str {
     line.clone()
 }
 
+/// Fetches an HTTPS URL (or its response headers when `head` is true) via curl.
+pub fn fetch_url(url: str, head: bool, accept: Option<str>) -> str needs { Core } fails { Failure } {
+    let args: Vec<str> = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--max-time", "30"]
+    if head { args.push("--head") }
+    if accept is .Some(hdr) {
+        args.push("--header")
+        args.push("Accept: $hdr")
+    }
+    args.push(url.clone())
+    let (out, err, status) = proc_output(ProcSpec { program: "/usr/bin/curl", args })?
+    if status is .Exited { code: 0 } { return utf8_lossy(out.view_of()) }
+    fail .Said(utf8_lossy(err.view_of()).trim().clone())
+}
+
+/// Streams an HTTPS download via curl to `to`, reporting percent progress via `on_progress`.
+pub fn download_update(url: str, to: str, expected_size: u64, on_progress: |f32| -> ()) needs { Core } fails { Failure } {
+    write_bytes(to, [], false)?
+    let args: Vec<str> = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", url.clone()]
+    let id = proc_start(ProcSpec { program: "/usr/bin/curl", args })?
+    let err: Vec<u8> = []
+    let (total, percent, out_closed, err_closed, done) = (0u64, 0u64, false, false, false)
+    let write_failed: Option<Failure> = .None
+    while !(out_closed && err_closed && done) {
+        match proc_next(id, .None, 65_536)? {
+            .Stdout { bytes, .. } => {
+                let n = bytes.len()
+                if write_failed.is_none() {
+                    try { write_bytes(to, move bytes, true)? } catch {
+                        f => {
+                            write_failed = .Some(move f)
+                            let _ = try proc_signal(id, true)
+                        }
+                    }
+                    total += n
+                    if expected_size > 0 {
+                        let now = std.num.min(total * 100 / expected_size, 100)
+                        if now > percent {
+                            percent = now
+                            on_progress(now.to_f32() / 100.0)
+                        }
+                    }
+                }
+            }
+            .StdoutClosed { .. } => out_closed = true
+            .Stderr { bytes, .. } => err.append_move(move bytes)
+            .StderrClosed { .. } => err_closed = true
+            .Exited { .. } => done = true
+            .Woken { .. } | .TimedOut { .. } => {}
+        }
+    }
+    let status = proc_reap(id)?
+    let _ = try proc_close(id)
+    if write_failed is .Some(f) { fail f }
+    if status is .Exited { code: 0 } { return }
+    fail .Said(utf8_lossy(err.view_of()).trim().clone())
+}
+
 /// The releases on `channel` newer than this build, newest first.
 pub fn pending_updates(channel: Channel) -> Vec<UpdateRelease> needs { Core } fails { Failure } {
     let info = build_info()?

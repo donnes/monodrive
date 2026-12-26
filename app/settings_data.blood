@@ -134,22 +134,27 @@ struct UsageSettings {
 }
 
 /// Says the app opened, once, when the user shares that.
-priv fn report_usage(usage: UsageSettings) -> UsageEvent needs { core.Core } fails { core.Failure } {
+priv fn report_usage(memory: std.sync.Mutex<LaneMemory>, usage: UsageSettings) -> UsageEvent needs { core.Core } fails { core.Failure } {
     let available = core.build_info()?.usage_available
-    if available && usage.share_usage && usage.usage_id is .Some(id) { core.send_usage(id, "app_opened")? }
+    if available && usage.share_usage && usage.usage_id is .Some(id) {
+        let should_send = memory.with { mut m =>
+            if m.usage_sent { false } else { m.usage_sent = true; true }
+        }
+        if should_send { core.send_usage(id, "app_opened")? }
+    }
     .State { available, enabled: usage.share_usage, id: usage.usage_id.clone() }
 }
 
-fn usage_launch() -> UsageEvent needs { core.Core } fails { core.Failure } {
-    report_usage(core.saved_settings<UsageSettings>(core.support_dir()?)?)?
+fn usage_launch(memory: std.sync.Mutex<LaneMemory>) -> UsageEvent needs { core.Core } fails { core.Failure } {
+    report_usage(memory, core.saved_settings<UsageSettings>(core.support_dir()?)?)?
 }
 
-fn usage_set(on: bool) -> UsageEvent needs { core.Core } fails { core.Failure } {
+fn usage_set(memory: std.sync.Mutex<LaneMemory>, on: bool) -> UsageEvent needs { core.Core } fails { core.Failure } {
     let support = core.support_dir()?
     let usage = UsageSettings { share_usage: on }
     if on { usage.usage_id = .Some(core.saved_settings<UsageSettings>(support)?.usage_id ?? core.new_usage_id()?) }
     core.save_settings(support, std.json.encode(usage))?
-    report_usage(usage)?
+    report_usage(memory, usage)?
 }
 
 priv fn omarchy_light(colors: core.OmarchyColors) -> bool {
@@ -197,8 +202,7 @@ fn omarchy_from_core(colors: core.OmarchyColors, corners: Option<u32>, font: Opt
 
 fn read_omarchy() -> Option<Omarchy> needs { core.Core } fails { core.Failure } {
     if !(std.os.target() is .Linux) { return .None }
-    let colors = core.omarchy_colors()? ?? { return .None }
-    let corners = core.omarchy_corners()?
-    let font = core.omarchy_font()?
-    .Some(omarchy_from_core(colors, corners, font))
+    let info = core.omarchy()?
+    let .Some(colors) = info.colors else { return .None }
+    .Some(omarchy_from_core(colors, info.corners, info.font))
 }

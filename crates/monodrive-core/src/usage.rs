@@ -3,9 +3,11 @@
 //! and never a name, path or anything else about the user's files. PostHog
 //! makes no person profile and skips its location lookup for them.
 
+#[cfg(feature = "rules")]
 use crate::os_ext::CommandExt as _;
 #[cfg(feature = "rules")]
 use serde::Serialize;
+#[cfg(feature = "rules")]
 use std::process::Command;
 
 /// PostHog's project key, set only by the release workflow. Dev builds and
@@ -88,14 +90,14 @@ pub fn os() -> (&'static str, String) {
 }
 
 /// The kernel's release, since distributions version themselves apart.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "rules"))]
 pub fn os() -> (&'static str, String) {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     ("Linux", release.trim().to_owned())
 }
 
 /// Windows' version isn't read yet.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "rules"))]
 pub fn os() -> (&'static str, String) {
     ("Windows", String::new())
 }
@@ -119,6 +121,7 @@ fn body(key: &str, id: &str, event: &str) -> Result<String, String> {
 }
 
 /// Posts a JSON usage payload to `url` via curl.
+#[cfg(feature = "rules")]
 pub fn post(url: &str, body: &str) -> Result<(), String> {
     let output = Command::new(crate::updates::CURL)
         .args([

@@ -278,6 +278,42 @@ pub fn list_harnesses(home: Option<str>, exe: str) -> Vec<HarnessInfo> needs { C
     move out
 }
 
+/// Runs a harness's CLI through the user's login shell so Dock-launched apps
+/// see the user's shell PATH.
+pub fn run_agent_cli(cli: str, args: Vec<str>) needs { Core } fails { Failure } {
+    let words: Vec<str> = [shell_quote(cli)]
+    for arg in args { words.push(shell_quote(arg)) }
+    let line = std.text.join(words, " ")
+    let shells = env_vars(["SHELL"])?
+    let shell: str = match shells[0] {
+        .Some(s) => s.clone()
+        .None => "/bin/zsh"
+    }
+    let (out, err, status) = try {
+        proc_output(ProcSpec { program: move shell, args: ["-ilc", line], clear_env: false, group: false, merge_stderr: false })?
+    } catch {
+        Failure.Said(why) => fail .Said("Couldn't run $cli: $why")
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    if status is .Exited { code: 127 } {
+        fail .Said("$cli isn't installed, or isn't on your shell's PATH.")
+    }
+    if status is .Exited { code: 0 } { return }
+    let last: Option<str> = .None
+    for text in [utf8_lossy(err.view_of()), utf8_lossy(out.view_of())] {
+        for raw_line in text.lines() {
+            let trimmed = raw_line.trim()
+            if trimmed != "" { last = .Some(trimmed.clone()) }
+        }
+    }
+    let said = last ?? match status {
+        .Exited { code } => "exit status exit status: $code"
+        .Signaled { signal } => "exit status signal: $signal"
+        .Failed { error } => error
+    }
+    fail .Said("$cli failed: $said")
+}
+
 /// Adds or removes Monodrive's MCP server from the named agent's user config.
 pub fn configure_harness(name: str, add: bool, home: str, exe: str) needs { Core } fails { Failure } {
     let .Some(h) = harness_by_name(name) else { fail .Said("Unknown agent: $name") }

@@ -2,8 +2,9 @@
 //! an update trusts what macOS trusts: a download only replaces the app once
 //! Apple's notary and this team's signature both vouch for it.
 
-use super::{Release, clear, download, run};
 #[cfg(feature = "rules")]
+use super::{Release, download};
+use super::{clear, run};
 use semver::Version;
 use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
@@ -52,11 +53,29 @@ fn signed_by_us(path: &Path) -> Result<(), String> {
     .map(drop)
 }
 
+/// Installs a disk image Blood already downloaded, verifying Apple's notary
+/// and this team's signature before swapping it in for `app`.
+pub fn install_downloaded(
+    image: &Path,
+    _published: &str,
+    version: &str,
+    app: &Path,
+) -> Result<(), String> {
+    let version = Version::parse(version).map_err(|e| e.to_string())?;
+    let work = image.parent().ok_or("The download has no folder.")?;
+    let staged = app.with_file_name(format!(".Monodrive-{version}.app"));
+    clear(&staged)?;
+    let result = verify_and_stage(image, work, &staged, &version).and_then(|()| swap(&staged, app));
+    let cleaned = clear(&staged).and_then(|()| clear(work));
+    result.and(cleaned)
+}
+
 /// Downloads `release` and swaps it in for `app`, which takes effect on the
 /// next launch. Nothing changes unless every check passes. `progress` hears
 /// how much of the download has arrived, from 0 to 1, each time that passes
 /// another percent. Blocks on the network and the disk, so call it off the
 /// UI thread.
+#[cfg(feature = "rules")]
 pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
     let work = crate::support_dir()
         .ok_or("HOME isn't set.")?
@@ -71,6 +90,7 @@ pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Resu
     result.and(cleaned)
 }
 
+#[cfg(feature = "rules")]
 fn stage(
     release: &Release,
     work: &Path,
@@ -79,20 +99,29 @@ fn stage(
 ) -> Result<(), String> {
     let image = work.join("Monodrive.dmg");
     download(release, &image, progress)?;
-    signed_by_us(&image)?;
+    verify_and_stage(&image, work, staged, &release.version)
+}
+
+fn verify_and_stage(
+    image: &Path,
+    work: &Path,
+    staged: &Path,
+    version: &Version,
+) -> Result<(), String> {
+    signed_by_us(image)?;
     // The same check `scripts/release` ends on: Apple notarized this image.
     run(Command::new("/usr/sbin/spctl")
         .args(["--assess", "--type", "open"])
         .args(["--context", "context:primary-signature"])
-        .arg(&image))?;
+        .arg(image))?;
 
     let mount = work.join("mount");
     run(Command::new("/usr/bin/hdiutil")
         .args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen"])
         .arg("-mountpoint")
         .arg(&mount)
-        .arg(&image))?;
-    let bundle = if release.version.pre.as_str().starts_with("blood") {
+        .arg(image))?;
+    let bundle = if version.pre.as_str().starts_with("blood") {
         "Monodrive Blood.app"
     } else {
         "Monodrive.app"
@@ -110,11 +139,10 @@ fn stage(
     // --version opens no window, so it doesn't start the index.
     let reported = run(Command::new(staged.join("Contents/MacOS/monodrive")).arg("--version"))?;
     let reported = String::from_utf8_lossy(&reported);
-    if reported.trim() != format!("Monodrive {}", release.version) {
+    if reported.trim() != format!("Monodrive {version}") {
         return Err(format!(
-            "The download reports \"{}\", expected {}.",
-            reported.trim(),
-            release.version
+            "The download reports \"{}\", expected {version}.",
+            reported.trim()
         ));
     }
     Ok(())

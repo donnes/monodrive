@@ -1,62 +1,20 @@
+//! Thin platform syscalls for settings, updates, onboarding, usage and Omarchy.
+//! Reading/merging settings.json, agent CLIs, update checks/downloads, usage
+//! payloads/POSTs and onboarding rules live in Blood.
+
 use super::{Answer, Run, absolute, json};
-use crate::{
-    platform,
-    service::{Event, UpdateProgress},
-    settings::{self, Settings},
-};
-use monodrive_core::{
-    agents, apps, support_dir,
-    updates::{self, Release},
-    usage,
-};
+use crate::{platform, settings};
+use monodrive_core::{apps, support_dir, updates, usage};
 use serde::{Deserialize, Serialize};
-use std::{
-    path::PathBuf,
-    sync::{
-        Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
-};
-
-#[derive(Default)]
-struct UpdatesCache {
-    app: Option<Option<PathBuf>>,
-    pending: Option<Release>,
-    restart_path: Option<PathBuf>,
-}
-
-#[derive(Default)]
-pub(super) struct State {
-    updates: Mutex<UpdatesCache>,
-    usage_sent: AtomicBool,
-}
-
-impl State {
-    fn updates(&self) -> MutexGuard<'_, UpdatesCache> {
-        self.updates.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
-    /// Whether each TOML text has `key` in `table`.
-    TomlHave {
-        texts: Vec<String>,
-        table: String,
-        key: String,
-    },
     BuildInfo,
     SupportDir,
-    Saved {
-        support: PathBuf,
-    },
-    Save {
-        support: PathBuf,
-        settings: Settings,
-    },
-    Remember {
-        support: PathBuf,
-        session: String,
+    ApplyAppIcon {
+        icon: Option<String>,
+        startup: bool,
     },
     HasApp {
         bundle_id: String,
@@ -70,45 +28,29 @@ pub(super) enum Ask {
         source: PathBuf,
         dir: PathBuf,
     },
-    AgentEnv,
-    RunAgentCli {
-        cli: String,
-        args: Vec<String>,
-    },
     NewUsageId,
-    UsageConfig,
-    PostUsage {
-        url: String,
-        body: String,
-    },
     InstalledApp,
-    FetchUrl {
-        url: String,
-        head: bool,
-        accept: Option<String>,
-    },
-    RememberUpdate {
+    InstallUpdate {
+        file: PathBuf,
+        published: String,
         version: String,
-        download: String,
-        size: u64,
+        app: PathBuf,
     },
-    InstallUpdate,
-    RelaunchUpdate,
+    Relaunch {
+        path: Option<PathBuf>,
+    },
     OpenUrl {
         url: String,
     },
     FullDiskAccess,
+    SavedIndex,
     GateHeld,
-    ReleaseGate {
-        start_index: bool,
+    SetGateHeld {
+        held: bool,
     },
-    IndexLacksAccess,
+    StartIndex,
     IndexStatus,
-    AppExe,
-    Relaunch,
-    OmarchyColors,
-    OmarchyCorners,
-    OmarchyFont,
+    Omarchy,
 }
 
 #[derive(Serialize)]
@@ -116,63 +58,66 @@ struct BuildInfo {
     version: &'static str,
     dev: bool,
     usage_available: bool,
+    usage_key: Option<&'static str>,
+    usage_host: Option<&'static str>,
+    os_version: String,
     arch: &'static str,
-}
-
-#[derive(Serialize)]
-struct AgentEnv {
-    home: Option<String>,
     exe: String,
 }
 
 #[derive(Serialize)]
-struct UsageConfig {
-    key: &'static str,
-    host: &'static str,
-    os: &'static str,
-    os_version: String,
+struct OmarchyInfo {
+    #[cfg(target_os = "linux")]
+    colors: Option<monodrive_core::omarchy::Colors>,
+    #[cfg(not(target_os = "linux"))]
+    colors: Option<()>,
+    corners: Option<u32>,
+    font: Option<String>,
 }
 
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
-            Self::TomlHave { texts, table, key } => json(
-                &texts
-                    .iter()
-                    .map(|text| agents::toml_has(text, &table, &key))
-                    .collect::<Vec<_>>(),
-            ),
-            Self::BuildInfo => json(&BuildInfo {
-                version: monodrive_core::VERSION,
-                dev: monodrive_core::DEV,
-                usage_available: usage::AVAILABLE,
-                arch: std::env::consts::ARCH,
-            }),
+            Self::BuildInfo => {
+                let (usage_key, usage_host) = match usage::endpoint() {
+                    Some((k, h)) => (Some(k), Some(h)),
+                    None => (None, None),
+                };
+                #[cfg(target_os = "macos")]
+                let os_version = usage::os().1;
+                #[cfg(not(target_os = "macos"))]
+                let os_version = String::new();
+                let exe = monodrive_core::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| {
+                        if monodrive_core::DEV {
+                            "monodrive-dev".into()
+                        } else {
+                            "monodrive".into()
+                        }
+                    });
+                json(&BuildInfo {
+                    version: monodrive_core::VERSION,
+                    dev: monodrive_core::DEV,
+                    usage_available: usage::AVAILABLE,
+                    usage_key,
+                    usage_host,
+                    os_version,
+                    arch: std::env::consts::ARCH,
+                    exe,
+                })
+            }
             Self::SupportDir => json(
                 &support_dir()
-                    .ok_or(settings::NO_SUPPORT)?
+                    .ok_or("Couldn’t locate the Monodrive support folder.")?
                     .to_string_lossy()
                     .into_owned(),
             ),
-            Self::Saved { support } => {
-                json(&settings::read(&absolute(&support)?.join("settings.json"))?)
-            }
-            Self::Save { support, settings } => {
-                let (was, saved) = settings::save(absolute(&support)?, settings)?;
+            Self::ApplyAppIcon { icon, startup } => {
                 #[cfg(target_os = "macos")]
-                {
-                    let icon = crate::app_icon::chosen(&saved);
-                    if icon != crate::app_icon::chosen(&was) {
-                        crate::app_icon::apply(icon, false);
-                    }
-                }
+                crate::app_icon::apply(icon, startup);
                 #[cfg(not(target_os = "macos"))]
-                let _ = (was, saved);
-                json(&true)
-            }
-            Self::Remember { support, session } => {
-                let file = absolute(&support)?.join("blood-windows.json");
-                settings::write(&file, session.as_bytes())?;
+                let _ = (icon, startup);
                 json(&true)
             }
             Self::HasApp { bundle_id } => json(&apps::with_bundle_id(&bundle_id).is_some()),
@@ -199,83 +144,21 @@ impl Ask {
                 let path = settings::import_image(absolute(&source)?, absolute(&dir)?)?;
                 json(&path.to_string_lossy().into_owned())
             }
-            Self::AgentEnv => json(&AgentEnv {
-                home: agents::home().map(|p| p.to_string_lossy().into_owned()),
-                exe: agents::exe(),
-            }),
-            Self::RunAgentCli { cli, args } => {
-                agents::run(&cli, &args)?;
-                json(&true)
-            }
             Self::NewUsageId => json(&usage::new_id()),
-            Self::UsageConfig => {
-                let cfg = usage::endpoint().map(|(key, host)| {
-                    let (os, os_version) = usage::os();
-                    UsageConfig {
-                        key,
-                        host,
-                        os,
-                        os_version,
-                    }
-                });
-                json(&cfg)
-            }
-            Self::PostUsage { url, body } => {
-                if !run.desk.settings.usage_sent.swap(true, Ordering::AcqRel) {
-                    std::thread::spawn(move || {
-                        let _ = usage::post(&url, &body);
-                    });
-                }
-                json(&true)
-            }
             Self::InstalledApp => {
-                let mut cache = run.desk.settings.updates();
-                let app = match &cache.app {
-                    Some(app) => app.clone(),
-                    None => {
-                        let app = updates::installed_app();
-                        cache.app = Some(app.clone());
-                        app
-                    }
-                };
-                json(&app.is_some())
+                json(&updates::installed_app().map(|p| p.to_string_lossy().into_owned()))
             }
-            Self::FetchUrl { url, head, accept } => {
-                json(&updates::fetch_url(&url, head, accept.as_deref())?)
-            }
-            Self::RememberUpdate {
+            Self::InstallUpdate {
+                file,
+                published,
                 version,
-                download,
-                size,
+                app,
             } => {
-                run.desk.settings.updates().pending =
-                    Some(Release::for_download(&version, download, size)?);
-                json(&true)
+                let restart = updates::restart_into(&app).or_else(|| Some(app.clone()));
+                updates::install_downloaded(&file, &published, &version, &app)?;
+                json(&restart.map(|p| p.to_string_lossy().into_owned()))
             }
-            Self::InstallUpdate => {
-                let (release, app) = {
-                    let guard = run.desk.settings.updates();
-                    (guard.pending.clone(), guard.app.clone().flatten())
-                };
-                let (Some(release), Some(app)) = (release, app) else {
-                    return json(&false);
-                };
-                let restart_into = updates::restart_into(&app);
-                let replies = run.desk.replies.clone();
-                let id = run.id;
-                updates::install(&release, &app, |fraction| {
-                    replies.post(
-                        id,
-                        Event::Updates {
-                            event: UpdateProgress::Progress { fraction },
-                        },
-                    );
-                })?;
-                run.desk.settings.updates().restart_path = restart_into.or(Some(app));
-                json(&true)
-            }
-            Self::RelaunchUpdate => {
-                let path = run.desk.settings.updates().restart_path.clone();
+            Self::Relaunch { path } => {
                 platform::relaunch(path.as_deref())?;
                 json(&true)
             }
@@ -284,49 +167,33 @@ impl Ask {
                 json(&true)
             }
             Self::FullDiskAccess => json(&run.desk.gate.full_disk_access()),
+            Self::SavedIndex => json(&monodrive_core::index::saved()),
             Self::GateHeld => json(&run.desk.gate.held()),
-            Self::ReleaseGate { start_index } => {
-                run.desk.gate.open();
-                if start_index {
-                    run.desk.gate.spawn_start(run.desk.replies.clone());
-                }
+            Self::SetGateHeld { held } => {
+                run.desk.gate.set_held(held);
                 json(&true)
             }
-            Self::IndexLacksAccess => json(&run.desk.gate.index_lacks_access()),
+            Self::StartIndex => {
+                run.desk.gate.spawn_start(run.desk.replies.clone());
+                json(&true)
+            }
             Self::IndexStatus => json(&run.desk.gate.status()),
-            Self::AppExe => json(&run.desk.gate.app_path().to_string_lossy().into_owned()),
-            Self::Relaunch => {
-                platform::relaunch(None)?;
-                json(&true)
-            }
-            Self::OmarchyColors => {
+            Self::Omarchy => {
                 #[cfg(target_os = "linux")]
                 {
-                    json(&monodrive_core::omarchy::colors())
+                    json(&OmarchyInfo {
+                        colors: monodrive_core::omarchy::colors(),
+                        corners: monodrive_core::omarchy::corners(),
+                        font: monodrive_core::omarchy::font(),
+                    })
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    json(&None::<()>)
-                }
-            }
-            Self::OmarchyCorners => {
-                #[cfg(target_os = "linux")]
-                {
-                    json(&monodrive_core::omarchy::corners())
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    json(&None::<u32>)
-                }
-            }
-            Self::OmarchyFont => {
-                #[cfg(target_os = "linux")]
-                {
-                    json(&monodrive_core::omarchy::font())
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    json(&None::<String>)
+                    json(&OmarchyInfo {
+                        colors: None,
+                        corners: None,
+                        font: None,
+                    })
                 }
             }
         }

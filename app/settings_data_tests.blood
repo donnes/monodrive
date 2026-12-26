@@ -5,9 +5,19 @@ layer ScratchSettingsCore(desk: u64, run: u64, dir: str, home: Option<str>): cor
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
             .Settings { ask: .SupportDir } => std.bytes.of_str(std.json.encode("$dir/support"))
-            .Settings { ask: .AgentEnv } => std.bytes.of_str(std.json.encode(core.AgentEnv {
-                home: home.clone(), exe: "/bin/monodrive"
-            }))
+            .Settings { ask: .BuildInfo } => {
+                let raw = core.native(desk, run, ask)?
+                let info = try { std.json.decode_bytes<core.BuildInfo>(raw.view_of())? } catch { std.json.Bad { .. } => fail .Said("bad") }
+                std.bytes.of_str(std.json.encode(core.BuildInfo { exe: "/bin/monodrive", ..info }))
+            }
+            .Proc { ask: .Env { keys } } if keys.len() == 1 && keys[0] == "HOME" => {
+                let vals: Vec<Option<str>> = [home.clone()]
+                std.bytes.of_str(std.json.encode(vals))
+            }
+            .Proc { ask: .Env { keys } } if keys.len() == 1 && keys[0] == "SHELL" => {
+                let vals: Vec<Option<str>> = [.Some("$dir/fake-shell.sh")]
+                std.bytes.of_str(std.json.encode(vals))
+            }
             _ => core.native(desk, run, ask)?
         }
     }
@@ -189,38 +199,60 @@ test "usage sharing persists its ID across toggles without losing other settings
     }
 }
 
-layer FakeUpdatesCore(installed: bool, fail_msg: Option<str>): core.Core {
+layer FakeUpdatesCore(installed: bool, fail_msg: Option<str>, step: std.sync.Mutex<i64>): core.Core {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
             .Settings { ask: .BuildInfo } => std.bytes.of_str(std.json.encode(core.BuildInfo {
-                version: "0.2.1-blood.2", dev: false, usage_available: false, arch: "x86_64"
+                version: "0.2.1-blood.2", dev: false, usage_available: false, arch: "x86_64", exe: "/Applications/Monodrive.app/Contents/MacOS/monodrive"
             }))
-            .Settings { ask: .InstalledApp } => std.bytes.of_str(if installed { "true" } else { "false" })
-            .Settings { ask: .FetchUrl { .. } } => {
+            .Settings { ask: .InstalledApp } => std.bytes.of_str(if installed { std.json.encode(Option.Some("/Applications/Monodrive.app")) } else { "null" })
+            .Proc { ask: .Start { .. } } => {
                 if fail_msg is .Some(err) { fail .Said(err.clone()) }
-                let list: Vec<core.GitHubRelease> = []
-                for i in 0u64..7 {
-                    let ver = "0.2.1-blood.${10 - i}"
-                    let body = "**v$ver** · 10 changes\n\nHighlights\n"
-                    for j in 0u64..10 { body.push("- **Item $j.** Detail $j.\n") }
-                    body.push("\n**Plus 3 more.**\n")
-                    let asset = if std.os.target() is .MacOs { "Monodrive-Blood-$ver-arm64.dmg" } else { "Monodrive-Blood-$ver-x86_64-linux.tar.gz" }
-                    list.push(core.GitHubRelease {
-                        tag_name: "v$ver"
-                        draft: false
-                        prerelease: true
-                        body: .Some(body)
-                        html_url: "https://github.com/donnes/monodrive/releases/tag/v$ver"
-                        published_at: .Some("2026-12-24T10:00:00Z")
-                        assets: [core.GitHubAsset { name: asset.clone(), browser_download_url: "https://example.com/$asset", size: 100 }]
-                    })
-                }
-                std.bytes.of_str(std.json.encode(std.json.encode(list)))
+                step.with { mut n => n = 0 }
+                std.bytes.of_str("1")
             }
-            .Settings { ask: .RememberUpdate { .. } } => std.bytes.of_str("true")
-            .Settings { ask: .InstallUpdate } => std.bytes.of_str("false")
+            .Proc { ask: .Next { .. } } => {
+                let n = step.with { mut cur => let v = cur; cur += 1; v }
+                if n == 0 {
+                    let list: Vec<core.GitHubRelease> = []
+                    for i in 0u64..7 {
+                        let ver = "0.2.1-blood.${10 - i}"
+                        let body = "**v$ver** · 10 changes\n\nHighlights\n"
+                        for j in 0u64..10 { body.push("- **Item $j.** Detail $j.\n") }
+                        body.push("\n**Plus 3 more.**\n")
+                        let asset = if std.os.target() is .MacOs { "Monodrive-Blood-$ver-arm64.dmg" } else { "Monodrive-Blood-$ver-x86_64-linux.tar.gz" }
+                        list.push(core.GitHubRelease {
+                            tag_name: "v$ver"
+                            draft: false
+                            prerelease: true
+                            body: .Some(body)
+                            html_url: "https://github.com/donnes/monodrive/releases/tag/v$ver"
+                            published_at: .Some("2026-12-24T10:00:00Z")
+                            assets: [core.GitHubAsset { name: asset.clone(), browser_download_url: "https://example.com/$asset", size: 100 }]
+                        })
+                    }
+                    let payload = std.bytes.of_str(std.json.encode(list))
+                    let frame: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 0, 0, 0]
+                    frame.append_move(move payload)
+                    move frame
+                } else if n == 1 {
+                    [1u8, 0, 0, 0, 0, 0, 0, 0, 0]
+                } else if n == 2 {
+                    [3u8, 0, 0, 0, 0, 0, 0, 0, 0]
+                } else {
+                    [4u8, 0, 0, 0, 0, 0, 0, 0, 0]
+                }
+            }
+            .Proc { ask: .Reap { .. } } => std.bytes.of_str(r#"{"Exited":{"code":0}}"#)
+            .Proc { ask: .Close { .. } } => std.bytes.of_str("true")
             _ => fail .Said("unexpected ask")
         }
+    }
+}
+
+priv fn run_fake_updates(installed: bool, fail_msg: Option<str>, step: std.sync.Mutex<i64>, task: Task) -> Event needs { std.sys.Clock } {
+    provide { FakeUpdatesCore(installed, fail_msg, step) } {
+        last_answer(task)
     }
 }
 
@@ -236,24 +268,82 @@ test "updates format age, cap releases and changes, and turn check errors into C
     assert cant_update_for(.Linux, false).contains("the way you installed it")
 
     provide { std.sys.Clock.Live } {
-        provide { FakeUpdatesCore(true, .None) } {
-            let reply = last_answer(.Updates { task: .Check { channel: "stable" } })
-            let .Updates { event: .Checked { can_update: true, releases, error: .None, .. } } = reply else { assert false; return }
-            assert releases.len() == 5
-            assert releases[0].version == "0.2.1-blood.10"
-            assert releases[0].changes.len() == 7
-            assert releases[0].changes[0].title == .Some("Item 0.")
-        }
-        provide { FakeUpdatesCore(true, .Some("offline")) } {
-            let reply = last_answer(.Updates { task: .Check { channel: "nightly" } })
-            assert reply is .Updates { event: .Checked { can_update: true, releases, error: .Some(err), .. } }
-                && releases.is_empty() && err == "offline"
-        }
-        provide { FakeUpdatesCore(false, .None) } {
-            let reply = last_answer(.Updates { task: .Install })
-            assert reply is .Updates { event: .Failed { error } } && error != ""
-        }
+        let step = std.sync.Mutex.new(0i64)
+        defer { let _ = std.sync.Mutex.into_inner(move step) }
+        let reply = run_fake_updates(true, .None, step, .Updates { task: .Check { channel: "stable" } })
+        let .Updates { event: .Checked { can_update: true, releases, error: .None, .. } } = reply else { assert false; return }
+        assert releases.len() == 5
+        assert releases[0].version == "0.2.1-blood.10"
+        assert releases[0].changes.len() == 7
+        assert releases[0].changes[0].title == .Some("Item 0.")
+
+        let err_reply = run_fake_updates(true, .Some("offline"), step, .Updates { task: .Check { channel: "nightly" } })
+        assert err_reply is .Updates { event: .Checked { can_update: true, releases: empty, error: .Some(err), .. } }
+            && empty.is_empty() && err == "offline"
+
+        let no_app = run_fake_updates(false, .None, step, .Updates { task: .Install })
+        assert no_app is .Updates { event: .Failed { error } } && error != ""
     }
+}
+
+test "concurrent settings saves merge cleanly without losing keys, and agent CLI & onboarding gate rules match" {
+    provide { std.sys.Host, Native, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-settings-conc-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = tmp.path()
+        let support = "$dir/support"
+        std.sys.Fs.make_dir_all(support)?
+        let d = Desktop.open()
+        defer d.close()
+        core.Calls.begin(d.desk, 23)
+        provide { ScratchSettingsCore(d.desk, 23, dir, .None) } {
+            provide { std.tasks.PoolTasks } {
+                core.Calls.threads(8)
+                scope {
+                    let t0 = fork { let _ = try { core.save_settings(support, "{\"k0\":0}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
+                    let t1 = fork { let _ = try { core.save_settings(support, "{\"k1\":1}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
+                    let t2 = fork { let _ = try { core.save_settings(support, "{\"k2\":2}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
+                    let t3 = fork { let _ = try { core.save_settings(support, "{\"k3\":3}")? } catch { core.Failure.Said(_) => (), core.Failure.Cancelled => () } }
+                    std.tasks.Task.join_ok(move t0)
+                    std.tasks.Task.join_ok(move t1)
+                    std.tasks.Task.join_ok(move t2)
+                    std.tasks.Task.join_ok(move t3)
+                }
+            }
+            let saved = std.json.Value.parse(std.sys.Fs.read_text("$support/settings.json")?)?
+            for i in 0u64..4 {
+                assert saved.get_view("k$i") is .Some(v) && v.as_u64() == .Some(i)
+            }
+
+            // Agent CLI: missing binary -> exact PATH error; failing command -> stderr/stdout wording.
+            std.sys.write_text("$dir/fake-shell.sh", "#!/bin/sh\nshift\nexec /bin/sh -c \"$$1\"\n")?
+            let ch = std.sys.command("chmod")
+            for a in ["+x", "$dir/fake-shell.sh"] { std.sys.arg(mut ch, a) }
+            let _ = std.sys.Process.run(ch)?
+            let missing = try { core.run_agent_cli("monodrive-nonexistent-cli-xyz", [])?; "" } catch {
+                core.Failure.Said(why) => why
+                core.Failure.Cancelled => "cancelled"
+            }
+            assert missing == "monodrive-nonexistent-cli-xyz isn't installed, or isn't on your shell's PATH."
+            let ok = try { core.run_agent_cli("true", [])?; "ok" } catch {
+                core.Failure.Said(why) => why
+                core.Failure.Cancelled => "cancelled"
+            }
+            assert ok == "ok"
+            let boom = try { core.run_agent_cli("sh", ["-c", "echo first; echo real error >&2; exit 2"])?; "" } catch {
+                core.Failure.Said(why) => why
+                core.Failure.Cancelled => "cancelled"
+            }
+            assert boom == "sh failed: first"
+        }
+        core.Calls.end(d.desk, 23)
+    }
+
+    // Onboarding launch rules.
+    assert !onboarding_due(true, false, 0)
+    assert !onboarding_due(false, true, 0)
+    assert !onboarding_due(false, false, ONBOARDING_VERSION)
+    assert onboarding_due(false, false, ONBOARDING_VERSION - 1)
 }
 
 layer FakeSettingsEnvCore: core.Core {
@@ -265,9 +355,13 @@ layer FakeSettingsEnvCore: core.Core {
             }
             .Settings { ask: .FullDiskAccess } => std.bytes.of_str("true")
             .Settings { ask: .GateHeld } => std.bytes.of_str("true")
-            .Settings { ask: .ReleaseGate { start_index: true } } => std.bytes.of_str("true")
-            .Settings { ask: .AppExe } => std.bytes.of_str(std.json.encode("/Applications/Monodrive.app/Contents/MacOS/monodrive"))
-            .Settings { ask: .IndexLacksAccess } => std.bytes.of_str("false")
+            .Settings { ask: .SetGateHeld { .. } } => std.bytes.of_str("true")
+            .Settings { ask: .StartIndex } => std.bytes.of_str("true")
+            .Settings { ask: .BuildInfo } => std.bytes.of_str(std.json.encode(core.BuildInfo {
+                version: "0.2.1", dev: false, usage_available: false, arch: "x86_64"
+                exe: "/Applications/Monodrive.app/Contents/MacOS/monodrive"
+            }))
+            .Settings { ask: .IndexStatus } => std.bytes.of_str("null")
             _ => fail .Said("unexpected ask")
         }
     }

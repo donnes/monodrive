@@ -8,19 +8,29 @@
 mod platform;
 
 use crate::os_ext::CommandExt as _;
+#[cfg(feature = "rules")]
+pub use platform::install;
+#[cfg(unix)]
+pub use platform::install_downloaded;
 #[cfg(windows)]
 pub use platform::install_self;
-pub use platform::{install, installed_app, restart_into};
+pub use platform::{installed_app, restart_into};
+#[cfg(feature = "rules")]
 use semver::Version;
 #[cfg(feature = "rules")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "rules")]
 use std::fs::File;
+#[cfg(feature = "rules")]
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
+#[cfg(feature = "rules")]
+use std::process::{Child, Stdio};
 
 /// The curl the system ships: in /usr/bin on macOS and Linux, and in
 /// Windows' System32, which is on its PATH, since Windows 10.
+#[cfg(feature = "rules")]
 pub(crate) const CURL: &str = if cfg!(windows) {
     "curl.exe"
 } else {
@@ -76,55 +86,20 @@ pub struct Change {
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "rules", derive(Serialize))]
+#[cfg(feature = "rules")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Release {
-    #[cfg_attr(feature = "rules", serde(serialize_with = "crate::wire::display"))]
+    #[serde(serialize_with = "crate::wire::display")]
     pub version: Version,
     /// When it was published, as RFC 3339.
-    #[cfg(feature = "rules")]
     pub published: String,
-    #[cfg(feature = "rules")]
     pub notes: Notes,
     /// Its page on GitHub.
-    #[cfg(feature = "rules")]
     pub page: String,
     /// This platform's download: the disk image or the tarball.
     pub download: String,
     /// The download's bytes, which its progress counts up to.
     pub size: u64,
-}
-
-impl Release {
-    /// Constructs a release handle for `install` from Blood's parsed metadata.
-    pub fn for_download(version: &str, download: String, size: u64) -> Result<Self, String> {
-        let version = Version::parse(version).map_err(|e| e.to_string())?;
-        Ok(Self {
-            version,
-            #[cfg(feature = "rules")]
-            published: String::new(),
-            #[cfg(feature = "rules")]
-            notes: Notes::default(),
-            #[cfg(feature = "rules")]
-            page: String::new(),
-            download,
-            size,
-        })
-    }
-}
-
-/// Fetches an HTTPS URL (or its response headers when `head` is true) through curl.
-pub fn fetch_url(url: &str, head: bool, accept: Option<&str>) -> Result<String, String> {
-    let mut curl = fetch();
-    if head {
-        curl.arg("--head");
-    }
-    if let Some(accept) = accept {
-        curl.args(["--header", &format!("Accept: {accept}")]);
-    }
-    curl.arg(url);
-    let bytes = run(&mut curl)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A release as GitHub lists it.
@@ -181,6 +156,7 @@ fn detailed() -> Result<Vec<Listed>, String> {
     serde_json::from_slice(&listed).map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "rules")]
 fn fetch() -> Command {
     let mut curl = Command::new(CURL);
     curl.args(["--fail", "--silent", "--show-error", "--location"]);
@@ -369,6 +345,7 @@ pub fn saved_channel() -> Channel {
 
 /// Saves the download to `to`. curl writes it to a pipe, so the bytes can be
 /// counted as they arrive.
+#[cfg(feature = "rules")]
 fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let mut curl = Command::new(CURL)
         .args(["--fail", "--silent", "--show-error", "--location"])
@@ -404,6 +381,7 @@ fn download(release: &Release, to: &Path, mut progress: impl FnMut(f32)) -> Resu
 
 /// Writes what `child` prints to `to`, telling `arrived` the bytes so far
 /// after each read.
+#[cfg(feature = "rules")]
 fn save(child: &mut Child, to: &Path, mut arrived: impl FnMut(u64)) -> Result<(), String> {
     let mut output = child.stdout.take().ok_or("curl printed nothing.")?;
     let mut file = File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;

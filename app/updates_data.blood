@@ -50,10 +50,18 @@ fn format_releases(releases: Vec<core.UpdateRelease>, now_ns: i64) -> Vec<Releas
     move out
 }
 
-fn check_updates(channel: str) -> UpdatesEvent needs { core.Core, std.sys.Clock } fails { core.Failure } {
+priv fn cached_installed_app(memory: std.sync.Mutex<LaneMemory>) -> Option<str> needs { core.Core } fails { core.Failure } {
+    let cached = memory.with { m => m.updates_app.clone() }
+    if cached is .Some(found) { return move found }
+    let found = core.installed_app()?
+    memory.with { mut m => m.updates_app = .Some(found.clone()) }
+    move found
+}
+
+fn check_updates(memory: std.sync.Mutex<LaneMemory>, channel: str) -> UpdatesEvent needs { core.Core, std.sys.Clock } fails { core.Failure } {
     let info = core.build_info()?
-    let can_update = core.installed_app()?
-    if !can_update {
+    let app = cached_installed_app(memory)?
+    if app.is_none() {
         return .Checked {
             can_update: false
             cant_reason: cant_update_for(std.os.target(), info.dev)
@@ -66,8 +74,8 @@ fn check_updates(channel: str) -> UpdatesEvent needs { core.Core, std.sys.Clock 
     try {
         let found = core.pending_updates(ch)?
         if !found.is_empty() {
-            let first = found[0]
-            core.remember_update(first.version, first.download, first.size)?
+            let first = found[0].clone()
+            memory.with { mut m => m.updates_pending = .Some(move first) }
         }
         let now_ns = std.sys.Clock.wall().ns
         .Checked {
@@ -89,21 +97,33 @@ fn check_updates(channel: str) -> UpdatesEvent needs { core.Core, std.sys.Clock 
     }
 }
 
-fn install_update() -> UpdatesEvent needs { core.Core } fails { core.Failure } {
+fn install_update(memory: std.sync.Mutex<LaneMemory>, say: |move Event| -> ()) -> UpdatesEvent needs { core.Core } fails { core.Failure } {
     let info = core.build_info()?
+    let (pending, app): (Option<core.UpdateRelease>, Option<str>) = memory.with { m =>
+        (m.updates_pending.clone(), m.updates_app.clone().unwrap_or(.None))
+    }
+    let (Some(release), Some(app_path)) = (pending, app) else {
+        return .Failed { error: cant_update_for(std.os.target(), info.dev) }
+    }
     try {
-        if core.install_update()? {
-            .Installed
-        } else {
-            .Failed { error: cant_update_for(std.os.target(), info.dev) }
-        }
+        let support = core.support_dir()?
+        let work = std.path.join(support, "Updates")
+        let file = std.path.join(work, if std.os.target() is .MacOs { "Monodrive.dmg" } else { "Monodrive.tar.gz" })
+        core.download_update(release.download, file, release.size) { fraction =>
+            say(.Updates { event: .Progress { fraction } })
+        }?
+        let published = if std.os.target() is .MacOs { "" } else { core.fetch_url("${release.download}.sha256", false, .None)? }
+        let restart = core.install_downloaded(file, published, release.version, app_path)?
+        memory.with { mut m => m.updates_restart = move restart }
+        .Installed
     } catch {
         core.Failure.Said(error) => .Failed { error: move error }
         core.Failure.Cancelled => fail core.Failure.Cancelled
     }
 }
 
-fn restart_update() -> UpdatesEvent needs { core.Core } fails { core.Failure } {
-    core.relaunch_update()?
+fn restart_update(memory: std.sync.Mutex<LaneMemory>) -> UpdatesEvent needs { core.Core } fails { core.Failure } {
+    let path = memory.with { m => m.updates_restart.clone() }
+    core.relaunch(path)?
     .Restarting
 }

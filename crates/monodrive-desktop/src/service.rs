@@ -210,17 +210,9 @@ pub(crate) enum OpenKind {
 }
 
 #[derive(Serialize)]
-pub(crate) enum UpdateProgress {
-    Progress { fraction: f32 },
-}
-
-#[derive(Serialize)]
 pub(crate) enum Event {
     Pages {
         event: PagesEvent,
-    },
-    Updates {
-        event: UpdateProgress,
     },
     Onboarding {
         event: onboarding::Event,

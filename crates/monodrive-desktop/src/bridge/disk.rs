@@ -1,10 +1,10 @@
 //! What rules in Blood read off the disk, many paths at a time.
 
-use super::{Answer, json};
-use monodrive_core::{cloud, disk, paths, sizes};
+use super::{Answer, Run, json};
+use monodrive_core::{agents, cloud, disk, paths, sizes};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::{self, Read as _},
+    io::{self, Read as _, Write as _},
     os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -75,6 +75,14 @@ pub(super) enum Ask {
     },
     /// Replaces `path` with `text` under the file's lock, even if it didn't read.
     OverwriteShared { path: PathBuf, text: String },
+    /// Writes carried bytes (`Ask::Carry`) to `path` (truncating or appending).
+    WriteBytes { path: PathBuf, append: bool },
+    /// Whether each TOML text has `key` in `table`.
+    TomlHave {
+        texts: Vec<String>,
+        table: String,
+        key: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -324,7 +332,7 @@ fn each<T: Serialize>(paths: &[PathBuf], look: impl Fn(&Path) -> T) -> Answer {
 }
 
 impl Ask {
-    pub(super) fn answer(self) -> Answer {
+    pub(super) fn answer(self, run: &Run) -> Answer {
         match self {
             Self::Folders { dirs } => each(&dirs, |dir| {
                 disk::folders_in(dir)
@@ -399,6 +407,28 @@ impl Ask {
                 disk::overwrite_shared(&path, text.as_bytes())?;
                 json(&true)
             }
+            Self::WriteBytes { path, append } => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(append)
+                    .truncate(!append)
+                    .open(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                file.write_all(run.bytes)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                json(&true)
+            }
+            Self::TomlHave { texts, table, key } => json(
+                &texts
+                    .iter()
+                    .map(|text| agents::toml_has(text, &table, &key))
+                    .collect::<Vec<_>>(),
+            ),
         }
     }
 }

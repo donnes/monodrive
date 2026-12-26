@@ -43,14 +43,32 @@ pub fn usage_body(u: UsageEvent) -> str {
     })
 }
 
+priv fn post_usage_curl(url: str, body: str) needs { Core } fails { Failure } {
+    let args: Vec<str> = [
+        "--disable", "--fail", "--silent", "--show-error", "--proto", "=https"
+        "--max-time", "10", "--header", "Content-Type: application/json", "--data-binary"
+        body.clone(), url.clone()
+    ]
+    let (_, err, status) = proc_output(ProcSpec { program: "/usr/bin/curl", args })?
+    if status is .Exited { code: 0 } { return }
+    fail .Said(utf8_lossy(err.view_of()).trim().clone())
+}
+
 /// Sends an anonymous usage event if this build has a PostHog key and `id` is set.
 pub fn send_usage(id: str, event: str) needs { Core } fails { Failure } {
     if id == "" { return }
-    let .Some(cfg) = usage_config()? else { return }
     let info = build_info()?
+    let .Some(key) = info.usage_key else { return }
+    let .Some(host) = info.usage_host else { return }
+    let (os, os_version) = if std.os.target() is .MacOs {
+        ("macOS", info.os_version.clone())
+    } else {
+        let rel = (texts(["/proc/sys/kernel/osrelease"])?[0] ?? "").trim().clone()
+        ("Linux", move rel)
+    }
     let body = usage_body(UsageEvent {
-        key: cfg.key, id: id.clone(), event: event.clone()
-        version: info.version, os: cfg.os, os_version: cfg.os_version
+        key, id: id.clone(), event: event.clone()
+        version: info.version, os, os_version
     })
-    post_usage("${cfg.host}/i/v0/e/", body)?
+    let _ = try post_usage_curl("$host/i/v0/e/", body)
 }

@@ -238,7 +238,9 @@ pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, 
     let replies = std.sync.Channel.unbounded<Reply>()
     defer std.sync.Channel.release(move replies)
     scope {
-        let lane = fork { work_lane(desk, requests, replies) }
+        let memory = std.sync.Mutex.new(LaneMemory {})
+        defer { let _ = std.sync.Mutex.into_inner(move memory) }
+        let lane = fork { work_lane(desk, memory, requests, replies) }
         let status = bench_folder(cfg, desk, requests, replies)
         std.sync.Channel.close(requests)
         lane.join_ok()

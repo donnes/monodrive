@@ -116,13 +116,22 @@ priv fn queue(desk: u64, lane: std.sync.Sink<Request>, request: Request) -> bool
     lane.try_send(request.clone()) is .Ok(_)
 }
 
-fn work_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls, std.sys.Clock } {
+/// What the lanes share across requests: the updates they found, and whether
+/// this run was counted.
+struct LaneMemory {
+    updates_app: Option<Option<str>> = .None
+    updates_pending: Option<core.UpdateRelease> = .None
+    updates_restart: Option<str> = .None
+    usage_sent: bool = false
+}
+
+fn work_lane(desk: u64, memory: std.sync.Mutex<LaneMemory>, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls, std.sys.Clock } {
     let remotes = core.Remotes.new()
     loop {
         let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
         let id = request.id
         provide { core.Native(desk, id) } {
-            let last = answer_with(request.task, mut remotes) { move event =>
+            let last = answer_with(memory, request.task, mut remotes) { move event =>
                 let to = if event.for_all() { 0u64 } else { id }
                 post(desk, replies, to, move event)
             }
@@ -134,14 +143,15 @@ fn work_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.C
 
 /// Like `work_lane`, forwarding settings updates and dialog/clipboard results
 /// to the LocalSend actor task.
-fn work_lane_ls(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, move to_localsend: std.sync.Sink<LocalSendActorMsg>) needs { core.Calls, std.sys.Clock } {
+fn work_lane_ls(desk: u64, memory: std.sync.Mutex<LaneMemory>, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, move to_localsend: std.sync.Sink<LocalSendActorMsg>) needs { core.Calls, std.sys.Clock } {
+    let remotes = core.Remotes.new()
     loop {
         let request = try { requests.recv()? } catch { std.sync.ChannelClosed => break }
         let id = request.id
         provide { core.Native(desk, id) } {
             let last = match request.task {
                 .Settings { settings } => {
-                    let res = answer(.Settings { settings: settings.clone() }) { move event =>
+                    let res = answer_with(memory, .Settings { settings: settings.clone() }, mut remotes) { move event =>
                         let to = if event.for_all() { 0u64 } else { id }
                         post(desk, replies, to, move event)
                     }
@@ -153,7 +163,7 @@ fn work_lane_ls(desk: u64, requests: std.sync.Channel<Request>, replies: std.syn
                     move res
                 }
                 .LocalSend { task } => answer_localsend_launcher(task, to_localsend)
-                other => answer(other) { move event =>
+                other => answer_with(memory, other, mut remotes) { move event =>
                     let to = if event.for_all() { 0u64 } else { id }
                     post(desk, replies, to, move event)
                 }
@@ -226,13 +236,15 @@ priv fn Event.for_all(event: Event) -> bool {
 
 /// Answers one request, with `say` for what it has to show before it's done.
 fn answer(task: Task, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
+    let memory = std.sync.Mutex.new(LaneMemory {})
+    defer { let _ = std.sync.Mutex.into_inner(move memory) }
     let remotes = core.Remotes.new()
-    let ev = answer_with(task, mut remotes, say)
+    let ev = answer_with(memory, task, mut remotes, say)
     remotes.close_all()
     move ev
 }
 
-fn answer_with(task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
+fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -> Event needs { core.Core, std.sys.Clock } {
     try {
         match task {
             .Pages { task: page } => match page {
@@ -277,8 +289,8 @@ fn answer_with(task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -
             .Agents => .Agents { agents: list_agents()? }
             .ConfigureAgent { name, add } => .Agents { agents: configure_agent(name, add)? }
             .Usage { task: u } => match u {
-                .Launch => .Usage { event: usage_launch()? }
-                .Set { on } => .Usage { event: usage_set(on)? }
+                .Launch => .Usage { event: usage_launch(memory)? }
+                .Set { on } => .Usage { event: usage_set(memory, on)? }
             }
             .Onboarding { task: ob } => match ob {
                 .CheckAccess => .Onboarding { event: check_access()? }
@@ -288,9 +300,9 @@ fn answer_with(task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -
                 .IndexStatus => .Onboarding { event: read_index_status()? }
             }
             .Updates { task: up } => match up {
-                .Check { channel } => .Updates { event: check_updates(channel)? }
-                .Install => .Updates { event: install_update()? }
-                .Restart => .Updates { event: restart_update()? }
+                .Check { channel } => .Updates { event: check_updates(memory, channel)? }
+                .Install => .Updates { event: install_update(memory, say)? }
+                .Restart => .Updates { event: restart_update(memory)? }
                 .OpenUrl { url } => { core.open_url(url)?; .Done }
             }
             .List { browse } => list_page(browse)?

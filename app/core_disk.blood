@@ -29,6 +29,8 @@ pub enum DiskAsk {
     SharedStrict { path: str }
     Replace { path: str, @std.Json(raw: true) was: str, text: str }
     OverwriteShared { path: str, text: str }
+    WriteBytes { path: str, append: bool }
+    TomlHave { texts: Vec<str>, table: str, key: str }
 }
 
 /// What a path leads to.
@@ -226,6 +228,17 @@ pub fn change_shared_strict<R>(path: str, change: |Option<str>| -> SharedEdit<R>
 /// Replaces `path` under its shared lock even when the existing file doesn't read.
 pub fn overwrite_shared(path: str, text: str) needs { Core } fails { Failure } {
     let _: bool = disk(.OverwriteShared { path: path.clone(), text: text.clone() })?
+}
+
+/// Writes raw bytes to `path` (truncating when `!append`, appending when `append`).
+pub fn write_bytes(path: str, move bytes: Vec<u8>, append: bool) needs { Core } fails { Failure } {
+    let ask = std.json.encode(Ask.Disk { ask: .WriteBytes { path: path.clone(), append } })
+    let _: bool = read(.Carry { ask, bytes: move bytes })?
+}
+
+/// Whether each TOML text has `key` in `table`. One that doesn't read has nothing.
+pub fn toml_have(texts: Vec<str>, table: str, key: str) -> Vec<bool> needs { Core } fails { Failure } {
+    disk(.TomlHave { texts: texts.clone(), table: table.clone(), key: key.clone() })?
 }
 
 /// Whether `path` is `folder` or in it.

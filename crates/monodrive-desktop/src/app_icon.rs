@@ -1,7 +1,7 @@
 //! Shows the chosen icon in the Dock and the app switcher, and on the bundle in
 //! Finder.
 
-use crate::settings::{Settings, app_icon_png, bundled_icon};
+use crate::settings::{Settings, app_icon_png};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
@@ -10,9 +10,18 @@ use std::path::{Path, PathBuf};
 
 /// The icon `settings` choose; none for the one the app was built with.
 pub(crate) fn chosen(settings: &Settings) -> Option<String> {
+    let bundled = if monodrive_core::VERSION.contains("-blood") {
+        Some("blood")
+    } else if monodrive_core::DEV {
+        None
+    } else if monodrive_core::VERSION.contains("-nightly") {
+        Some("nightly")
+    } else {
+        Some("classic")
+    };
     settings
         .get::<Option<String>>("app_icon")
-        .filter(|icon| Some(icon.as_str()) != bundled_icon())
+        .filter(|icon| Some(icon.as_str()) != bundled)
 }
 
 /// Shows `icon`, or the bundle's own. At `launch`, the bundle is written only

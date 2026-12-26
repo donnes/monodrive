@@ -1008,26 +1008,27 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         localsend: for_localsend.sink()
         edits: for_edits.sink(), edit_renders: for_edit_renders.sink(), media: for_media.sink()
     }
+    let memory = std.sync.Mutex.new(LaneMemory {})
     scope {
-        let analysis = fork { work_lane(desk, for_analysis, replies) }
-        let scans = fork { work_lane(desk, for_scans, replies) }
-        let names = fork { work_lane(desk, for_names, replies) }
-        let plans = fork { work_lane(desk, for_plans, replies) }
-        let folders = fork { work_lane(desk, for_folders, replies) }
-        let shares = fork { work_lane(desk, for_shares, replies) }
-        let places = fork { work_lane(desk, for_places, replies) }
-        let searches = fork { work_lane(desk, for_searches, replies) }
-        let servers = fork { work_lane(desk, for_servers, replies) }
-        let clouds = fork { work_lane(desk, for_clouds, replies) }
-        let saves = fork { work_lane_ls(desk, for_saves, replies, move for_localsend.sink()) }
-        let changes = fork { work_lane(desk, for_changes, replies) }
-        let previews = fork { work_lane(desk, for_previews, replies) }
-        let updates = fork { work_lane(desk, for_updates, replies) }
-        let launcher = fork { work_lane_ls(desk, for_launcher, replies, move for_localsend.sink()) }
+        let analysis = fork { work_lane(desk, memory, for_analysis, replies) }
+        let scans = fork { work_lane(desk, memory, for_scans, replies) }
+        let names = fork { work_lane(desk, memory, for_names, replies) }
+        let plans = fork { work_lane(desk, memory, for_plans, replies) }
+        let folders = fork { work_lane(desk, memory, for_folders, replies) }
+        let shares = fork { work_lane(desk, memory, for_shares, replies) }
+        let places = fork { work_lane(desk, memory, for_places, replies) }
+        let searches = fork { work_lane(desk, memory, for_searches, replies) }
+        let servers = fork { work_lane(desk, memory, for_servers, replies) }
+        let clouds = fork { work_lane(desk, memory, for_clouds, replies) }
+        let saves = fork { work_lane_ls(desk, memory, for_saves, replies, move for_localsend.sink()) }
+        let changes = fork { work_lane(desk, memory, for_changes, replies) }
+        let previews = fork { work_lane(desk, memory, for_previews, replies) }
+        let updates = fork { work_lane(desk, memory, for_updates, replies) }
+        let launcher = fork { work_lane_ls(desk, memory, for_launcher, replies, move for_localsend.sink()) }
         let ls_actor = fork { run_localsend_actor(desk, for_localsend, replies) }
         let ls_pump = fork { pump_localsend_events(desk, move for_localsend.sink()) }
-        let edits = fork { work_lane(desk, for_edits, replies) }
-        let edit_renders = fork { work_lane(desk, for_edit_renders, replies) }
+        let edits = fork { work_lane(desk, memory, for_edits, replies) }
+        let edit_renders = fork { work_lane(desk, memory, for_edit_renders, replies) }
         let media = fork { work_media_lane(desk, for_media, replies) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
         let _ = lanes.localsend.try_send(.Shutdown)
@@ -1056,6 +1057,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         edits.join_ok()
         edit_renders.join_ok()
     }
+    let _ = std.sync.Mutex.into_inner(move memory)
     std.sync.Channel.release(move for_analysis)
     std.sync.Channel.release(move for_scans)
     std.sync.Channel.release(move for_names)

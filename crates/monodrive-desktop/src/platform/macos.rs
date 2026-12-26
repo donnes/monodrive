@@ -58,7 +58,11 @@ pub(crate) fn relaunch(target: Option<&Path>) -> Result<(), String> {
         Some(path) => path.to_path_buf(),
         None => {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            crate::onboarding::app_of(&exe)
+            exe.ancestors()
+                .skip(1)
+                .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+                .unwrap_or(&exe)
+                .to_path_buf()
         }
     };
     let pid = std::process::id();

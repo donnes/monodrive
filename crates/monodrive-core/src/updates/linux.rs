@@ -3,7 +3,9 @@
 //! renamed over the installed binary, so a running copy keeps the one it
 //! started from.
 
-use super::{Release, clear, download, run};
+#[cfg(feature = "rules")]
+use super::{Release, download};
+use super::{clear, run};
 use semver::Version;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,10 +45,24 @@ pub fn restart_into(app: &Path) -> Option<PathBuf> {
     Some(app.to_path_buf())
 }
 
+/// Installs a tarball Blood already downloaded and whose checksum it fetched.
+pub fn install_downloaded(
+    tarball: &Path,
+    published: &str,
+    version: &str,
+    app: &Path,
+) -> Result<(), String> {
+    let version = Version::parse(version).map_err(|e| e.to_string())?;
+    let work = tarball.parent().ok_or("The download has no folder.")?;
+    let result = put_in_place(tarball, published, &version, app);
+    result.and(clear(work))
+}
+
 /// Downloads `release` and renames it over the binary at `app`, which takes
 /// effect on the next launch. Nothing changes unless every check passes.
 /// `progress` hears how much of the download has arrived, from 0 to 1.
 /// Blocks on the network and the disk, so call it off the UI thread.
+#[cfg(feature = "rules")]
 pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
     let work = crate::support_dir()
         .ok_or("HOME isn't set.")?
@@ -57,6 +73,7 @@ pub fn install(release: &Release, app: &Path, progress: impl FnMut(f32)) -> Resu
     result.and(clear(&work))
 }
 
+#[cfg(feature = "rules")]
 fn replace(
     release: &Release,
     work: &Path,
