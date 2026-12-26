@@ -302,7 +302,7 @@ pub fn portal_version_in_env(env: LinuxEnv) -> Option<(u64, u64, u64)> needs { C
         if exe.is_some() { break }
     }
     let bin = exe ?? { return .None }
-    let out = linux_run(bin, ["--version"], .None, false)?
+    let out = linux_run(bin, ["--version"], .None, .Read)?
     if out.error.is_some() { return .None }
     portal_version_in(out.stdout)
 }
@@ -491,7 +491,7 @@ pub fn portal_reconcile_in(env: LinuxEnv, support_dir: str, is_default: bool, ex
 }
 
 pub fn portal_restart() needs { Core } fails { Failure } {
-    let _ = linux_run("systemctl", ["--user", "try-restart", "xdg-desktop-portal.service"], .None, false)?
+    let _ = linux_run("systemctl", ["--user", "try-restart", "xdg-desktop-portal.service"], .None, .Read)?
 }
 
 // ---------------------------------------------------------------------------

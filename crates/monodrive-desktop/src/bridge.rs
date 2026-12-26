@@ -402,6 +402,10 @@ extern "C" fn monodrive_core_begin(desk_id: u64, run: u64) {
 
 #[unsafe(no_mangle)]
 extern "C" fn monodrive_core_end(desk_id: u64, run: u64) {
+    // Every request of the app's own is 0, and one may still be underway.
+    if run == 0 {
+        return;
+    }
     if let Some(desk) = desk(desk_id) {
         lock(&desk.runs).remove(&run);
         lock(&desk.scans).remove(&run);

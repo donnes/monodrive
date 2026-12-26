@@ -603,7 +603,7 @@ pub fn linux_with_wm_class_in(env: LinuxEnv, wm_class: str) -> Option<App> needs
 pub fn linux_open_with(files: Vec<str>, app: str) needs { Core } fails { Failure } {
     let args: Vec<str> = ["launch", app.clone()]
     for f in files { args.push(f.clone()) }
-    let out = linux_run("gio", args, .None, false)?
+    let out = linux_run("gio", args, .None, .Quiet)?
     if out.error is .Some(e) { fail .Said("$app: couldn't run gio: $e") }
     if !out.ok { fail .Said("$app: it couldn't be opened.") }
 }
@@ -619,7 +619,7 @@ pub fn linux_make_default_in(env: LinuxEnv, app: str, like: str) needs { Core } 
     let types = db.types_of(like, file_is_dir(like)?)
     if types.is_empty() { fail .Said("$like: its type isn't known") }
     let mime = types[0].clone()
-    let out = linux_run("xdg-mime", ["default", id.clone(), mime.clone()], .None, false)?
+    let out = linux_run("xdg-mime", ["default", id.clone(), mime.clone()], .None, .Read)?
     if out.error is .Some(e) { fail .Said("$app: couldn't run xdg-mime: $e") }
     if !out.ok { fail .Said("$app: ${out.stderr.trim()}") }
     let after = linux_entries(env)?

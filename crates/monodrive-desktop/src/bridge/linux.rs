@@ -22,6 +22,14 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, Deserialize)]
+pub(super) enum RunHow {
+    Read,
+    /// Waits for it to end, without its output.
+    Quiet,
+    Detached,
+}
+
 #[derive(Deserialize)]
 pub(super) enum Ask {
     /// Values of environment variables, in the same order.
@@ -82,13 +90,12 @@ pub(super) enum Ask {
     RefusePlaceholders {
         paths: Vec<PathBuf>,
     },
-    /// Runs `program` with `args`, optionally detached with null stdio.
+    /// Runs `program` with `args`.
     Run {
         program: String,
         args: Vec<String>,
         cwd: Option<PathBuf>,
-        #[serde(default)]
-        detach: bool,
+        how: RunHow,
     },
     /// Reads a file's raw bytes as lossy UTF-8 (e.g. `/proc/self/mountinfo`).
     ReadLossy {
@@ -383,14 +390,16 @@ fn read_entries(dir: &Path) -> Option<Vec<String>> {
     )
 }
 
-fn run_command(program: &str, args: &[String], cwd: Option<&Path>, detach: bool) -> RunOut {
+fn run_command(program: &str, args: &[String], cwd: Option<&Path>, how: RunHow) -> RunOut {
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    if detach {
+    if !matches!(how, RunHow::Read) {
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    if matches!(how, RunHow::Detached) {
         return match cmd.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
@@ -692,8 +701,8 @@ impl Ask {
                 program,
                 args,
                 cwd,
-                detach,
-            } => json(&run_command(&program, &args, cwd.as_deref(), detach)),
+                how,
+            } => json(&run_command(&program, &args, cwd.as_deref(), how)),
             Self::ReadLossy { path } => json(
                 &std::fs::read(&path)
                     .ok()

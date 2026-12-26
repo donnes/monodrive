@@ -177,7 +177,7 @@ pub fn omarchy_corners() -> Option<u32> needs { Core } fails { Failure } {
 
 pub fn omarchy_font() -> Option<str> needs { Core } fails { Failure } {
     if !(std.os.target() is .Linux) { return .None }
-    let out = linux_run("fc-match", ["monospace", "-f", "%{family}"], .None, false)?
+    let out = linux_run("fc-match", ["monospace", "-f", "%{family}"], .None, .Read)?
     if !out.ok { return .None }
     let comma = out.stdout.find(",") ?? out.stdout.len()
     let family = out.stdout[..comma].trim()

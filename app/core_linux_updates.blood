@@ -37,7 +37,7 @@ priv fn first_word(text: str) -> str {
 }
 
 priv fn run_update_tool(program: str, args: Vec<str>) -> str needs { Core } fails { Failure } {
-    let out = linux_run(program, args, .None, false)?
+    let out = linux_run(program, args, .None, .Read)?
     if out.ok { return move out.stdout }
     if out.error is .Some(err) { fail .Said(err.clone()) }
     fail .Said(out.stderr.trim().clone())

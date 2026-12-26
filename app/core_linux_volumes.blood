@@ -424,7 +424,7 @@ pub fn udisks_reason(stderr: str) -> str {
 }
 
 priv fn run_unmount_cmd(mount_path: str, program: str, args: Vec<str>) needs { Core } fails { Failure } {
-    let out = linux_run(program, args, .None, false)?
+    let out = linux_run(program, args, .None, .Read)?
     if out.error is .Some(e) { fail .Said("$mount_path: couldn't run $program: $e") }
     if !out.ok { fail .Said("$mount_path: ${udisks_reason(out.stderr)}") }
 }

@@ -1,5 +1,10 @@
 namespace monodrive.core
 
+/// What becomes of a program's output. An app that `gio launch` starts keeps the
+/// output it had, so reading that would wait until the app quits.
+@derive(std.Json, Copy)
+pub enum RunHow { Read, Quiet, Detached }
+
 @derive(std.Json)
 pub enum LinuxAsk {
     Env { keys: Vec<str> }
@@ -20,7 +25,7 @@ pub enum LinuxAsk {
     RenameStamp { from: str, to: str, stamp: monodrive.owner.Stamp }
     Absolute { paths: Vec<str> }
     RefusePlaceholders { paths: Vec<str> }
-    Run { program: str, args: Vec<str>, cwd: Option<str> = .None, detach: bool = false }
+    Run { program: str, args: Vec<str>, cwd: Option<str> = .None, how: RunHow = .Read }
     ReadLossy { path: str }
     StatVfs { paths: Vec<str> }
     RenderIconFiles { paths: Vec<str>, pixels: u64 }
@@ -272,8 +277,8 @@ pub fn linux_refuse_placeholders(paths: Vec<str>) needs { Core } fails { Failure
     let _ = Core.ask(.Linux { ask: .RefusePlaceholders { paths: paths.clone() } })?
 }
 
-pub fn linux_run(program: str, args: Vec<str>, cwd: Option<str>, detach: bool) -> RunOut needs { Core } fails { Failure } {
-    linux_read(.Run { program: program.clone(), args: args.clone(), cwd: cwd.clone(), detach })?
+pub fn linux_run(program: str, args: Vec<str>, cwd: Option<str>, how: RunHow) -> RunOut needs { Core } fails { Failure } {
+    linux_read(.Run { program: program.clone(), args: args.clone(), cwd: cwd.clone(), how })?
 }
 
 pub fn linux_read_lossy(path: str) -> Option<str> needs { Core } fails { Failure } {

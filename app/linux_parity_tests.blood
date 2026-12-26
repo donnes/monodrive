@@ -54,7 +54,7 @@ priv layer EnvCore(desk: u64, run: u64, env: core.LinuxEnv, extra: Vec<core.Pair
             }
             return std.bytes.of_str(std.json.encode(out))
         }
-        if ask is .Linux { ask: .Run { program, args, cwd, detach } } {
+        if ask is .Linux { ask: .Run { program, args, cwd, how } } {
             let env_args: Vec<str> = ["-i"]
             if env.home is .Some(v) { env_args.push("HOME=$v") }
             if env.xdg_data_home is .Some(v) { env_args.push("XDG_DATA_HOME=$v") }
@@ -67,7 +67,7 @@ priv layer EnvCore(desk: u64, run: u64, env: core.LinuxEnv, extra: Vec<core.Pair
             for p in extra { if p.b is .Some(v) { env_args.push("${p.a}=$v") } }
             env_args.push(program.clone())
             for a in args { env_args.push(a.clone()) }
-            return core.native(desk, run, .Linux { ask: .Run { program: "/usr/bin/env", args: move env_args, cwd: cwd.clone(), detach } })?
+            return core.native(desk, run, .Linux { ask: .Run { program: "/usr/bin/env", args: move env_args, cwd: cwd.clone(), how } })?
         }
         core.native(desk, run, ask)?
     }

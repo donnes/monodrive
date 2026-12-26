@@ -105,3 +105,35 @@ test "a dialog wears the desktop's theme, alone or beside windows that already h
     a.add(Location { path: "/work" })
     assert a.windows.len() == 3 && a.windows[1].omarchy.is_some() && a.windows[2].omarchy.is_some()
 }
+
+test "another app's dialog opens a window, beside others and alone" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        for alone in [false, true] {
+            let a = App { windows: [browser(1, "/", "/home", Settings {})], waiting: alone, started: true }
+            a.apply(Reply { id: 0, event: .PortalAsk { raw: core.RawPortalAsk { id: 9, kind: "open", title: "Attach" } } })
+            let asked = std.mem.take(mut a.windows[0].outbox)
+            for request in asked { a.apply(lane_reply(desk, request)) }
+            assert a.windows[a.windows.len() - 1].picker is .Some(d) && d.title == "Attach" && !a.waiting
+        }
+    }
+}
+
+test "an app opened with a file doesn't hold up the next one" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("md-quiet-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let gate = "${tmp.path()}/gate"
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { core.Native(desk, 1) } {
+            let out = core.linux_run("sh", ["-c", "mkfifo \"$$0\"; cat \"$$0\" & exit 3", gate.clone()], .None, .Quiet)?
+            assert !out.ok && out.code == .Some(3)
+        }
+        std.sys.write_text(gate, "")?
+    }
+}

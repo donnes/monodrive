@@ -168,7 +168,7 @@ priv fn consider_icon_file(path: str, mut found: Map<str, Pair<u64, str>>) {
 /// Resolves the chosen icon theme name from gsettings, KDE config, and GTK config.
 pub fn chosen_icon_theme(env: LinuxEnv, allow_gsettings: bool) -> str needs { Core } fails { Failure } {
     let gnome: Option<str> = if allow_gsettings {
-        let out = linux_run("gsettings", ["get", "org.gnome.desktop.interface", "icon-theme"], .None, false)?
+        let out = linux_run("gsettings", ["get", "org.gnome.desktop.interface", "icon-theme"], .None, .Read)?
         if out.ok {
             let raw = out.stdout.trim()
             let s = 0u64

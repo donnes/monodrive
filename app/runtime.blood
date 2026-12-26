@@ -234,7 +234,7 @@ fn App.apply(mut app: App, move reply: Reply) {
                 if !app.windows.is_empty() { let _ = app.windows[0].send(.SettingsOp { op: .ReadOmarchy }) }
             }
             .PortalAsk { raw } => {
-                if !app.windows.is_empty() { let _ = app.windows[0].send(.DecodePicker { raw: move raw }) }
+                app.windows[0].outbox.push(Request { id: 0, task: .DecodePicker { raw: move raw } })
             }
             .Picker { dialog } => {
                 let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
@@ -1098,7 +1098,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     0
 }
 
-priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: Lanes, replies: std.sync.Channel<Reply>) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio } {
+priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: Lanes, replies: std.sync.Channel<Reply>) -> u8 needs { Native, core.Calls, ui.WindowHost, std.sys.Stdio, std.sys.Clock } {
     if desktop.desk == 0 || !lanes.send(Request { id: 0, task: .Start { folder: folder.clone(), chooser } }) {
         std.sys.Stdio.eprintln("monodrive: couldn’t start desktop services")
         return 1
@@ -1115,6 +1115,8 @@ priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: La
         if reply.event is .Failed { error } { std.sys.Stdio.eprintln(error); return 1 }
         app.apply(move reply)
         if app.quit { return 0 }
+        let asked = std.mem.take(mut app.windows[0].outbox)
+        for request in asked { app.apply(lane_reply(desktop.desk, request)) }
     }
     let _ = lanes.localsend.try_send(.FollowSettings {
         settings: app.windows[0].prefs.clone(), home: app.windows[0].home.clone()

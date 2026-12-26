@@ -97,10 +97,10 @@ pub fn linux_existing_dir(path: str) -> str needs { Core } fails { Failure } {
 
 /// Opens a URL with `xdg-open`, falling back to `gio open`.
 pub fn linux_open_url(url: str) needs { Core } fails { Failure } {
-    let out = linux_run("xdg-open", [url.clone()], .None, true)?
+    let out = linux_run("xdg-open", [url.clone()], .None, .Detached)?
     if out.ok { return }
     if out.not_found {
-        let gio = linux_run("gio", ["open", url.clone()], .None, true)?
+        let gio = linux_run("gio", ["open", url.clone()], .None, .Detached)?
         if gio.ok { return }
         fail .Said("$url: couldn't run xdg-open or gio: ${gio.error ?? ""}")
     }
@@ -110,10 +110,10 @@ pub fn linux_open_url(url: str) needs { Core } fails { Failure } {
 /// Opens `path` with the desktop's default handler (`xdg-open`, fallback `gio open`).
 pub fn linux_open_path(path: str) needs { Core } fails { Failure } {
     let abs = linux_existing_path(path)?
-    let out = linux_run("xdg-open", [abs.clone()], .None, true)?
+    let out = linux_run("xdg-open", [abs.clone()], .None, .Detached)?
     if out.ok { return }
     if out.not_found {
-        let gio = linux_run("gio", ["open", abs.clone()], .None, true)?
+        let gio = linux_run("gio", ["open", abs.clone()], .None, .Detached)?
         if gio.ok { return }
         fail .Said("$abs: couldn't run xdg-open or gio: ${gio.error ?? ""}")
     }
@@ -136,7 +136,7 @@ pub fn linux_terminal_args(program: str, folder: str) -> Vec<str> {
 pub fn linux_open_terminal(folder: str, chosen: Option<str>) needs { Core } fails { Failure } {
     let abs = linux_existing_dir(folder)?
     if chosen is .Some(id) && id != "" && id != "system" {
-        let out = linux_run(id, linux_terminal_args(id, abs), .Some(abs.clone()), true)?
+        let out = linux_run(id, linux_terminal_args(id, abs), .Some(abs.clone()), .Detached)?
         if !out.ok { fail .Said("$id couldn't start: ${out.error ?? ""}") }
         return
     }
@@ -147,7 +147,7 @@ pub fn linux_open_terminal(folder: str, chosen: Option<str>) needs { Core } fail
         candidates.push(fb.clone())
     }
     for program in candidates {
-        let out = linux_run(program, linux_terminal_args(program, abs), .Some(abs.clone()), true)?
+        let out = linux_run(program, linux_terminal_args(program, abs), .Some(abs.clone()), .Detached)?
         if out.ok { return }
         if out.not_found { continue }
         fail .Said("$program couldn't start: ${out.error ?? ""}")
@@ -202,7 +202,7 @@ pub fn linux_relaunch(target: Option<str>) needs { Core } fails { Failure } {
     let exe = if target is .Some(t) { t.clone() } else { linux_current_exe()? }
     let pid: u64 = linux_read(.Pid)?
     let script = "while kill -0 \"$$1\" 2>/dev/null; do sleep 0.1; done; exec \"$$2\""
-    let out = linux_run("/bin/sh", ["-c", script, "monodrive-relaunch", "$pid", exe], .None, true)?
+    let out = linux_run("/bin/sh", ["-c", script, "monodrive-relaunch", "$pid", exe], .None, .Detached)?
     if !out.ok { fail .Said("couldn't relaunch Monodrive: ${out.error ?? ""}") }
 }
 
@@ -247,7 +247,7 @@ pub fn linux_choose_paths(files: bool, directories: bool, multiple: bool, prompt
     let zargs: Vec<str> = ["--file-selection", "--separator=\n", "--ok-label", prompt.clone()]
     if dir_only { zargs.push("--directory") }
     if multiple { zargs.push("--multiple") }
-    let z = linux_run("zenity", zargs, .None, false)?
+    let z = linux_run("zenity", zargs, .None, .Read)?
     if z.error.is_none() {
         if !z.ok { return .None }
         let out: Vec<str> = []
@@ -262,7 +262,7 @@ pub fn linux_choose_paths(files: bool, directories: bool, multiple: bool, prompt
         kargs.push("--getopenfilename")
         if multiple { kargs.push("--multiple"); kargs.push("--separate-output") }
     }
-    let k = linux_run("kdialog", kargs, .None, false)?
+    let k = linux_run("kdialog", kargs, .None, .Read)?
     if k.error.is_none() {
         if !k.ok { return .None }
         let out: Vec<str> = []
