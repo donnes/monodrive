@@ -119,6 +119,19 @@ test "video planning: upright, framed, ffmpeg args, ffprobe parsing, and validat
     assert parse_ffprobe_duration("N/A") == .None
 }
 
+/// Writes a grey BMP whose pixels `shade` gives, from the bottom row up.
+priv fn write_picture(path: str, width: u64, height: u64, shade: |u64, u64| -> u8) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let row = (width * 3 + 3) / 4 * 4
+    let out: Vec<u8> = [66u8, 77u8]
+    for n in [54 + row * height, 0, 54, 40, width, height, 1 + 24 * 65536, 0, row * height, 2835, 2835, 0, 0] {
+        for shift in 0..4u64 { out.push(((n >> (8 * shift)) % 256).to_u8()) }
+    }
+    for y in 0..height {
+        for x in 0..row { out.push(if x < width * 3 { shade(x / 3, y) } else { 0u8 }) }
+    }
+    std.sys.Fs.write(path, out)?
+}
+
 test "picture rendering, flattening, odd filenames, error paths, and video frame/filmstrip" {
     provide { std.sys.Host, core.Calls } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "md-edit-")?
@@ -129,21 +142,17 @@ test "picture rendering, flattening, odd filenames, error paths, and video frame
         core.Calls.begin(desk, 1)
         defer core.Calls.end(desk, 1)
 
-        let sh = std.sys.command("ffmpeg")
-        for a in ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=white:s=100x60", "-frames:v", "1", "$dir/a.png"] {
-            std.sys.arg(mut sh, a)
-        }
-        let _ = std.sys.Process.run(sh)?
+        write_picture("$dir/a.bmp", 100, 60) { _, _ => 255u8 }?
 
         provide { core.Native(desk, 1) } {
-            let opened = edit_open("$dir/a.png")?
+            let opened = edit_open("$dir/a.bmp")?
             assert opened is .Opened { width: 100, height: 60, .. }
 
             let steps: Vec<EditStep> = [
                 .Redact { rect: EditRect { x: 0.0, y: 0.0, width: 20.0, height: 60.0 }, rotation: 0.0 }
                 .Rotate { quarter_turns: 1 }
             ]
-            let (rw, rh, rgba) = edit_render_picture("$dir/a.png", steps.view_of(), 0)?
+            let (rw, rh, rgba) = edit_render_picture("$dir/a.bmp", steps.view_of(), 0)?
             assert rw == 60 && rh == 100
             let top_px = (5 * 60 + 30) * 4
             assert rgba[top_px] == 0 && rgba[top_px + 1] == 0 && rgba[top_px + 2] == 0
@@ -151,12 +160,13 @@ test "picture rendering, flattening, odd filenames, error paths, and video frame
             assert rgba[bot_px] == 255 && rgba[bot_px + 1] == 255 && rgba[bot_px + 2] == 255
 
             let empty_steps: Vec<EditStep> = []
-            let (sw, sh2, _) = edit_render_picture("$dir/a.png", empty_steps.view_of(), 40)?
+            let (sw, sh2, _) = edit_render_picture("$dir/a.bmp", empty_steps.view_of(), 40)?
             assert sw == 40 && sh2 == 24
 
             for odd in ["my photo.png", "art 🎨.jpg", "quote\"'name.bmp", "line\nbreak.tiff", "web.webp"] {
+                if odd.ends_with(".webp") && std.os.target() is .MacOs { continue }
                 let dest = "$dir/$odd"
-                edit_flatten_picture("$dir/a.png", steps.view_of(), dest)?
+                edit_flatten_picture("$dir/a.bmp", steps.view_of(), dest)?
                 assert std.sys.Fs.exists(dest)?
             }
 
@@ -165,12 +175,12 @@ test "picture rendering, flattening, odd filenames, error paths, and video frame
             std.sys.write_text("$dir/empty.png", "")?
             assert (try edit_render_picture("$dir/empty.png", empty_steps.view_of(), 0)) is .Err(core.Failure.Said(why)) && why.contains("can't be read as a picture")
             let bad_crop1: Vec<EditStep> = [.Crop { rect: EditRect { x: 0.0, y: 0.0, width: 0.5, height: 10.0 } }]
-            assert (try edit_render_picture("$dir/a.png", bad_crop1.view_of(), 0))
+            assert (try edit_render_picture("$dir/a.bmp", bad_crop1.view_of(), 0))
                 is .Err(core.Failure.Said(why)) && why == "A crop needs some width and height."
             let bad_crop2: Vec<EditStep> = [.Crop { rect: EditRect { x: 200.0, y: 0.0, width: 10.0, height: 10.0 } }]
-            assert (try edit_render_picture("$dir/a.png", bad_crop2.view_of(), 0))
+            assert (try edit_render_picture("$dir/a.bmp", bad_crop2.view_of(), 0))
                 is .Err(core.Failure.Said(why)) && why == "That crop is outside the picture."
-            assert (try edit_flatten_picture("$dir/a.png", empty_steps.view_of(), "$dir/out.gif"))
+            assert (try edit_flatten_picture("$dir/a.bmp", empty_steps.view_of(), "$dir/out.gif"))
                 is .Err(core.Failure.Said(why)) && why.contains("Pictures can't be saved as")
 
             // Video fixture: open, freeze frame (rotated), filmstrip, and ffmpeg export.
@@ -280,6 +290,8 @@ priv fn send_media_req(desk: u64, reqs: std.sync.Channel<Request>, reps: std.syn
 }
 
 test "live media lane opens, polls, seeks, mutes, and closes a real mpv player" {
+    // AVPlayer answers on the main thread, whose run loop a test doesn't have.
+    if std.os.target() is .MacOs { return }
     provide { std.sys.Host, std.tasks.PoolTasks, core.Calls } {
         let cwd = std.sys.Fs.resolve("..")?
         let fixture = "$cwd/crates/monodrive-core/tests/fixtures/rotated.mp4"
@@ -372,16 +384,11 @@ test "edge cases: no permission, empty points, huge coordinates, and determinist
         core.Calls.begin(desk, 1)
         defer core.Calls.end(desk, 1)
 
-        // Generate a deterministic 200x150 test PNG in the temp dir.
-        let src = "$dir/src.png"
-        let gen = std.sys.command("ffmpeg")
-        for a in ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=200x150:duration=0.1", "-frames:v", "1", src.clone()] {
-            std.sys.arg(mut gen, a)
-        }
-        let _ = std.sys.Process.run(gen)?
+        let src = "$dir/src.bmp"
+        write_picture(src, 200, 150) { x, y => ((x + y * 2) % 256).to_u8() }?
 
         // Unreadable file (chmod 000) fails cleanly; restore mode before temp dir cleanup.
-        let locked = "$dir/locked.png"
+        let locked = "$dir/locked.bmp"
         std.sys.Fs.write(locked, std.sys.Fs.read(src)?)?
         let ch0 = std.sys.command("chmod")
         for a in ["000", locked.clone()] { std.sys.arg(mut ch0, a) }
@@ -412,8 +419,9 @@ test "edge cases: no permission, empty points, huge coordinates, and determinist
             // Non-UTF-8 replacement path flagged by core.whole.
             assert !core.whole("/tmp/bad\u{FFFD}.png")
 
-            // Deterministic byte-for-byte repeatability across all 5 supported output formats.
+            // Deterministic byte-for-byte repeatability across the formats this system writes; macOS has no WebP encoder.
             for ext in ["png", "jpg", "bmp", "tiff", "webp"] {
+                if ext == "webp" && std.os.target() is .MacOs { continue }
                 let a = "$dir/out_a.$ext"
                 let b = "$dir/out_b.$ext"
                 edit_flatten_picture(src, all_marks.view_of(), a)?
