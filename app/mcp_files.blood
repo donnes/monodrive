@@ -302,7 +302,12 @@ fn run_list_dir(mut session: McpSession, args: ListDirArgs) -> ToolReply needs {
         let order = Order { by: std.Name.name(args.sort), descending: args.descending, folders_first: args.folders_first }
         core.session_list(args.path, args.show_hidden, order, page.offset, page.limit)?
     }
-    let next: Option<str> = if listed.more { .Some("${page.offset.saturating_add(listed.items.len())}") } else { .None }
+    listing_reply(listed, page.offset)
+}
+
+/// How a page of a folder that starts at `offset` reads.
+fn listing_reply(listed: core.ListedPage, offset: u64) -> ToolReply {
+    let next: Option<str> = if listed.more { .Some("${offset.saturating_add(listed.items.len())}") } else { .None }
     let text = ""
     let items = Vec.with_capacity<ItemSaid>(listed.items.len())
     for item in listed.items {
@@ -427,7 +432,7 @@ priv fn server_said(entry: core.ServerEntry) -> AboutSaid {
     }
 }
 
-priv fn server_text(entry: core.ServerEntry) -> str {
+fn server_text(entry: core.ServerEntry) -> str {
     let out = "${entry.path}${mark(entry.kind)}\n"
     if entry.kind == .File { out.push("size: ${entry.size} bytes\n") }
     if entry.modified > 0 { out.push("modified: ${utc_text(entry.modified.to_i64())}\n") }

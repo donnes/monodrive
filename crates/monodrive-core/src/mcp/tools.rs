@@ -2,27 +2,17 @@
 //! whose `Call` decodes its arguments, calls one service and replies.
 
 mod changes;
-#[cfg(feature = "rules")]
 mod commands;
 mod edits;
-#[cfg(feature = "rules")]
 mod files;
-#[cfg(feature = "rules")]
 mod git;
 mod jobs;
-#[cfg(feature = "rules")]
 mod localsend;
-#[cfg(feature = "rules")]
 mod names;
-#[cfg(feature = "rules")]
 mod overview;
-#[cfg(feature = "rules")]
 mod places;
-#[cfg(feature = "rules")]
 mod searches;
-#[cfg(feature = "rules")]
 mod space;
-#[cfg(feature = "rules")]
 mod updates;
 
 use super::contract::{Code, Hints, Profile, Reply, ToolError, input_schema, output_schema};
@@ -160,17 +150,14 @@ pub(super) fn answer(answered: Result<Answer, ToolError>) -> Value {
     }
 }
 
-#[cfg(feature = "rules")]
 const fn default_limit() -> usize {
     50
 }
 
-#[cfg(feature = "rules")]
 const fn scan_timeout() -> u64 {
     30
 }
 
-#[cfg(feature = "rules")]
 const fn short_timeout() -> u64 {
     10
 }
@@ -179,7 +166,6 @@ use Profile::{All, Core};
 
 pub const TOOLS: &[Tool] = &[
     // Core: find and read.
-    #[cfg(feature = "rules")]
     tool::<files::FindFiles>(
         "find_files",
         Core,
@@ -190,7 +176,6 @@ pub const TOOLS: &[Tool] = &[
         in:~/Work, globs such as src/**/*.ts, and !node_modules/. Repeated kind: and ext: widen; \
         other filters narrow. Best matches first.",
     ),
-    #[cfg(feature = "rules")]
     tool::<files::Grep>(
         "grep",
         Core,
@@ -199,7 +184,6 @@ pub const TOOLS: &[Tool] = &[
         (where a name is defined). path limits it to a folder, filters picks files in find_files \
         syntax. Prints path:line: text, at most 5 lines a file.",
     ),
-    #[cfg(feature = "rules")]
     tool::<files::ListDir>(
         "list_dir",
         Core,
@@ -210,7 +194,6 @@ pub const TOOLS: &[Tool] = &[
         cloud placeholders. Names sort as people read them; sort by modified or size with \
         descending: true for newest or largest first.",
     ),
-    #[cfg(feature = "rules")]
     tool::<files::Stat>(
         "stat",
         Core,
@@ -219,7 +202,6 @@ pub const TOOLS: &[Tool] = &[
         target, and whether a cloud item is downloaded. Works on id:/path too. A folder's size comes \
         from folder_size.",
     ),
-    #[cfg(feature = "rules")]
     tool::<files::ReadFile>(
         "read_file",
         Core,
@@ -227,7 +209,6 @@ pub const TOOLS: &[Tool] = &[
         "Read part of a text file, on this Mac or a saved server (id:/path): limit bytes from \
         offset, 64 KB by default, 1 MB at most. Says so for binary files.",
     ),
-    #[cfg(feature = "rules")]
     tool::<files::Thumbnail>(
         "thumbnail",
         Core,
@@ -236,7 +217,6 @@ pub const TOOLS: &[Tool] = &[
         Finder uses. side is the longer edge, 16 to 1024 pixels. Refuses cloud placeholders; .avi, \
         .mkv and .webm fail.",
     ),
-    #[cfg(feature = "rules")]
     tool::<files::IndexStatus>(
         "index_status",
         Core,
@@ -244,7 +224,6 @@ pub const TOOLS: &[Tool] = &[
         "Whether the index is ready, how far its first build has got, and whether it can see the \
         whole disk. Never starts indexing.",
     ),
-    #[cfg(feature = "rules")]
     tool::<space::FolderSize>(
         "folder_size",
         Core,
@@ -253,7 +232,6 @@ pub const TOOLS: &[Tool] = &[
         placeholders at their size without downloading them. Stops at timeout_seconds with partial: \
         true.",
     ),
-    #[cfg(feature = "rules")]
     tool::<overview::Overview>(
         "overview",
         Core,
@@ -262,7 +240,6 @@ pub const TOOLS: &[Tool] = &[
         the window's Overview shows them. Measures known folders until timeout_seconds and never \
         walks the whole disk. Scan a drive with storage_scan; clean up with trash.",
     ),
-    #[cfg(feature = "rules")]
     tool::<space::StorageScan>(
         "storage_scan",
         Core,
@@ -271,7 +248,6 @@ pub const TOOLS: &[Tool] = &[
         most. on_disk is the blocks files take; unshared is what trashing them frees once the Trash \
         is emptied. Stops at timeout_seconds with partial: true.",
     ),
-    #[cfg(feature = "rules")]
     tool::<space::Duplicates>(
         "duplicates",
         Core,
@@ -368,7 +344,6 @@ pub const TOOLS: &[Tool] = &[
         more than one item at its top. Refuses paths leading out, encrypted entries and zip bombs. \
         list_dir shows what it holds.",
     ),
-    #[cfg(feature = "rules")]
     tool::<space::CleanupDuplicates>(
         "cleanup_duplicates",
         Core,
@@ -433,7 +408,6 @@ pub const TOOLS: &[Tool] = &[
         rotate re-encode and can take minutes. Writes `name edited.ext` beside it unless replace, \
         which trashes the original and takes its name. Undo reverses either. .mkv and .webm fail.",
     ),
-    #[cfg(feature = "rules")]
     tool::<names::Organize>(
         "organize",
         All,
@@ -442,7 +416,6 @@ pub const TOOLS: &[Tool] = &[
         name start, then kind. Folders, links and hidden files stay. dry_run: true with path shows \
         the plan and a token; confirm: token runs exactly it as one change undo reverses.",
     ),
-    #[cfg(feature = "rules")]
     tool::<names::SuggestNames>(
         "suggest_names",
         All,
@@ -452,7 +425,6 @@ pub const TOOLS: &[Tool] = &[
         names rule.",
     ),
     // All: places and servers.
-    #[cfg(feature = "rules")]
     tool::<places::ListPlaces>(
         "list_places",
         All,
@@ -461,7 +433,6 @@ pub const TOOLS: &[Tool] = &[
         with iCloud Drive's free space, and the saved servers: smb:// addresses and SSH servers by \
         id. Reads no contents and connects to no server.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::Pin>(
         "pin",
         All,
@@ -469,14 +440,12 @@ pub const TOOLS: &[Tool] = &[
         "Add a folder to the sidebar's favorites, or move one there to position at (0 is first). \
         Changes no files.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::Unpin>(
         "unpin",
         All,
         Hints::CHANGE.idempotent(),
         "Remove a folder from the sidebar's favorites. The folder stays.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::Eject>(
         "eject",
         All,
@@ -485,7 +454,6 @@ pub const TOOLS: &[Tool] = &[
         internal disk's volume on Linux, one a Monodrive job is using, and one the system says \
         is busy; never forces.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::Connect>(
         "connect",
         All,
@@ -494,7 +462,6 @@ pub const TOOLS: &[Tool] = &[
         sftp://host/folder address saves an SSH server once it connects, browsed as id:/path. Uses \
         credentials macOS and ssh already have; takes no password.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::Disconnect>(
         "disconnect",
         All,
@@ -502,7 +469,6 @@ pub const TOOLS: &[Tool] = &[
         "Unmount an smb:// share, or end this session's connection to an SSH server by id. Never \
         forces.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::AddServer>(
         "add_server",
         All,
@@ -510,7 +476,6 @@ pub const TOOLS: &[Tool] = &[
         "Save an SSH server to browse as id:/path: a host, user@host or an alias in the user's ssh \
         config. Doesn't connect. A server that needs a password reports auth_required.",
     ),
-    #[cfg(feature = "rules")]
     tool::<places::ForgetServer>(
         "forget_server",
         All,
@@ -519,14 +484,12 @@ pub const TOOLS: &[Tool] = &[
         the server changes.",
     ),
     // All: saved searches.
-    #[cfg(feature = "rules")]
     tool::<searches::ListSearches>(
         "list_searches",
         All,
         Hints::READ,
         "The sidebar's saved searches, in order. Runs none of them.",
     ),
-    #[cfg(feature = "rules")]
     tool::<searches::SaveSearch>(
         "save_search",
         All,
@@ -534,14 +497,12 @@ pub const TOOLS: &[Tool] = &[
         "Save a search in find_files syntax to the sidebar without running it. A taken name is \
         replaced; at moves it (0 is first).",
     ),
-    #[cfg(feature = "rules")]
     tool::<searches::RenameSearch>(
         "rename_search",
         All,
         Hints::CHANGE,
         "Rename a saved search.",
     ),
-    #[cfg(feature = "rules")]
     tool::<searches::RemoveSearch>(
         "remove_search",
         All,
@@ -549,7 +510,6 @@ pub const TOOLS: &[Tool] = &[
         "Remove a saved search from the sidebar. Changes no files.",
     ),
     // All: Git.
-    #[cfg(feature = "rules")]
     tool::<git::ListWorktrees>(
         "list_worktrees",
         All,
@@ -559,7 +519,6 @@ pub const TOOLS: &[Tool] = &[
         index, and every registered one. Prunable is Git's view, never a sign a folder is safe to \
         delete. Fetches nothing.",
     ),
-    #[cfg(feature = "rules")]
     tool::<git::WorktreeStatus>(
         "worktree_status",
         All,
@@ -567,7 +526,6 @@ pub const TOOLS: &[Tool] = &[
         "One worktree's branch, HEAD and upstream, ahead and behind when fetched, and how many paths \
         are staged, unstaged, conflicted and untracked. Fetches nothing and takes no locks.",
     ),
-    #[cfg(feature = "rules")]
     tool::<git::RemoveWorktree>(
         "remove_worktree",
         All,
@@ -579,21 +537,18 @@ pub const TOOLS: &[Tool] = &[
         token and moves nothing; dry_run: true always does. confirm: token removes it. Pass repo \
         when the folder is gone.",
     ),
-    #[cfg(feature = "rules")]
     tool::<git::ListRepos>(
         "list_repos",
         All,
         Hints::READ,
         "The Git repositories registered in Monodrive, marked when unavailable.",
     ),
-    #[cfg(feature = "rules")]
     tool::<git::RegisterRepo>(
         "register_repo",
         All,
         Hints::ADD.idempotent(),
         "Register the Git repository path is in. Changes nothing in it.",
     ),
-    #[cfg(feature = "rules")]
     tool::<git::ForgetRepo>(
         "forget_repo",
         All,
@@ -602,7 +557,6 @@ pub const TOOLS: &[Tool] = &[
         untouched.",
     ),
     // All: saved commands and the app.
-    #[cfg(feature = "rules")]
     tool::<commands::ListCommands>(
         "list_commands",
         All,
@@ -610,7 +564,6 @@ pub const TOOLS: &[Tool] = &[
         "The commands the user saved in Monodrive: name, program and arguments, what they run on and \
         where. Only the user saves commands.",
     ),
-    #[cfg(feature = "rules")]
     tool::<commands::RunCommand>(
         "run_command",
         All,
@@ -620,7 +573,6 @@ pub const TOOLS: &[Tool] = &[
         token; confirm: token runs exactly that. Not undoable.",
     ),
     // All: LocalSend.
-    #[cfg(feature = "rules")]
     tool::<localsend::LocalsendDevices>(
         "localsend_devices",
         All,
@@ -629,7 +581,6 @@ pub const TOOLS: &[Tool] = &[
         Listens for wait_seconds and asks this Mac's Wi-Fi and Ethernet subnets; never announces \
         this Mac.",
     ),
-    #[cfg(feature = "rules")]
     tool::<localsend::LocalsendSend>(
         "localsend_send",
         All,
@@ -639,7 +590,6 @@ pub const TOOLS: &[Tool] = &[
         5 minutes. LocalSend can take files from its favorites \
         without asking anyone, so send only what the user asked to, to the device they named.",
     ),
-    #[cfg(feature = "rules")]
     tool::<updates::CheckUpdates>(
         "check_updates",
         All,
@@ -650,7 +600,6 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 /// A size in a disk's terms, as the space tools report it.
-#[cfg(feature = "rules")]
 pub(super) fn bytes(n: u64) -> String {
     let n = n as f64;
     match n {

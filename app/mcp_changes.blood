@@ -244,7 +244,7 @@ fn run_rename(mut session: McpSession, args: RenameArgs) -> ToolReply needs { co
         (.None, .Some(r)) => r.clone()
         _ => fail ToolError.new(.InvalidArgument, "Give name or rule, not both.")
     }
-    let paths = core.settled(core.local_paths(args.paths, "rename with a rule")?)?
+    let paths = core.local_paths(args.paths, "rename with a rule")?
     if !args.dry_run {
         return session.submit_change(.RenameMany { paths, rule, preview: .None, skip_problems: args.skip_problems }, args.request_id)?
     }

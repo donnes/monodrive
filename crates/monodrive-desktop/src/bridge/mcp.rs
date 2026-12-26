@@ -1,11 +1,8 @@
-//! What Blood's MCP server asks for: session state, owner submissions,
-//! remote operations and edits, over one session that lasts as long as the desk.
+//! What Blood's MCP server asks for, over one session that lasts as long as the
+//! desk.
 
-use super::{Answer, Run, json, lock};
-use monodrive_core::{
-    mcp::{Session, ToolError, local},
-    ops, places,
-};
+use super::{Answer, Run, files::Session, json, lock};
+use monodrive_core::{ops, places};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -21,8 +18,6 @@ pub(super) enum Ask {
     Paths,
     /// Starts the session.
     Open { paths: Paths },
-    /// The local files `paths` name, for `tool`, which works on no others.
-    Local { paths: Vec<String>, tool: String },
     /// A name nobody can guess.
     NewToken,
     /// Arms a journal watcher before reading jobs.
@@ -31,11 +26,6 @@ pub(super) enum Ask {
     WaitJournal { wait_ms: u64 },
     /// Whether copying each `(from, into)` pair shares blocks.
     Clones { pairs: Vec<(PathBuf, PathBuf)> },
-    /// The paths the session's index finds by name, in fsearch's own
-    /// language, or `None` when no tool has started one.
-    Find { name: String, limit: usize },
-    /// Searches the session's index, starting it on first use.
-    SearchIndex { query: String, limit: usize },
     /// Why `line` isn't JSON.
     Misread { line: String },
 }
@@ -74,49 +64,6 @@ impl Paths {
         };
         ops::Client::new(paths, self.owner.clone())
     }
-
-    fn open(self) -> Session {
-        Session::new(self.client(), self.store)
-    }
-}
-
-/// What a tool in Blood goes on with, or the error it replies with.
-#[derive(Serialize)]
-pub(super) enum Tried<T> {
-    Done { value: T },
-    Refused { error: ToolError },
-}
-
-impl<T> From<Result<T, ToolError>> for Tried<T> {
-    fn from(result: Result<T, ToolError>) -> Self {
-        match result {
-            Ok(value) => Self::Done { value },
-            Err(error) => Self::Refused { error },
-        }
-    }
-}
-
-pub(super) fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
-    json(&Tried::from(done))
-}
-
-#[derive(Serialize)]
-struct SearchHit {
-    name: String,
-    path: String,
-}
-
-#[derive(Serialize)]
-struct SearchResult {
-    entries: Vec<SearchHit>,
-    error: Option<String>,
-}
-
-/// Runs `ask` over the session `Open` started.
-pub(super) fn with(run: &Run, ask: impl FnOnce(&mut Session) -> Answer) -> Answer {
-    ask(lock(&run.desk.session)
-        .as_mut()
-        .ok_or("No MCP session is open.")?)
 }
 
 impl Ask {
@@ -128,10 +75,9 @@ impl Ask {
             }
             Self::Open { paths } => {
                 *lock(&run.desk.client) = Some(paths.client());
-                *lock(&run.desk.session) = Some(paths.open());
+                *lock(&run.desk.session) = Some(Session::default());
                 json(&())
             }
-            Self::Local { paths, tool } => tried(local(&paths, &tool)),
             Self::NewToken => {
                 let unique = RandomState::new().hash_one(std::process::id());
                 json(&format!("{unique:016x}"))
@@ -169,30 +115,6 @@ impl Ask {
                     .map(|(from, into)| ops::clones(from, into))
                     .collect::<Vec<_>>(),
             ),
-            Self::Find { name, limit } => with(run, |session| {
-                let Some(index) = session.started_index() else {
-                    return json(&None::<()>);
-                };
-                let found = index.named(&name, limit)?;
-                let paths = found.iter().filter_map(|entry| entry.path.to_str());
-                json(&Some(paths.collect::<Vec<_>>()))
-            }),
-            Self::SearchIndex { query, limit } => with(run, |session| {
-                let result = match session.index_find(&query, limit) {
-                    Ok(entries) => SearchResult {
-                        entries: entries
-                            .into_iter()
-                            .map(|(name, path)| SearchHit { name, path })
-                            .collect(),
-                        error: None,
-                    },
-                    Err(error) => SearchResult {
-                        entries: Vec::new(),
-                        error: Some(error),
-                    },
-                };
-                json(&result)
-            }),
             Self::Misread { line } => {
                 let read = serde_json::from_str::<Value>(&line);
                 json(&read.err().map(|e| e.to_string()))

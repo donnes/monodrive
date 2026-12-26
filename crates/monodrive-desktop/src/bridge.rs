@@ -33,7 +33,6 @@ use crate::{
 use monodrive_core::{
     disk::Watch,
     entries::Entry,
-    mcp::Session,
     ops,
     servers::Cancel,
     sizes::{self, Sizes},
@@ -114,7 +113,7 @@ pub(crate) struct Desk {
     /// its changes.
     journal: Mutex<Option<(Watch, mpsc::Receiver<()>)>>,
     /// An agent's session, for a desk that serves MCP instead of windows.
-    session: Mutex<Option<Session>>,
+    session: Mutex<Option<files::Session>>,
     /// The operation owner, for a desk that serves its clients.
     owner: owner::State,
     /// Running child processes, keyed by id.
@@ -265,7 +264,7 @@ impl Desk {
     /// running: the agent's own in its session, the window's anywhere else.
     fn find(&self, words: &str, limit: usize) -> Option<Result<Vec<Entry>, String>> {
         match lock(&self.session).as_ref() {
-            Some(session) => Some(session.started_index()?.named(words, limit)),
+            Some(session) => Some(session.index()?.named(words, limit)),
             None => Some(self.gate.running()?.named(words, limit)),
         }
     }

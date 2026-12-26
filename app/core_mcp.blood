@@ -4,14 +4,10 @@ namespace monodrive.core
 pub enum McpAsk {
     Paths
     Open { paths: McpPaths }
-    Local { paths: Vec<str>, tool: str }
-    /// Hands over the change this request holds.
     NewToken
     WatchJournal
     WaitJournal { wait_ms: u64 }
     Clones { pairs: Vec<Pair<str, str>> }
-    Find { name: str, limit: u64 }
-    SearchIndex { query: str, limit: u64 }
     Misread { line: str }
 }
 
@@ -32,17 +28,6 @@ pub struct ToolListed {
     /// This platform has what the tool does.
     here: bool = true
     @std.Json(raw: true) entry: str = "{}"
-}
-
-/// What a tool goes on with, or the error it replies with.
-@derive(std.Json)
-pub enum Tried<T> { Done { value: T }, Refused { error: monodrive.ToolError } }
-
-pub fn settled<T>(move tried: Tried<T>) -> T fails { monodrive.ToolError } {
-    match move tried {
-        .Done { value } => move value
-        .Refused { error } => { fail move error }
-    }
 }
 
 @derive(std.Json, Copy, Eq)
@@ -68,11 +53,6 @@ pub fn mcp_paths() -> McpPaths needs { Core } fails { Failure } { mcp(.Paths)? }
 /// to the operation owner.
 pub fn open_session(paths: McpPaths) needs { Core } fails { Failure } { let _ = Core.ask(.Mcp { ask: .Open { paths: paths.clone() } })? }
 
-/// The local files `paths` name, for `tool`, which works on no others.
-pub fn local_paths(paths: Vec<str>, tool: str) -> Tried<Vec<str>> needs { Core } fails { Failure } {
-    mcp(.Local { paths: paths.clone(), tool: tool.clone() })?
-}
-
 /// A name nobody can guess, for one plan.
 pub fn new_token() -> str needs { Core } fails { Failure } { mcp(.NewToken)? }
 
@@ -85,16 +65,6 @@ pub fn session_wait_journal(wait_ms: u64) -> bool needs { Core } fails { Failure
 /// Whether copying each `(from, into)` pair shares blocks.
 pub fn session_clones(pairs: Vec<Pair<str, str>>) -> Vec<bool> needs { Core } fails { Failure } {
     mcp(.Clones { pairs: pairs.clone() })?
-}
-
-
-/// What the session's index finds by name, or `None` when no tool has started
-/// one.
-pub fn session_find(name: str, limit: u64) -> Option<Vec<str>> needs { Core } fails { Failure } { mcp(.Find { name: name.clone(), limit })? }
-
-/// Searches the session's index, starting it on first use.
-pub fn session_search_index(query: str, limit: u64) -> IndexResult needs { Core } fails { Failure } {
-    mcp(.SearchIndex { query: query.clone(), limit })?
 }
 
 /// Why `line` isn't JSON.

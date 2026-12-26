@@ -111,7 +111,7 @@ impl FileId {
     /// The item `meta` describes. On Windows metadata holds no file index,
     /// so the ids it gives only tell apart what its size and dates do too:
     /// `lookup` reads the real one.
-    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+    pub fn of(meta: &std::fs::Metadata) -> Self {
         Self {
             dev: meta.dev(),
             ino: meta.ino(),

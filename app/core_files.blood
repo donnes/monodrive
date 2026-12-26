@@ -2,14 +2,14 @@ namespace monodrive.core
 
 @derive(std.Json)
 pub enum FilesAsk {
-    Info { path: str }
+    Infos { paths: Vec<str> }
     Status
+    Start
+    Named { query: str, limit: u64 }
     Find { wanted: Wanted, limit: u64 }
     Grep { pattern: str, mode: monodrive.GrepMode, wanted: Wanted, caps: Caps }
     List { path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64 }
-    ArchiveAt { path: str }
-    Stat { paths: Vec<str> }
-    Read { path: str, offset: u64, limit: u64 }
+    Part { path: str, at: u64, most: u64 }
     Thumbnail { path: str, side: u64 }
 }
 
@@ -109,19 +109,91 @@ pub struct ServerEntry { path: str, kind: EntryKind, size: u64 = 0, modified: u6
 pub enum Statted { Local { info: Info }, Remote { entry: ServerEntry }, InArchive, Failed { error: monodrive.ToolError } }
 
 /// Where part of a file came from, and the file's whole length.
-@derive(std.Json)
 pub struct FilePart { path: str, size: u64 }
 
-/// What a tool's ask came to, or fails with the error its agent gets.
-priv fn tried<T: std.Json>(move ask: FilesAsk) -> T needs { Core } fails { Failure, monodrive.ToolError } {
-    let done: Tried<T> = read(.Files { ask: move ask })?
-    settled(move done)?
+/// What the system said about a path.
+@derive(std.Json)
+enum Looked { Found { info: Info }, Failed { why: str } }
+
+/// Rows of a folder on this computer.
+@derive(std.Json)
+priv struct FolderRows { items: Vec<ListedItem>, more: bool }
+
+/// Where a path an agent gave points.
+priv enum Where {
+    Local { path: str }
+    /// The archive, and the folder in it.
+    Archive { path: str, folder: str }
+}
+
+/// A service's answer, or what it said as the error an agent gets.
+priv fn found_out<T: std.Json>(move ask: FilesAsk) -> T needs { Core } fails { Failure, monodrive.ToolError } {
+    try { read(.Files { ask: move ask })? } catch {
+        Failure.Said(why) => fail monodrive.ToolError.from_service(why)
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+}
+
+/// The same for an ask that only fails when the index can't start.
+priv fn of_index<T: std.Json>(move ask: FilesAsk) -> T needs { Core } fails { Failure, monodrive.ToolError } {
+    try { read(.Files { ask: move ask })? } catch {
+        Failure.Said(why) => fail monodrive.ToolError.new(.IndexUnavailable, why)
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+}
+
+priv fn start_session_index() needs { Core } fails { Failure, monodrive.ToolError } { let _: Option<bool> = of_index(.Start)? }
+
+/// `path` with a leading `~` as the home folder.
+priv fn from_home(path: str) -> str needs { Core } fails { Failure } {
+    if path != "~" && !path.starts_with("~/") { return path.clone() }
+    if env_vars(["HOME"])?[0] is .Some(home) { "$home${path[1..]}" } else { path.clone() }
+}
+
+/// Where `given`, which names no server, points. One that isn't there but runs
+/// through an archive, such as a `.zip`, is inside it.
+priv fn locate(given: str) -> Where needs { Core } fails { Failure } {
+    let path = from_home(given)?
+    if !path.starts_with("/") || present([path.clone()])?[0] { return .Local { path } }
+    let names: Vec<str> = []
+    for name in path.split("/") { if name != "" && name != "." { names.push(name.clone()) } }
+    let above: Vec<str> = []
+    for n in 1..names.len() { above.push("/${std.text.join(names[..names.len() - n].to_vec(), "/")}") }
+    let kinds = symlink_kinds(above)?
+    for i in 0..above.len() {
+        if kinds[i].is_none() { continue }
+        if kinds[i] == .Some(.File) && monodrive.named_archive(above[i]) {
+            return .Archive { path: above[i].clone(), folder: std.text.join(names[names.len() - 1 - i..].to_vec(), "/") }
+        }
+        break
+    }
+    .Local { path }
+}
+
+/// The local files `paths` name, for `tool`, which works on no others.
+pub fn local_paths(paths: Vec<str>, tool: str) -> Vec<str> needs { Core } fails { Failure, monodrive.ToolError } {
+    let found: Vec<str> = []
+    for path in paths {
+        if monodrive.is_remote(path) {
+            fail monodrive.ToolError.new(.UnsupportedOnSource, "$tool works on ${remote_this_computer()}'s files, not a server's: $path").at(path)
+        }
+        match locate(path)? {
+            .Local { path: at } => found.push(at.clone())
+            .Archive { .. } => fail monodrive.ToolError.new(.UnsupportedOnSource, "$tool can't reach inside an archive: $path. archive_extract takes items out.").at(path)
+        }
+    }
+    found
 }
 
 /// What Get Info shows for `path`.
 pub fn info(path: str) -> Info needs { Core } fails { Failure } {
-    read(.Files { ask: .Info { path: path.clone() } })?
+    match infos([path.clone()])?[0] {
+        .Found { info } => info.clone()
+        .Failed { why } => fail Failure.Said(why.clone())
+    }
 }
+
+priv fn infos(paths: Vec<str>) -> Vec<Looked> needs { Core } fails { Failure } { read(.Files { ask: .Infos { paths: paths.clone() } })? }
 
 pub fn enrich_linux_info(mut info: Info, env: LinuxEnv, db: MimeDb, vols: Vec<Volume>) needs { Core } fails { Failure } {
     if info.kind_name == "" && info.kind != .Dir {
@@ -137,23 +209,50 @@ pub fn enrich_linux_info(mut info: Info, env: LinuxEnv, db: MimeDb, vols: Vec<Vo
 }
 
 /// Where the session's index is, without starting it.
-pub fn session_status() -> IndexStatus needs { Core } fails { Failure, monodrive.ToolError } { tried(.Status)? }
+pub fn session_status() -> IndexStatus needs { Core } fails { Failure, monodrive.ToolError } { of_index(.Status)? }
 
 /// What the session's index finds by name. Starts it.
 pub fn session_names(wanted: Wanted, limit: u64) -> Vec<FoundName> needs { Core } fails { Failure, monodrive.ToolError } {
-    tried(.Find { wanted: wanted.clone(), limit })?
+    start_session_index()?
+    found_out(.Find { wanted: wanted.clone(), limit })?
 }
 
 /// The files that have `pattern`, of those `wanted` picks. Starts the index.
 pub fn session_lines(pattern: str, mode: monodrive.GrepMode, wanted: Wanted, caps: Caps) -> FoundText needs { Core } fails { Failure, monodrive.ToolError } {
-    tried(.Grep { pattern: pattern.clone(), mode, wanted: wanted.clone(), caps })?
+    start_session_index()?
+    found_out(.Grep { pattern: pattern.clone(), mode, wanted: wanted.clone(), caps })?
 }
 
-/// A page of the folder at `path`, wherever an agent may name one.
-pub fn session_list(path: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64) -> ListedPage needs { Core, std.sys.Clock } fails { Failure, monodrive.ToolError } {
-    let inside: Option<Pair<str, str>> = read(.Files { ask: .ArchiveAt { path: path.clone() } })?
-    if inside is .Some(at) { return list_archive(at.a, at.b, offset, limit)? }
-    tried(.List { path: path.clone(), hidden, sort: sort.clone(), offset, limit })?
+/// What the session's index finds by name, in fsearch's own language, or `None`
+/// when no tool has started one.
+pub fn session_find(query: str, limit: u64) -> Option<Vec<IndexHit>> needs { Core } fails { Failure } {
+    read(.Files { ask: .Named { query: query.clone(), limit } })?
+}
+
+/// The same, starting the index.
+pub fn session_search_index(query: str, limit: u64) -> IndexResult needs { Core } fails { Failure } {
+    try {
+        start_session_index()?
+        IndexResult { entries: session_find(query, limit)?.unwrap_or([]) }
+    } catch {
+        monodrive.ToolError { message, .. } => IndexResult { error: .Some(message.clone()) }
+        Failure.Said(why) => IndexResult { error: .Some(why.clone()) }
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+}
+
+/// A page of the folder at `given`: on this computer, or inside an archive.
+pub fn session_list(given: str, hidden: bool, sort: monodrive.Order, offset: u64, limit: u64) -> ListedPage needs { Core, std.sys.Clock } fails { Failure, monodrive.ToolError } {
+    let path = match locate(given)? {
+        .Archive { path, folder } => return list_archive(path, folder, offset, limit)?
+        .Local { path } => path.clone()
+    }
+    if monodrive.named_archive(path) && kinds([path.clone()])?[0] == .Some(.File) { return list_archive(path, "", offset, limit)? }
+    let rows: FolderRows = try { read(.Files { ask: .List { path: path.clone(), hidden, sort: sort.clone(), offset, limit } })? } catch {
+        Failure.Said(why) => fail monodrive.ToolError.from_service(why).at(given)
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    ListedPage { path, items: rows.items, more: rows.more, short: .Nothing }
 }
 
 /// One folder of an archive, in the archive's order.
@@ -176,17 +275,42 @@ priv fn list_archive(path: str, folder: str, offset: u64, limit: u64) -> ListedP
     }
 }
 
-pub fn session_stat(paths: Vec<str>) -> Vec<Statted> needs { Core } fails { Failure } { read(.Files { ask: .Stat { paths: paths.clone() } })? }
+/// Each of `given`, none of them on a server.
+pub fn session_stat(given: Vec<str>) -> Vec<Statted> needs { Core } fails { Failure } {
+    let seen: Vec<Statted> = []
+    let paths: Vec<str> = []
+    for one in given {
+        match locate(one)? {
+            .Archive { .. } => seen.push(.InArchive)
+            .Local { path } => { seen.push(.Failed { error: monodrive.ToolError.new(.Failed, "") }); paths.push(path.clone()) }
+        }
+    }
+    let looked = infos(paths)?
+    let next = 0u64
+    for i in 0..seen.len() {
+        if seen[i] is .InArchive { continue }
+        seen[i] = match looked[next] {
+            .Found { info } => .Local { info: info.clone() }
+            .Failed { why } => .Failed { error: monodrive.ToolError.from_service(why) }
+        }
+        next += 1
+    }
+    seen
+}
 
 /// Up to `limit` bytes of a file from `offset`, or `None` for one inside an
 /// archive.
-pub fn session_read(path: str, offset: u64, limit: u64) -> Option<(FilePart, Vec<u8>)> needs { Core } fails { Failure, monodrive.ToolError } {
-    let answer = Core.ask(.Files { ask: .Read { path: path.clone(), offset, limit } })?
-    let reader = std.bytes.Reader.new(answer.view_of())
-    let head = reader.u64_le().unwrap_or(0)
-    let done: Tried<Option<FilePart>> = decoded(reader.take(head).get() ?? { fail Failure.Said(UNREADABLE) })?
-    let part = settled(move done)?.get() ?? { return .None }
-    .Some((move part, answer.view_of()[8 + head..].to_vec()))
+pub fn session_read(given: str, offset: u64, limit: u64) -> Option<(FilePart, Vec<u8>)> needs { Core } fails { Failure, monodrive.ToolError } {
+    let path = match locate(given)? {
+        .Archive { .. } => return .None
+        .Local { path } => path.clone()
+    }
+    let answer = try { Core.ask(.Files { ask: .Part { path: path.clone(), at: offset, most: std.num.min(limit, REMOTE_MOST_READ) } })? } catch {
+        Failure.Said(why) => fail monodrive.ToolError.from_service(why).at(given)
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    if answer.len() < 8 { fail Failure.Said(UNREADABLE) }
+    .Some((FilePart { path, size: std.bytes.load_u64_le(answer.view_of(), 0) }, answer.view_of()[8..].to_vec()))
 }
 
 /// A JPEG of what's at `path`, its longer edge up to `side` pixels.

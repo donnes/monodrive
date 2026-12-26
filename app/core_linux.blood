@@ -493,24 +493,19 @@ fn linux_finish(ask: Ask, move answer: Vec<u8>) -> Vec<u8> needs { Core } fails 
     match ask {
         .Owner { ask: .Shift { from, to: .Some(_), from_trash: true, .. } } => linux_forget_trashed(from)
         .Owner { ask: .Erase { listed, .. } } => linux_forget_trashed(listed)
-        .Files { ask: .Info { .. } } => {
-            let info: Info = decoded(answer.view_of())?
-            enrich_linux_info(mut info, read_linux_env()?, load_mime_db(read_linux_env()?)?, all_volumes()?)?
-            return std.bytes.of_str(std.json.encode(info))
-        }
-        .Files { ask: .Stat { .. } } => {
-            let seen: Vec<Statted> = decoded(answer.view_of())?
+        .Files { ask: .Infos { .. } } => {
+            let looked: Vec<Looked> = decoded(answer.view_of())?
             let env = read_linux_env()?
             let db = load_mime_db(env)?
             let volumes = all_volumes()?
-            for i in 0..seen.len() {
-                if seen[i] is .Local { info: own } {
+            for i in 0..looked.len() {
+                if looked[i] is .Found { info: own } {
                     let info = own.clone()
                     enrich_linux_info(mut info, env, db, volumes)?
-                    seen[i] = .Local { info: move info }
+                    looked[i] = .Found { info: move info }
                 }
             }
-            return std.bytes.of_str(std.json.encode(seen))
+            return std.bytes.of_str(std.json.encode(looked))
         }
         _ => {}
     }

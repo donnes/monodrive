@@ -13,6 +13,7 @@ pub mod hyprland;
 pub mod index;
 pub mod info;
 pub mod localsend;
+#[cfg(feature = "rules")]
 pub mod mcp;
 pub mod naming;
 #[cfg(target_os = "linux")]

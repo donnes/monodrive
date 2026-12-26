@@ -770,9 +770,9 @@ pub fn discover(env: Env) needs { Core } fails { Failure } {
 
 /// The folders the agent's index finds an item called `name` in.
 priv fn indexed(name: str) -> Option<Vec<str>> needs { Core } fails { Failure } {
-    let .Some(paths) = session_find(name, MAX_SEARCHED)? else { return .None }
+    let .Some(hits) = session_find(name, MAX_SEARCHED)? else { return .None }
     let folders: Vec<str> = []
-    for path in paths { if monodrive.path_name(path) == name { folders.push(std.path.parent(path) ?? "/") } }
+    for hit in hits { if hit.name == name { folders.push(std.path.parent(hit.path) ?? "/") } }
     .Some(move folders)
 }
 

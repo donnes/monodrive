@@ -2,34 +2,23 @@
 //! of jobs, changes and lists, and the schemas `tools/list` publishes.
 //! `docs/mcp.md` says which of these may change without a new version.
 
-#[cfg(feature = "rules")]
 use crate::Origin;
-#[cfg(feature = "rules")]
 use crate::entries;
-#[cfg(feature = "rules")]
 use crate::ops::{self, Done, Job};
-#[cfg(feature = "rules")]
 use crate::remote::RemoteError;
-#[cfg(feature = "rules")]
 use crate::user_commands::{Ended, Run, RunState};
-#[cfg(feature = "rules")]
 use schemars::JsonSchema;
-#[cfg(feature = "rules")]
 use schemars::generate::SchemaSettings;
 use serde::Serialize;
-#[cfg(feature = "rules")]
 use serde_json::{Value, json};
 use std::path::Path;
-#[cfg(feature = "rules")]
 use std::time::SystemTime;
 
 /// What `initialize` reports as `monodrive/contract`. It counts breaking
 /// changes, apart from the app's version.
-#[cfg(feature = "rules")]
 pub const VERSION: u32 = 1;
 
 /// Which tools `tools/list` offers.
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Profile {
     /// Finding, reading and changing files, and the jobs that do it.
@@ -39,7 +28,6 @@ pub enum Profile {
     All,
 }
 
-#[cfg(feature = "rules")]
 impl Profile {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -57,7 +45,6 @@ impl Profile {
 
 /// MCP's tool annotations: advice for clients. The operation owner is
 /// what enforces the Agents setting.
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hints {
     pub read_only: bool,
@@ -67,7 +54,6 @@ pub struct Hints {
     pub open_world: bool,
 }
 
-#[cfg(feature = "rules")]
 impl Hints {
     pub const READ: Hints = Hints {
         read_only: true,
@@ -116,8 +102,7 @@ impl Hints {
 
 /// Why a call failed, for an agent to decide whether to retry, fix its
 /// arguments or give up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "rules", derive(JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     InvalidArgument,
@@ -158,8 +143,7 @@ impl Code {
 }
 
 /// A failed call, as `structuredContent.error`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "rules", derive(JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ToolError {
     pub code: Code,
     /// What went wrong, as the service said it.
@@ -189,7 +173,6 @@ impl ToolError {
     }
 
     /// The reply's text: the message, then the code an agent acts on.
-    #[cfg(feature = "rules")]
     pub fn text(&self) -> String {
         let retry = if self.retryable { ", retryable" } else { "" };
         let message = self.message.trim_end();
@@ -234,18 +217,12 @@ impl From<String> for ToolError {
     }
 }
 
-/// The code a service's message has.
-pub fn code_of(message: &str) -> String {
-    ToolError::from(message).code.name()
-}
-
 impl From<&str> for ToolError {
     fn from(message: &str) -> Self {
         Self::from(message.to_owned())
     }
 }
 
-#[cfg(feature = "rules")]
 impl From<RemoteError> for ToolError {
     fn from(e: RemoteError) -> Self {
         let code = match &e {
@@ -283,7 +260,6 @@ impl From<std::io::Error> for ToolError {
 
 /// A tool's answer: the terse text a model reads, and the same as typed
 /// data for `structuredContent`.
-#[cfg(feature = "rules")]
 pub struct Reply<T> {
     pub text: String,
     pub data: T,
@@ -291,7 +267,6 @@ pub struct Reply<T> {
     pub image: Option<Vec<u8>>,
 }
 
-#[cfg(feature = "rules")]
 impl<T> Reply<T> {
     pub fn new(text: impl Into<String>, data: T) -> Self {
         Self {
@@ -302,7 +277,6 @@ impl<T> Reply<T> {
     }
 }
 
-#[cfg(feature = "rules")]
 /// What an item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -313,7 +287,6 @@ pub enum Kind {
     Other,
 }
 
-#[cfg(feature = "rules")]
 impl From<entries::Kind> for Kind {
     fn from(kind: entries::Kind) -> Self {
         match kind {
@@ -325,7 +298,6 @@ impl From<entries::Kind> for Kind {
     }
 }
 
-#[cfg(feature = "rules")]
 /// `ls -F` markers, so agents can tell folders and links from files.
 pub fn suffix(kind: entries::Kind) -> &'static str {
     match kind {
@@ -337,7 +309,6 @@ pub fn suffix(kind: entries::Kind) -> &'static str {
 
 /// One item a change was asked about: where it is now, or why it didn't
 /// change.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Changed {
     pub path: String,
@@ -351,7 +322,6 @@ pub struct Changed {
     pub method: Option<Method>,
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Method {
@@ -360,7 +330,6 @@ pub enum Method {
 }
 
 /// A change the owner made as one step of the undo history.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Change {
     /// "Rename", or "Undo Rename".
@@ -375,7 +344,6 @@ pub struct Change {
     pub job: Option<String>,
 }
 
-#[cfg(feature = "rules")]
 impl Change {
     pub fn of(outcome: &ops::Outcome) -> Self {
         let items = outcome
@@ -466,7 +434,6 @@ impl Change {
 
 /// What a tool with a dry run replies: the plan and its token, or what
 /// running it did.
-#[cfg(feature = "rules")]
 #[derive(Serialize, JsonSchema)]
 pub struct Planned<P, R = Change> {
     /// A dry run's plan.
@@ -479,7 +446,6 @@ pub struct Planned<P, R = Change> {
     pub done: Option<R>,
 }
 
-#[cfg(feature = "rules")]
 impl<P, R> Planned<P, R> {
     pub fn plan(plan: P, token: Option<String>) -> Self {
         Self {
@@ -498,7 +464,6 @@ impl<P, R> Planned<P, R> {
     }
 }
 
-#[cfg(feature = "rules")]
 impl<P> Reply<P> {
     /// This reply as a dry run's.
     pub fn planned<R>(self, token: Option<String>) -> Reply<Planned<P, R>> {
@@ -506,14 +471,12 @@ impl<P> Reply<P> {
     }
 }
 
-#[cfg(feature = "rules")]
 impl<R> Reply<R> {
     pub fn ran<P>(self) -> Reply<Planned<P, R>> {
         Reply::new(self.text, Planned::done(self.data))
     }
 }
 
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
@@ -536,7 +499,6 @@ pub enum JobKind {
 
 /// A job's state. New states may come; treat one you don't know as still
 /// going.
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
@@ -551,7 +513,6 @@ pub enum JobState {
 }
 
 /// One item of a job: what it took, and where it went or why not.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct JobItem {
     pub source: String,
@@ -572,7 +533,6 @@ pub struct JobItem {
 }
 
 /// Every long-running change replies with this, even one already done.
-#[cfg(feature = "rules")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct JobView {
     /// Opaque; pass it to job_status, cancel_job and continue_job.
@@ -596,18 +556,15 @@ pub struct JobView {
 }
 
 /// A command run's id, apart from the owner's job ids.
-#[cfg(feature = "rules")]
 const RUN: &str = "cmd-";
 
 /// Which job an id names.
-#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobId {
     Job(u64),
     Run(u64),
 }
 
-#[cfg(feature = "rules")]
 impl JobId {
     pub fn parse(id: &str) -> Result<Self, ToolError> {
         let bad = || ToolError::new(Code::NotFound, format!("No job {id}."));
@@ -618,7 +575,6 @@ impl JobId {
     }
 }
 
-#[cfg(feature = "rules")]
 fn by(origin: &Origin) -> String {
     match origin {
         Origin::Window => "window".into(),
@@ -627,7 +583,6 @@ fn by(origin: &Origin) -> String {
     }
 }
 
-#[cfg(feature = "rules")]
 impl JobView {
     pub fn of_job(job: &Job, method: impl Fn(&Path) -> Option<Method>) -> Self {
         let kind = match job.kind {
@@ -803,7 +758,6 @@ impl JobView {
 
 /// Arguments as a JSON array, so spaces, quotes and newlines read
 /// unambiguously.
-#[cfg(feature = "rules")]
 pub fn argv<'a>(args: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> String {
     let args: Vec<_> = args.into_iter().map(|arg| arg.to_string_lossy()).collect();
     serde_json::to_string(&args).unwrap_or_default()
@@ -817,7 +771,6 @@ pub struct Page {
 }
 
 impl Page {
-    #[cfg(feature = "rules")]
     pub fn new(cursor: Option<&str>, limit: usize) -> Result<Self, ToolError> {
         let offset = match cursor {
             None => 0,
@@ -832,7 +785,6 @@ impl Page {
     }
 
     /// How many to ask a service for, to know whether there's more.
-    #[cfg(feature = "rules")]
     pub fn wanted(&self) -> usize {
         self.offset.saturating_add(self.limit).saturating_add(1)
     }
@@ -854,7 +806,6 @@ impl Page {
     }
 }
 
-#[cfg(feature = "rules")]
 /// Where a list goes on, said once at the end of its text.
 pub fn more_line(next: Option<&String>) -> String {
     next.map_or(String::new(), |next| {
@@ -868,7 +819,6 @@ pub fn shown(path: &Path) -> String {
 
 /// ISO 8601 in UTC, to the second. A date too far out for a calendar year
 /// prints as seconds from the epoch.
-#[cfg(feature = "rules")]
 pub fn utc(time: SystemTime) -> String {
     let seconds = crate::wire::seconds(time);
     match chrono::DateTime::from_timestamp(seconds, 0) {
@@ -877,14 +827,12 @@ pub fn utc(time: SystemTime) -> String {
     }
 }
 
-#[cfg(feature = "rules")]
 pub fn utc_seconds(seconds: u64) -> String {
     utc(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
 }
 
 /// A tool's arguments as JSON Schema: inlined, without the titles and
 /// number formats schemars adds, which only cost a model tokens.
-#[cfg(feature = "rules")]
 pub fn input_schema<T: JsonSchema>() -> Value {
     let mut settings = SchemaSettings::draft2020_12();
     settings.inline_subschemas = true;
@@ -904,7 +852,6 @@ pub fn input_schema<T: JsonSchema>() -> Value {
 /// A tool's result as JSON Schema. Open, so new fields can come, and with
 /// no required field at the top, since a failed call's result holds only
 /// `error`.
-#[cfg(feature = "rules")]
 pub fn output_schema<T: JsonSchema>() -> Value {
     let mut settings = SchemaSettings::draft2020_12().for_serialize();
     settings.inline_subschemas = true;
@@ -927,7 +874,6 @@ pub fn output_schema<T: JsonSchema>() -> Value {
 
 /// Drops `title`, `format` and `$schema` from every schema in `value`,
 /// leaving property names alone.
-#[cfg(feature = "rules")]
 fn tidy(value: &mut Value) {
     // An optional field is left out, never null: `[T, "null"]` is T, and
     // `anyOf: [T, null]` is T.

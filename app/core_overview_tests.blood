@@ -181,7 +181,7 @@ test "a folder behind consent or on another volume is never touched unasked" {
 /// `MadeUpCore`, with an index that found `paths`.
 layer IndexedCore(desk: u64, run: u64, m: MadeUp, paths: Vec<str>): core.Core needs { core.Calls } {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
-        if ask is .Mcp { ask: .Find { .. } } { return std.bytes.of_str(std.json.encode(paths)) }
+        if ask is .Files { ask: .Named { .. } } { return std.bytes.of_str(std.json.encode(paths.map({ path => core.IndexHit { name: path_name(path), path: path.clone() } }))) }
         provide { MadeUpCore(desk, run, m) } { core.Core.ask(ask)? }
     }
 }

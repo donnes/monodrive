@@ -278,7 +278,7 @@ fn arguments_as<T: std.Json>(tool: OwnTool, arguments: std.json.Value) -> T fail
 
 /// The local files `paths` name. A server's or an archive's are refused.
 fn OwnTool.local(tool: OwnTool, paths: Vec<str>) -> Vec<str> needs { core.Core } fails { ToolError, core.Failure } {
-    core.settled(core.local_paths(paths, std.Name.name(tool))?)?
+    core.local_paths(paths, std.Name.name(tool))?
 }
 
 /// One item a change was asked about: where it is now, or why it didn't change.
