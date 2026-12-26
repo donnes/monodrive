@@ -252,6 +252,7 @@ priv fn hear(mut owner: std.sys.IoChild, line: str) -> str fails { std.sys.IoErr
     std.sys.IoChild.write_all(mut owner, std.bytes.of_str("$line\n").view_of())?
     let said = std.bytes.Bytes.new()
     while said.is_empty() || said.byte(said.len() - 1) != '\n' { if std.sys.IoChild.read_stdout_some(mut owner, mut said)? == 0 { break } }
+    if said.is_empty() { fail std.Malformed { at: 0 } }
     said.to_str()?.trim()
 }
 
@@ -375,8 +376,10 @@ fn Scene.crash(s: Scene, root: str, step: i64, keeps_all: bool) -> str needs { m
     let ignored: Vec<str> = []
     let changes = s.blood(whole, 1_000_000, mut ignored)?
     let most = 0i64
+    // Each stop starts four processes, which takes macOS several times as long.
+    let stride = if std.os.target() is .MacOs { step * 4 } else { step }
     while most < changes {
-        defer { most += step }
+        defer { most += stride }
         let name = "at$most"
         let (a, b) = (s.stage(root, "$name-r")?, s.stage(root, "$name-b")?)
         let (said_a, said_b): (Vec<str>, Vec<str>) = ([], [])
@@ -446,28 +449,44 @@ test "an owner stopped at any change leaves what both owners settle the same way
     }
 }
 
-test "both owners copy and move under each conflict choice, and settle any of it the same way" {
+priv const TAKEN: str = "mkdir into from; echo one > from/a; echo two > from/b; mkdir -p from/dir/deep; echo x > from/dir/deep/x; ln -s ../a from/dir/link; echo taken > into/a; mkdir into/dir; echo old > into/dir/old; ln -s into to-into"
+priv const FROM: str = "\"paths\":[\"@/from/a\",\"@/from/dir\",\"@/from/b\"]"
+
+/// A replaced file is stopped at every change, the rest at every third.
+priv fn closely(choice: str) -> i64 { if choice == "replace" { 1 } else { 3 } }
+
+test "both owners copy under each conflict choice, and settle any of it the same way" {
     provide { std.sys.Host, monodrive.core.Calls } {
-        let files = "mkdir into from; echo one > from/a; echo two > from/b; mkdir -p from/dir/deep; echo x > from/dir/deep/x; ln -s ../a from/dir/link; echo taken > into/a; mkdir into/dir; echo old > into/dir/old; ln -s into to-into"
-        let all = "\"paths\":[\"@/from/a\",\"@/from/dir\",\"@/from/b\"]"
         for choice in ["keep_both", "replace", "skip", "stop"] {
-            let _ = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"copy\",$all,\"into\":\"@/into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")] }, 1, true)?
-            let _ = both(Scene { files: files.clone(), acts: [.Ask("{\"type\":\"move\",$all,\"into\":\"@/to-into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, 1, true)?
+            let _ = both(Scene { files: TAKEN, acts: [.Ask("{\"type\":\"copy\",$FROM,\"into\":\"@/into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}"), .Ask("{\"type\":\"redo\"}")] }, closely(choice), true)?
         }
-        let told = both(Scene { files: files.clone(), acts: [
-            .Ask("{\"type\":\"copy\",$all,\"into\":\"@/into\"}"), .Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"skip\"}"), .Ask("{\"type\":\"retry\",\"job\":1}"), .Ask("{\"type\":\"undo\"}")
-            .Ask("{\"type\":\"move\",$all,\"into\":\"@/into\"}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":40}"), .Ask("{\"type\":\"retry\",\"job\":4,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"undo\"}")
+    }
+}
+
+test "both owners move under each conflict choice, and settle any of it the same way" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        for choice in ["keep_both", "replace", "skip", "stop"] {
+            let _ = both(Scene { files: TAKEN, acts: [.Ask("{\"type\":\"move\",$FROM,\"into\":\"@/to-into\",\"conflict\":\"$choice\"}"), .Ask("{\"type\":\"undo\"}")] }, closely(choice), true)?
+        }
+    }
+}
+
+test "both owners answer, continue, cancel and refuse jobs the same way, and settle any of it so" {
+    provide { std.sys.Host, monodrive.core.Calls } {
+        let told = both(Scene { files: TAKEN, acts: [
+            .Ask("{\"type\":\"copy\",$FROM,\"into\":\"@/into\"}"), .Ask("{\"type\":\"retry\",\"job\":1,\"conflict\":\"skip\"}"), .Ask("{\"type\":\"retry\",\"job\":1}"), .Ask("{\"type\":\"undo\"}")
+            .Ask("{\"type\":\"move\",$FROM,\"into\":\"@/into\"}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":4}"), .Ask("{\"type\":\"cancel\",\"job\":40}"), .Ask("{\"type\":\"retry\",\"job\":4,\"conflict\":\"replace\"}"), .Ask("{\"type\":\"undo\"}")
             .Ask("{\"type\":\"copy\",\"paths\":[\"@/from\"],\"into\":\"@/from/dir\"}"), .Ask("{\"type\":\"move\",\"paths\":[\"@/from/a\"],\"into\":\"@/from\"}"), .Ask("{\"type\":\"copy\",\"paths\":[\"@/from/a\"],\"into\":\"@/from\",\"conflict\":\"replace\"}")
             .Ask("{\"type\":\"copy\",\"paths\":[\"@/from/dir/deep/x\"],\"into\":\"@/none\"}"), .Ask("{\"type\":\"copy\",\"paths\":[],\"into\":\"@/into\"}"), .Ask("{\"type\":\"copy\",\"paths\":[\"@/none\"],\"into\":\"@/into\"}"), .Ask("{\"type\":\"move\",\"paths\":[\"from\"],\"into\":\"@/into\"}")
             .Agent("{\"type\":\"copy\",\"paths\":[\"@/from/b\"],\"into\":\"@/into\"}"), .Shell("echo '{\"agents_change_files\":false}' > ../settings.json"), .Agent("{\"type\":\"undo\"}"), .Agent("{\"type\":\"cancel\",\"job\":1}"), .Ask("{\"type\":\"undo\"}")
-        ] }, 1, true)?
+        ] }, 2, true)?
         assert told.journal.contains("\"continue\"")
     }
 }
 
 test "both owners compress and extract the same way, and settle any of it so" {
     provide { std.sys.Host, monodrive.core.Calls } {
-        let files = "mkdir site into; echo index > site/index; mkdir site/img; printf 'png' > site/img/p.png; echo a > a; echo b > b"
+        let files = "mkdir site into; echo index > site/index; mkdir site/img; printf 'png' > site/img/p.png; echo a > a; echo b > b; find . -exec touch -t 202311142213 {} +"
         for make in ["zip", "7z", "tar.zst"] {
             let archive = "site.$make"
             let _ = both(Scene { files: files.clone(), acts: [

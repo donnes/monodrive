@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Sets up a throwaway SSH server for tests in the folder given, reached as
 # `box` through its `config`. sshd runs over a pipe as this user, so it takes no
-# port and nobody's ~/.ssh. Makes nothing where there's no sshd.
+# port and nobody's ~/.ssh. Leaves no `config` where that can't work: without
+# sshd, or on macOS, whose sshd ends a session it doesn't run as root.
 set -euo pipefail
 folder=$1
 sshd=$(PATH=$PATH:/usr/sbin:/usr/local/sbin command -v sshd || true)
 if [[ -z $sshd || -e $folder/config ]]; then exit 0; fi
 mkdir -p "$folder"
 chmod 700 "$folder"
-for key in host user; do ssh-keygen -q -t ed25519 -N "" -C "" -f "$folder/$key"; done
+for key in host user; do [[ -e $folder/$key ]] || ssh-keygen -q -t ed25519 -N "" -C "" -f "$folder/$key"; done
 cp "$folder/user.pub" "$folder/authorized"
 chmod 600 "$folder/authorized"
 echo "box $(cat "$folder/host.pub")" > "$folder/known"
@@ -19,7 +20,7 @@ StrictModes no
 PidFile none
 Subsystem sftp internal-sftp
 EOF
-cat > "$folder/config" <<EOF
+cat > "$folder/trying" <<EOF
 Host box
   User $(id -un)
   IdentityFile "$folder/user"
@@ -28,3 +29,6 @@ Host box
   UserKnownHostsFile "$folder/known"
   ProxyCommand "$sshd" -i -f "$folder/sshd_config"
 EOF
+if ssh -F "$folder/trying" -oBatchMode=yes -oStrictHostKeyChecking=yes -s -- box sftp < /dev/null > /dev/null 2>&1; then
+  mv "$folder/trying" "$folder/config"
+fi
