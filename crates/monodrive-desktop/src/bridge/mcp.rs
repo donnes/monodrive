@@ -4,7 +4,7 @@
 use super::{Answer, Run, json, lock};
 use crate::service::Pending;
 use monodrive_core::{
-    Origin, edits,
+    Origin,
     mcp::{Session, ToolError, local},
     ops, places,
 };
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     hash::{BuildHasher, RandomState},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc,
     time::Duration,
 };
@@ -35,22 +35,6 @@ pub(super) enum Ask {
     WaitJournal { wait_ms: u64 },
     /// Whether copying each `(from, into)` pair shares blocks.
     Clones { pairs: Vec<(PathBuf, PathBuf)> },
-    /// Reads the file stamp an edit starts from.
-    OpenEdit { path: PathBuf },
-    /// Draws an edited picture into a hidden prepared file beside `source`.
-    RenderImage {
-        source: PathBuf,
-        steps: Vec<edits::Step>,
-        extension: String,
-    },
-    /// Exports an edited video into a hidden prepared file beside `source`.
-    RenderVideo {
-        source: PathBuf,
-        steps: edits::VideoRecipe,
-        extension: String,
-    },
-    /// Removes a hidden prepared edit file that wasn't moved into place.
-    DiscardEdit { path: PathBuf },
     /// The paths the session's index finds by name, in fsearch's own
     /// language, or `None` when no tool has started one.
     Find { name: String, limit: usize },
@@ -120,26 +104,6 @@ impl<T> From<Result<T, ToolError>> for Tried<T> {
 
 pub(super) fn tried<T: Serialize>(done: Result<T, ToolError>) -> Answer {
     json(&Tried::from(done))
-}
-
-#[cfg(target_os = "macos")]
-fn render_image(source: &Path, steps: &[edits::Step], into: &Path) -> Result<(), String> {
-    edits::flatten(source, steps, into).map(|_| ())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn render_image(_: &Path, _: &[edits::Step], _: &Path) -> Result<(), String> {
-    Err("edit_image isn't available on this platform.".into())
-}
-
-#[cfg(target_os = "macos")]
-fn render_video(source: &Path, steps: &edits::VideoRecipe, into: &Path) -> Result<(), String> {
-    edits::export(source, steps, into, &|| false)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn render_video(_: &Path, _: &edits::VideoRecipe, _: &Path) -> Result<(), String> {
-    Err("edit_video isn't available on this platform.".into())
 }
 
 #[derive(Serialize)]
@@ -220,41 +184,6 @@ impl Ask {
                     .map(|(from, into)| ops::clones(from, into))
                     .collect::<Vec<_>>(),
             ),
-            Self::OpenEdit { path } => tried(ops::Opened::read(&path).map_err(ToolError::from)),
-            Self::RenderImage {
-                source,
-                steps,
-                extension,
-            } => tried((|| -> Result<PathBuf, ToolError> {
-                let folder = source
-                    .parent()
-                    .ok_or_else(|| ToolError::invalid("That file has no folder."))?;
-                let prepared = edits::prepared_path(folder, &extension);
-                if let Err(e) = render_image(&source, &steps, &prepared) {
-                    edits::discard(&prepared);
-                    return Err(ToolError::from(e));
-                }
-                Ok(prepared)
-            })()),
-            Self::RenderVideo {
-                source,
-                steps,
-                extension,
-            } => tried((|| -> Result<PathBuf, ToolError> {
-                let folder = source
-                    .parent()
-                    .ok_or_else(|| ToolError::invalid("That file has no folder."))?;
-                let prepared = edits::prepared_path(folder, &extension);
-                if let Err(e) = render_video(&source, &steps, &prepared) {
-                    edits::discard(&prepared);
-                    return Err(ToolError::from(e));
-                }
-                Ok(prepared)
-            })()),
-            Self::DiscardEdit { path } => {
-                edits::discard(&path);
-                json(&())
-            }
             Self::Find { name, limit } => with(run, |session| {
                 let Some(index) = session.started_index() else {
                     return json(&None::<()>);

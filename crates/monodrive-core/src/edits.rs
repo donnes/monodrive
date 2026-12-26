@@ -3,38 +3,46 @@
 //! `ops` then checks the original didn't change, and moves the file into place
 //! as one operation that Undo reverses, so a long export never holds the owner.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "rules"))]
 mod marks;
 #[cfg(target_os = "macos")]
+pub mod native;
+#[cfg(all(target_os = "macos", feature = "rules"))]
 mod render;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "rules"))]
 mod video;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "rules"))]
 pub use marks::{Frame, Handle, render_mark};
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "rules"))]
 use render::{canvas, draw_mark, encode, finished, text_frame, url};
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "rules"))]
 pub use render::{flatten, render};
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "rules"))]
 pub use video::{export, filmstrip, frame, frame_bitmap, framing, size as video_size};
 
+#[cfg(feature = "rules")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "rules")]
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "rules")]
 /// Red, an arrow's default, in 0 to 1 channels with alpha.
 fn red() -> [f64; 4] {
     [0.9, 0.2, 0.15, 1.]
 }
 
+#[cfg(feature = "rules")]
 fn yellow() -> [f64; 4] {
     [1., 0.85, 0.1, 0.4]
 }
 
+#[cfg(feature = "rules")]
 fn line() -> f64 {
     6.
 }
 
+#[cfg(feature = "rules")]
 /// In pixels of the picture as earlier steps left it, from its top left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Rect {
@@ -44,6 +52,7 @@ pub struct Rect {
     pub height: f64,
 }
 
+#[cfg(feature = "rules")]
 /// One edit, applied to what the ones before it left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -132,18 +141,22 @@ pub enum Step {
     },
 }
 
+#[cfg(feature = "rules")]
 fn is_zero(value: &f64) -> bool {
     *value == 0.
 }
 
+#[cfg(feature = "rules")]
 fn highlight_width() -> f64 {
     24.
 }
 
+#[cfg(feature = "rules")]
 fn text_size() -> f64 {
     36.
 }
 
+#[cfg(feature = "rules")]
 /// The extension an edited picture gets: its own when macOS can write that, or
 /// else PNG, as a one-frame GIF or a WebP can't be written back as itself.
 pub fn picture_extension(source: &Path) -> String {
@@ -153,6 +166,7 @@ pub fn picture_extension(source: &Path) -> String {
     }
 }
 
+#[cfg(feature = "rules")]
 /// What ImageIO calls a format it can write.
 fn picture_type(extension: &str) -> Option<&'static str> {
     Some(match extension.to_lowercase().as_str() {
@@ -165,6 +179,7 @@ fn picture_type(extension: &str) -> Option<&'static str> {
     })
 }
 
+#[cfg(feature = "rules")]
 /// A hidden name in `folder` for a file on its way to `extension`.
 pub fn prepared_path(folder: &Path, extension: &str) -> PathBuf {
     use std::hash::{BuildHasher, RandomState};
@@ -172,9 +187,11 @@ pub fn prepared_path(folder: &Path, extension: &str) -> PathBuf {
     folder.join(format!("{PREPARED_PREFIX}{unique:016x}.{extension}"))
 }
 
+#[cfg(feature = "rules")]
 /// What a prepared file's name starts with. The owner moves only these.
 pub const PREPARED_PREFIX: &str = ".monodrive-edit-";
 
+#[cfg(feature = "rules")]
 /// Removes a prepared file that won't be used.
 #[expect(
     clippy::disallowed_methods,
@@ -190,6 +207,7 @@ pub fn discard(prepared: &Path) {
     }
 }
 
+#[cfg(feature = "rules")]
 /// One edit. Crop and rotate apply in order, in the video's picture as it plays.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -209,8 +227,10 @@ pub enum Clip {
     Mute,
 }
 
+#[cfg(feature = "rules")]
 pub type VideoRecipe = Vec<Clip>;
 
+#[cfg(feature = "rules")]
 /// The extension an edited video gets: its own when an export can write it.
 pub fn video_extension(source: &Path) -> String {
     match source.extension().and_then(|ext| ext.to_str()) {
@@ -221,7 +241,7 @@ pub fn video_extension(source: &Path) -> String {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, target_os = "macos", feature = "rules"))]
 mod tests {
     use super::*;
 

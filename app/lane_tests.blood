@@ -17,6 +17,7 @@ test "a lane answers in order beside the window, tells every window what they al
             shares: waiting.sink(), places: waiting.sink(), searches: waiting.sink(), servers: requests.sink(), clouds: waiting.sink()
             saves: requests.sink(), changes: waiting.sink(), previews: waiting.sink(), updates: requests.sink(), launcher: waiting.sink()
             localsend: ls_ch.sink()
+            edits: waiting.sink(), edit_renders: waiting.sink(), media: waiting.sink()
         }
         scope {
             let analysis = fork { work_lane(desk, requests, replies) }
@@ -70,6 +71,7 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
             shares: stuck.sink(), places: stuck.sink(), searches: stuck.sink(), servers: stuck.sink(), clouds: stuck.sink()
             saves: stuck.sink(), changes: stuck.sink(), previews: stuck.sink(), updates: stuck.sink(), launcher: stuck.sink()
             localsend: ls_ch.sink()
+            edits: stuck.sink(), edit_renders: stuck.sink(), media: stuck.sink()
         }
         let b = browser(1, dir, dir, Settings {})
         b.side.locations = [SidePlace { id: "nas", kind: .Drive, name: "NAS", own: "NAS", path: "/net/nas", network: true }]

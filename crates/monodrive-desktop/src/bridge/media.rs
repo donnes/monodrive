@@ -1,55 +1,17 @@
-//! Video and audio playback for the Blood preview.
-//! Linux uses libmpv (loaded at runtime so systems without it still run),
-//! rendering frames into RGBA8 on a worker thread and pacing delivery only
-//! while playing. macOS uses AVPlayer + AVPlayerItemVideoOutput.
+//! Thin libmpv (Linux) and AVPlayer (macOS) player table for Blood's media lane.
+//! Playback state, toggle/range logic, muting/silencing, clamping, and error
+//! wording live in Blood; only the live FFI handles and 60 Hz frame pump live here.
 
-use crate::service::{Event, Sender};
+use super::{Answer, Run, json, lock};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-
-#[derive(Deserialize)]
-pub(crate) enum MediaTask {
-    Open {
-        window: u64,
-        path: PathBuf,
-        video: bool,
-        max_w: u32,
-        max_h: u32,
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
     },
-    Toggle {
-        start: Option<f64>,
-        end: Option<f64>,
-    },
-    Pause,
-    Seek {
-        seconds: f64,
-    },
-    SetMuted {
-        muted: bool,
-    },
-    Silence {
-        silenced: bool,
-    },
-    Resize {
-        max_w: u32,
-        max_h: u32,
-    },
-    Poll,
-    Close,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct MediaState {
-    pub(crate) available: bool,
-    pub(crate) video: bool,
-    pub(crate) playing: bool,
-    pub(crate) muted: bool,
-    pub(crate) frame_ready: bool,
-    pub(crate) position: f64,
-    pub(crate) duration: Option<f64>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
+};
 
 /// Straight-alpha sRGB RGBA8 video frame delivered out-of-band (binary tag 2).
 pub(crate) struct VideoFrame {
@@ -64,104 +26,135 @@ pub(crate) fn available() -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Controller {
-    active: Option<platform::Player>,
+pub(super) struct State {
+    next: AtomicU64,
+    players: Mutex<HashMap<u64, platform::Player>>,
 }
 
-impl Controller {
-    pub(crate) fn handle(&mut self, task: MediaTask, tx: &Sender) -> Result<Event, String> {
-        match task {
-            MediaTask::Open {
+#[derive(Deserialize)]
+pub(super) enum Ask {
+    Available,
+    Open {
+        window: u64,
+        path: PathBuf,
+        video: bool,
+        max_w: u32,
+        max_h: u32,
+        options: Vec<(String, String)>,
+    },
+    Play {
+        id: u64,
+        end: Option<f64>,
+    },
+    Pause {
+        id: u64,
+    },
+    Seek {
+        id: u64,
+        seconds: f64,
+    },
+    SetMuted {
+        id: u64,
+        muted: bool,
+    },
+    Resize {
+        id: u64,
+        max_w: u32,
+        max_h: u32,
+    },
+    Status {
+        id: u64,
+    },
+    Close {
+        id: u64,
+    },
+}
+
+#[derive(Serialize)]
+struct PlayerStatus {
+    playing: bool,
+    position: f64,
+    duration: Option<f64>,
+    eof: bool,
+    frame_ready: bool,
+    width: u32,
+    height: u32,
+}
+
+impl Ask {
+    pub(super) fn answer(self, run: &Run) -> Answer {
+        let state = &run.desk.media;
+        match self {
+            Self::Available => json(&platform::available()),
+            Self::Open {
                 window,
                 path,
                 video,
                 max_w,
                 max_h,
+                options,
             } => {
-                self.active = None;
-                let max_w = max_w.clamp(64, 2048);
-                let max_h = max_h.clamp(64, 2048);
-                self.active = platform::Player::open(&path, video, window, (max_w, max_h), tx)?;
-                Ok(Event::Media {
-                    state: self.state(),
-                })
+                let opened = platform::Player::open(
+                    &path,
+                    video,
+                    window,
+                    (max_w, max_h),
+                    &options,
+                    &run.desk.replies,
+                )?;
+                let id = opened.map(|player| {
+                    let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
+                    lock(&state.players).insert(id, player);
+                    id
+                });
+                json(&id)
             }
-            MediaTask::Toggle { start, end } => {
-                if let Some(player) = &mut self.active {
-                    let range = match (start, end) {
-                        (Some(s), Some(e)) if e > s => Some((s, e)),
-                        (Some(s), None) => player.duration().filter(|&d| d > s).map(|d| (s, d)),
-                        (None, Some(e)) if e > 0.0 => Some((0.0, e)),
-                        _ => None,
-                    };
-                    player.toggle(range);
+            Self::Play { id, end } => {
+                if let Some(player) = lock(&state.players).get_mut(&id) {
+                    player.play(end);
                 }
-                Ok(Event::Media {
-                    state: self.state(),
-                })
+                json(&())
             }
-            MediaTask::Pause => {
-                if let Some(player) = &mut self.active {
+            Self::Pause { id } => {
+                if let Some(player) = lock(&state.players).get_mut(&id) {
                     player.pause();
                 }
-                Ok(Event::Media {
-                    state: self.state(),
-                })
+                json(&())
             }
-            MediaTask::Seek { seconds } => {
-                if let Some(player) = &mut self.active {
-                    player.seek(seconds.max(0.0));
+            Self::Seek { id, seconds } => {
+                if let Some(player) = lock(&state.players).get_mut(&id) {
+                    player.seek(seconds);
                 }
-                Ok(Event::Media {
-                    state: self.state(),
-                })
+                json(&())
             }
-            MediaTask::SetMuted { muted } => {
-                if let Some(player) = &mut self.active {
+            Self::SetMuted { id, muted } => {
+                if let Some(player) = lock(&state.players).get_mut(&id) {
                     player.set_muted(muted);
                 }
-                Ok(Event::Media {
-                    state: self.state(),
-                })
+                json(&())
             }
-            MediaTask::Silence { silenced } => {
-                if let Some(player) = &mut self.active {
-                    player.set_silenced(silenced);
+            Self::Resize { id, max_w, max_h } => {
+                if let Some(player) = lock(&state.players).get_mut(&id) {
+                    player.resize(max_w, max_h);
                 }
-                Ok(Event::Media {
-                    state: self.state(),
-                })
+                json(&())
             }
-            MediaTask::Resize { max_w, max_h } => {
-                if let Some(player) = &mut self.active {
-                    player.resize(max_w.clamp(64, 2048), max_h.clamp(64, 2048));
-                }
-                Ok(Event::Done)
+            Self::Status { id } => {
+                let players = lock(&state.players);
+                let status = players.get(&id).map(platform::Player::status);
+                json(&status)
             }
-            MediaTask::Poll => Ok(Event::Media {
-                state: self.state(),
-            }),
-            MediaTask::Close => {
-                self.active = None;
-                Ok(Event::Done)
+            Self::Close { id } => {
+                lock(&state.players).remove(&id);
+                json(&())
             }
-        }
-    }
-
-    fn state(&self) -> MediaState {
-        match &self.active {
-            Some(player) => player.state(),
-            None => MediaState {
-                available: platform::available(),
-                ..MediaState::default()
-            },
         }
     }
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{MediaState, VideoFrame};
+    use super::{PlayerStatus, VideoFrame};
     use crate::service::{Event, Sender};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::mem::ManuallyDrop;
@@ -171,7 +164,6 @@ mod platform {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
-    /// Minimum interval between emitted video frames (~60 Hz display pace).
     const FRAME_PACE: Duration = Duration::from_millis(16);
 
     pub(super) fn available() -> bool {
@@ -181,8 +173,6 @@ mod platform {
     pub(super) struct Player {
         mpv: ManuallyDrop<Mpv>,
         video: Option<Video>,
-        muted: bool,
-        silenced: bool,
     }
 
     struct Video {
@@ -196,6 +186,7 @@ mod platform {
             video: bool,
             window: u64,
             max_box: (u32, u32),
+            options: &[(String, String)],
             tx: &Sender,
         ) -> Result<Option<Self>, String> {
             let Some(mpv) = Mpv::new() else {
@@ -203,15 +194,11 @@ mod platform {
             };
             let c_path = CString::new(path.as_os_str().as_encoded_bytes())
                 .map_err(|_| "That path can't be played.".to_string())?;
-            if video {
-                mpv.option(c"vo", c"libmpv");
-            } else {
-                mpv.option(c"vid", c"no");
+            for (name, val) in options {
+                if let (Ok(k), Ok(v)) = (CString::new(name.as_str()), CString::new(val.as_str())) {
+                    mpv.option(&k, &v);
+                }
             }
-            mpv.option(c"pause", c"yes");
-            mpv.option(c"keep-open", c"yes");
-            mpv.option(c"load-scripts", c"no");
-            mpv.option(c"audio-client-name", c"Monodrive");
             if mpv.initialize().is_none() {
                 return Err("Couldn't start media playback.".into());
             }
@@ -224,8 +211,6 @@ mod platform {
             Ok(Some(Self {
                 mpv: ManuallyDrop::new(mpv),
                 video: video_state,
-                muted: false,
-                silenced: false,
             }))
         }
 
@@ -235,36 +220,9 @@ mod platform {
             }
         }
 
-        pub(super) fn playing(&self) -> bool {
-            self.mpv.flag(c"pause") == Some(false)
-        }
-
-        pub(super) fn duration(&self) -> Option<f64> {
-            self.mpv
-                .double(c"duration")
-                .filter(|s| s.is_finite() && *s > 0.0)
-        }
-
-        pub(super) fn position(&self) -> f64 {
-            self.mpv.double(c"time-pos").unwrap_or(0.0)
-        }
-
-        pub(super) fn toggle(&mut self, range: Option<(f64, f64)>) {
-            if self.playing() {
-                self.mpv.set_flag(c"pause", true);
-                return;
-            }
-            let Some((from, to)) = range.or_else(|| Some((0.0, self.duration()?))) else {
-                return;
-            };
-            let end = range.map_or_else(|| c"none".to_owned(), |(_, to)| seconds(to));
-            self.mpv.set_string(c"end", &end);
-            let at = self.position();
-            if at < from || at >= to - 0.05 {
-                self.seek(from);
-            } else if self.mpv.flag(c"eof-reached") == Some(true) {
-                self.seek(at);
-            }
+        pub(super) fn play(&mut self, end: Option<f64>) {
+            let end_val = end.map_or_else(|| c"none".to_owned(), seconds);
+            self.mpv.set_string(c"end", &end_val);
             self.mpv.set_flag(c"pause", false);
         }
 
@@ -278,16 +236,10 @@ mod platform {
         }
 
         pub(super) fn set_muted(&mut self, muted: bool) {
-            self.muted = muted;
-            self.mpv.set_flag(c"mute", self.muted || self.silenced);
+            self.mpv.set_flag(c"mute", muted);
         }
 
-        pub(super) fn set_silenced(&mut self, silenced: bool) {
-            self.silenced = silenced;
-            self.mpv.set_flag(c"mute", self.muted || self.silenced);
-        }
-
-        pub(super) fn state(&self) -> MediaState {
+        pub(super) fn status(&self) -> PlayerStatus {
             let (frame_ready, width, height) = match &self.video {
                 Some(video) => (
                     video.frames.ready.load(Ordering::Acquire),
@@ -296,14 +248,15 @@ mod platform {
                 ),
                 None => (false, 0, 0),
             };
-            MediaState {
-                available: true,
-                video: self.video.is_some(),
-                playing: self.playing(),
-                muted: self.muted || self.silenced,
+            PlayerStatus {
+                playing: self.mpv.flag(c"pause") == Some(false),
+                position: self.mpv.double(c"time-pos").unwrap_or(0.0),
+                duration: self
+                    .mpv
+                    .double(c"duration")
+                    .filter(|s| s.is_finite() && *s > 0.0),
+                eof: self.mpv.flag(c"eof-reached") == Some(true),
                 frame_ready,
-                position: self.position(),
-                duration: self.duration(),
                 width,
                 height,
             }
@@ -438,7 +391,7 @@ mod platform {
                 if playing {
                     let elapsed = last_sent.elapsed();
                     if elapsed < FRAME_PACE {
-                        let mut state = self.lock();
+                        let state = self.lock();
                         let (next, _) = self
                             .changed
                             .wait_timeout(state, FRAME_PACE - elapsed)
@@ -446,8 +399,6 @@ mod platform {
                         if next.stopped {
                             return;
                         }
-                        state = next;
-                        drop(state);
                     }
                 }
                 let Some((w, h, rgba)) = context.render((target_w, target_h), quarters) else {
@@ -775,7 +726,7 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{MediaState, VideoFrame};
+    use super::{PlayerStatus, VideoFrame};
     use crate::service::{Event, Sender};
     use dispatch2::{DispatchQueue, MainThreadBound, run_on_main};
     use objc2::rc::Retained;
@@ -802,13 +753,9 @@ mod platform {
         true
     }
 
-    /// AVFoundation runs a player on the main thread, so that's where this one
-    /// lives; only its frames are copied off it.
     pub(super) struct Player {
         player: Option<Arc<MainThreadBound<Retained<AVPlayer>>>>,
         video: Option<VideoPump>,
-        muted: bool,
-        silenced: bool,
     }
 
     struct VideoPump {
@@ -836,6 +783,7 @@ mod platform {
             video: bool,
             window: u64,
             _max_box: (u32, u32),
+            _options: &[(String, String)],
             tx: &Sender,
         ) -> Result<Option<Self>, String> {
             let path = path.to_string_lossy().into_owned();
@@ -888,8 +836,6 @@ mod platform {
             Ok(Some(Self {
                 player: Some(player),
                 video: pump,
-                muted: false,
-                silenced: false,
             }))
         }
 
@@ -902,39 +848,16 @@ mod platform {
                 .unwrap_or_default()
         }
 
-        pub(super) fn playing(&self) -> bool {
+        fn playing(&self) -> bool {
             // SAFETY: on the main thread, as for each call below.
             self.on_main(|player| unsafe { player.rate() } > 0.0)
         }
 
-        pub(super) fn duration(&self) -> Option<f64> {
-            let seconds = self.on_main(|player| unsafe {
-                player.currentItem().map(|item| item.duration().seconds())
-            })?;
-            (seconds.is_finite() && seconds > 0.0).then_some(seconds)
-        }
-
-        pub(super) fn position(&self) -> f64 {
-            let seconds = self.on_main(|player| unsafe { player.currentTime().seconds() });
-            if seconds.is_finite() { seconds } else { 0.0 }
-        }
-
-        pub(super) fn toggle(&mut self, range: Option<(f64, f64)>) {
-            if self.playing() {
-                self.pause();
-                return;
-            }
-            let Some((from, to)) = range.or_else(|| Some((0.0, self.duration()?))) else {
-                return;
-            };
-            let at = self.position();
-            if at < from || at >= to - 0.05 {
-                self.seek(from);
-            }
+        pub(super) fn play(&mut self, end: Option<f64>) {
             self.on_main(|player| unsafe {
                 if let Some(item) = player.currentItem() {
                     item.setForwardPlaybackEndTime(
-                        range.map_or(kCMTimeInvalid, |(_, end)| CMTime::with_seconds(end, 600)),
+                        end.map_or(kCMTimeInvalid, |to| CMTime::with_seconds(to, 600)),
                     );
                 }
                 player.play();
@@ -960,18 +883,7 @@ mod platform {
         }
 
         pub(super) fn set_muted(&mut self, muted: bool) {
-            self.muted = muted;
-            self.hush();
-        }
-
-        pub(super) fn set_silenced(&mut self, silenced: bool) {
-            self.silenced = silenced;
-            self.hush();
-        }
-
-        fn hush(&self) {
-            let quiet = self.muted || self.silenced;
-            self.on_main(|player| unsafe { player.setMuted(quiet) });
+            self.on_main(|player| unsafe { player.setMuted(muted) });
         }
 
         fn notify_pump(&self, playing: bool, one_shot: bool) {
@@ -985,7 +897,7 @@ mod platform {
             }
         }
 
-        pub(super) fn state(&self) -> MediaState {
+        pub(super) fn status(&self) -> PlayerStatus {
             let (frame_ready, width, height) = match &self.video {
                 Some(video) => (
                     video.state.ready.load(Ordering::Acquire),
@@ -994,14 +906,21 @@ mod platform {
                 ),
                 None => (false, 0, 0),
             };
-            MediaState {
-                available: true,
-                video: self.video.is_some(),
-                playing: self.playing(),
-                muted: self.muted || self.silenced,
+            let (playing, position, duration) = self.on_main(|player| unsafe {
+                let playing = player.rate() > 0.0;
+                let pos = player.currentTime().seconds();
+                let dur = player
+                    .currentItem()
+                    .map(|item| item.duration().seconds())
+                    .filter(|s| s.is_finite() && *s > 0.0);
+                (playing, if pos.is_finite() { pos } else { 0.0 }, dur)
+            });
+            PlayerStatus {
+                playing,
+                position,
+                duration,
+                eof: false,
                 frame_ready,
-                position: self.position(),
-                duration: self.duration(),
                 width,
                 height,
             }
@@ -1010,7 +929,6 @@ mod platform {
 
     impl Drop for Player {
         fn drop(&mut self) {
-            // Without waiting: quitting has the main thread wait for this one.
             if let Some(player) = self.player.take() {
                 DispatchQueue::main().exec_async(move || {
                     if let Some(mtm) = MainThreadMarker::new() {
@@ -1032,13 +950,10 @@ mod platform {
         }
     }
 
-    /// An output hands out frames on any one thread, as Apple's own samples do
-    /// from a display link's.
     struct Output(Retained<AVPlayerItemVideoOutput>);
     // SAFETY: only the pump's thread uses it once it's made.
     unsafe impl Send for Output {}
 
-    /// How many looks without a new frame end the wait for one, as at the end.
     const STILL: u32 = 60;
 
     fn pump_loop(output: Output, state: Arc<PumpState>, window: u64, tx: Sender) {
@@ -1111,23 +1026,5 @@ mod platform {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn media_controller_reports_clean_state_when_idle() {
-        let mut ctrl = Controller::default();
-        let tx = Sender::new(|_, _| {});
-        let ev = ctrl.handle(MediaTask::Poll, &tx).unwrap();
-        let Event::Media { state } = ev else {
-            panic!("expected Media event");
-        };
-        assert!(!state.playing);
-        assert_eq!(state.position, 0.0);
-        assert_eq!(state.available, available());
     }
 }

@@ -1,0 +1,197 @@
+namespace monodrive.core
+
+@derive(std.Json, Copy)
+pub struct Pt2 { x: f64, y: f64 }
+
+@derive(std.Json, Copy)
+pub struct Seg4 { x0: f64, y0: f64, x1: f64, y1: f64 }
+
+@derive(std.Json, Copy)
+pub struct Rect4 { x: f64, y: f64, w: f64, h: f64 }
+
+@derive(std.Json, Copy)
+pub struct Rgba8 { r: u8, g: u8, b: u8, a: u8 }
+
+@derive(std.Json, Copy)
+pub struct Color4 { r: f64, g: f64, b: f64, a: f64 }
+
+@derive(std.Json, Copy)
+pub struct Affine6 { a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64 }
+
+@derive(std.Json, Copy)
+pub struct CanvasInfo { id: u64, width: u64, height: u64 }
+
+@derive(std.Json)
+pub struct ProcessResult { found: bool, ok: bool, stderr: str }
+
+@derive(std.Json, Copy)
+pub struct TextMeasure { single: f64, width: f64, height: f64 }
+
+@derive(std.Json)
+pub struct AvProbe {
+    natural_w: f64
+    natural_h: f64
+    transform: Affine6
+    duration: f64
+    frame_value: i64
+    frame_timescale: i32
+}
+
+@derive(std.Json)
+pub enum RasterOp {
+    Crop { x: u64, y: u64, width: u64, height: u64 }
+    Rotate { turns: u8 }
+    Flip { vertical: bool }
+    Segments { segments: Vec<Seg4>, width: f64, color: Rgba8 }
+    PolylineMask { points: Vec<Pt2>, width: f64, color: Rgba8, x0: i64, y0: i64, x1: i64, y1: i64 }
+    FillRotatedRect { x: f64, y: f64, width: f64, height: f64, cx: f64, cy: f64, rotation: f64, x0: i64, y0: i64, x1: i64, y1: i64, color: Rgba8 }
+    FillRects { rects: Vec<Rect4>, color: Rgba8 }
+}
+
+@derive(std.Json)
+pub enum CgOp {
+    Crop { x: f64, y: f64, width: f64, height: f64 }
+    Rotate { turns: u8 }
+    Flip { vertical: bool }
+    Stroke { points: Vec<Pt2>, color: Color4, width: f64, cx: f64, cy: f64, rotation: f64 }
+    Rect { x: f64, y: f64, width: f64, height: f64, color: Color4, stroke_width: f64, cx: f64, cy: f64, rotation: f64 }
+    Ellipse { x: f64, y: f64, width: f64, height: f64, color: Color4, stroke_width: f64, cx: f64, cy: f64, rotation: f64 }
+    FillRect { x: f64, y: f64, width: f64, height: f64, color: Color4, cx: f64, cy: f64, rotation: f64 }
+    Text { x: f64, y: f64, width: f64, height: f64, text: str, size: f64, color: Color4, cx: f64, cy: f64, rotation: f64 }
+}
+
+@derive(std.Json)
+pub enum EditsAsk {
+    ImageDimensions { path: str }
+    Token
+    DiscardPrepared { path: str }
+    RunProcess { program: str, args: Vec<str> }
+    RunProcessStdout { program: str, args: Vec<str> }
+    DecodeImage { path: str }
+    DecodePng
+    ApplyRaster { canvas: u64, ops: Vec<RasterOp> }
+    EncodeImage { canvas: u64, path: str, format: str, strip_metadata: bool }
+    ReadCanvas { canvas: u64, max_edge: u64 }
+    StitchCanvases { canvases: Vec<u64>, height: u64 }
+    DropCanvases { ids: Vec<u64> }
+    CgMeasureText { text: str, size: f64, max_width: f64 }
+    CgApply { canvas: u64, ops: Vec<CgOp> }
+    AvProbe { path: str }
+    AvExport {
+        source: str
+        into: str
+        mov: bool
+        passthrough: bool
+        trim: Option<Pair<f64, f64>>
+        muted: bool
+        transform: Option<Affine6>
+        render_w: f64
+        render_h: f64
+        frame_value: i64
+        frame_timescale: i32
+    }
+    AvFrameToFile { source: str, seconds: f64, into: str, uti: str }
+    AvFrameCanvas { source: str, seconds: f64 }
+    AvFilmstrip { source: str, times: Vec<f64>, height: f64, tolerance: f64 }
+}
+
+priv fn edits<T: std.Json>(move ask: EditsAsk) -> T needs { Core } fails { Failure } { read(.Edits { ask: move ask })? }
+
+pub fn image_dimensions(path: str) -> Option<Pair<u64, u64>> needs { Core } fails { Failure } {
+    edits(.ImageDimensions { path: path.clone() })?
+}
+
+pub fn edit_token() -> str needs { Core } fails { Failure } { edits(.Token)? }
+
+pub fn discard_prepared(path: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Edits { ask: .DiscardPrepared { path: path.clone() } })?
+}
+
+pub fn run_process(program: str, args: Vec<str>) -> ProcessResult needs { Core } fails { Failure } {
+    edits(.RunProcess { program: program.clone(), args: args.clone() })?
+}
+
+pub fn run_process_stdout(program: str, args: Vec<str>) -> Vec<u8> needs { Core } fails { Failure } {
+    Core.ask(.Edits { ask: .RunProcessStdout { program: program.clone(), args: args.clone() } })?
+}
+
+pub fn decode_image(path: str) -> CanvasInfo needs { Core } fails { Failure } {
+    edits(.DecodeImage { path: path.clone() })?
+}
+
+pub fn decode_png(move bytes: Vec<u8>) -> CanvasInfo needs { Core } fails { Failure } {
+    let ask = std.json.encode(Ask.Edits { ask: .DecodePng })
+    let reply = Core.ask(.Carry { ask: move ask, bytes: move bytes })?
+    decoded(reply.view_of())?
+}
+
+pub fn apply_raster(canvas: u64, ops: Vec<RasterOp>) -> CanvasInfo needs { Core } fails { Failure } {
+    edits(.ApplyRaster { canvas, ops: ops.clone() })?
+}
+
+pub fn encode_image(canvas: u64, path: str, format: str, strip_metadata: bool) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Edits { ask: .EncodeImage { canvas, path: path.clone(), format: format.clone(), strip_metadata } })?
+}
+
+pub fn read_canvas(canvas: u64, max_edge: u64) -> (u64, u64, Vec<u8>) needs { Core } fails { Failure } {
+    let raw = Core.ask(.Edits { ask: .ReadCanvas { canvas, max_edge } })?
+    unpack_rgba(move raw)?
+}
+
+pub fn stitch_canvases(canvases: Vec<u64>, height: u64) -> (u64, u64, Vec<u8>) needs { Core } fails { Failure } {
+    let raw = Core.ask(.Edits { ask: .StitchCanvases { canvases: canvases.clone(), height } })?
+    unpack_rgba(move raw)?
+}
+
+pub fn drop_canvases(ids: Vec<u64>) needs { Core } fails { Failure } {
+    if ids.is_empty() { return }
+    let _ = Core.ask(.Edits { ask: .DropCanvases { ids: ids.clone() } })?
+}
+
+pub fn cg_measure_text(text: str, size: f64, max_width: f64) -> TextMeasure needs { Core } fails { Failure } {
+    edits(.CgMeasureText { text: text.clone(), size, max_width })?
+}
+
+pub fn cg_apply(canvas: u64, ops: Vec<CgOp>) -> CanvasInfo needs { Core } fails { Failure } {
+    edits(.CgApply { canvas, ops: ops.clone() })?
+}
+
+pub fn av_probe(path: str) -> AvProbe needs { Core } fails { Failure } {
+    edits(.AvProbe { path: path.clone() })?
+}
+
+@derive(std.Json, Copy)
+pub struct AvExportOptions { mov: bool, passthrough: bool, muted: bool }
+
+pub fn av_export(
+    source: str, into: str, opts: AvExportOptions, trim: Option<Pair<f64, f64>>,
+    transform: Option<Affine6>, render_w: f64, render_h: f64, frame_value: i64, frame_timescale: i32
+) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Edits { ask: .AvExport {
+        source: source.clone(), into: into.clone(), mov: opts.mov, passthrough: opts.passthrough, trim: trim.clone()
+        muted: opts.muted, transform, render_w, render_h, frame_value, frame_timescale
+    } })?
+}
+
+pub fn av_frame_to_file(source: str, seconds: f64, into: str, uti: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Edits { ask: .AvFrameToFile { source: source.clone(), seconds, into: into.clone(), uti: uti.clone() } })?
+}
+
+pub fn av_frame_canvas(source: str, seconds: f64) -> CanvasInfo needs { Core } fails { Failure } {
+    edits(.AvFrameCanvas { source: source.clone(), seconds })?
+}
+
+pub fn av_filmstrip(source: str, times: Vec<f64>, height: f64, tolerance: f64) -> Vec<u64> needs { Core } fails { Failure } {
+    edits(.AvFilmstrip { source: source.clone(), times: times.clone(), height, tolerance })?
+}
+
+priv fn unpack_rgba(move raw: Vec<u8>) -> (u64, u64, Vec<u8>) fails { Failure } {
+    if raw.len() < 8 { fail .Said(UNREADABLE) }
+    let r = std.bytes.Reader.new(raw.view_of())
+    let w = r.u32_le().unwrap_or(0).to_u64()
+    let h = r.u32_le().unwrap_or(0).to_u64()
+    if w * h * 4 != raw.len() - 8 { fail .Said(UNREADABLE) }
+    let rgba = Vec.with_capacity<u8>(raw.len() - 8)
+    for i in 8..raw.len() { rgba.push(raw[i]) }
+    (w, h, move rgba)
+}

@@ -1,0 +1,151 @@
+namespace monodrive
+
+/// Stateful media playback controller owned by the dedicated media lane.
+@derive(Copy)
+struct MediaController {
+    active: Option<u64> = .None
+    video: bool = false
+    muted: bool = false
+    silenced: bool = false
+}
+
+priv fn mpv_options(video: bool) -> Vec<core.Pair<str, str>> {
+    let opts: Vec<core.Pair<str, str>> = []
+    if video { opts.push(core.Pair { a: "vo", b: "libmpv" }) } else { opts.push(core.Pair { a: "vid", b: "no" }) }
+    opts.push(core.Pair { a: "pause", b: "yes" })
+    opts.push(core.Pair { a: "keep-open", b: "yes" })
+    opts.push(core.Pair { a: "load-scripts", b: "no" })
+    opts.push(core.Pair { a: "audio-client-name", b: "Monodrive" })
+    move opts
+}
+
+priv fn toggle_range(start: Option<f64>, end: Option<f64>, duration: Option<f64>) -> Option<(f64, f64)> {
+    match (start, end) {
+        (.Some(s), .Some(e)) => if e > s { .Some((s, e)) } else { .None }
+        (.Some(s), .None) => if duration is .Some(d) && d > s { .Some((s, d)) } else { .None }
+        (.None, .Some(e)) => if e > 0.0 { .Some((0.0, e)) } else { .None }
+        _ => .None
+    }
+}
+
+fn MediaController.close_active(mut c: MediaController) needs { core.Core } {
+    if c.active.take() is .Some(id) {
+        let _closed: bool = try { core.media_close(id)?; true } catch { core.Failure.Said(_) | core.Failure.Cancelled => false }
+    }
+    c.video = false
+    c.muted = false
+    c.silenced = false
+}
+
+fn MediaController.snapshot(c: MediaController) -> MediaStateDto needs { core.Core } fails { core.Failure } {
+    let .Some(id) = c.active else {
+        return MediaStateDto { available: core.media_available()? }
+    }
+    let .Some(st) = core.media_status(id)? else {
+        return MediaStateDto { available: core.media_available()? }
+    }
+    MediaStateDto {
+        available: true
+        video: c.video
+        playing: st.playing
+        muted: c.muted || c.silenced
+        frame_ready: st.frame_ready
+        position: st.position
+        duration: st.duration
+        width: st.width
+        height: st.height
+    }
+}
+
+fn MediaController.handle(mut c: MediaController, task: MediaTask) -> Event needs { core.Core } fails { core.Failure } {
+    match task {
+        .Open { window, path, video, max_w, max_h } => {
+            c.close_active()
+            let w = std.num.clamp(max_w, 64u64, 2048u64)
+            let h = std.num.clamp(max_h, 64u64, 2048u64)
+            let opened = core.media_open(window, path, video, w, h, mpv_options(video))?
+            c.active = opened
+            c.video = video && opened.is_some()
+            c.muted = false
+            c.silenced = false
+            .Media { state: c.snapshot()? }
+        }
+        .Toggle { start, end } => {
+            if c.active is .Some(id) && core.media_status(id)? is .Some(st) {
+                if st.playing {
+                    core.media_pause(id)?
+                } else {
+                    let range = toggle_range(start, end, st.duration)
+                    let bounds: Option<(f64, f64)> = if range.is_some() { range }
+                        else if st.duration is .Some(d) { .Some((0.0, d)) }
+                        else { .None }
+                    if bounds is .Some((from, to)) {
+                        let at = st.position
+                        if at < from || at >= to - 0.05 {
+                            core.media_seek(id, from)?
+                        } else if st.eof {
+                            core.media_seek(id, at)?
+                        }
+                        let stop_at: Option<f64> = if range is .Some((_, stop)) { .Some(stop) } else { .None }
+                        core.media_play(id, stop_at)?
+                    }
+                }
+            }
+            .Media { state: c.snapshot()? }
+        }
+        .Pause => {
+            if c.active is .Some(id) { core.media_pause(id)? }
+            .Media { state: c.snapshot()? }
+        }
+        .Seek { seconds } => {
+            if c.active is .Some(id) { core.media_seek(id, seconds.max(0.0))? }
+            .Media { state: c.snapshot()? }
+        }
+        .SetMuted { muted } => {
+            c.muted = muted
+            if c.active is .Some(id) { core.media_set_muted(id, c.muted || c.silenced)? }
+            .Media { state: c.snapshot()? }
+        }
+        .Silence { silenced } => {
+            c.silenced = silenced
+            if c.active is .Some(id) { core.media_set_muted(id, c.muted || c.silenced)? }
+            .Media { state: c.snapshot()? }
+        }
+        .Resize { max_w, max_h } => {
+            if c.active is .Some(id) {
+                core.media_resize(id, std.num.clamp(max_w, 64u64, 2048u64), std.num.clamp(max_h, 64u64, 2048u64))?
+            }
+            .Done
+        }
+        .Poll => .Media { state: c.snapshot()? }
+        .Close => {
+            c.close_active()
+            .Done
+        }
+    }
+}
+
+fn work_media_lane(desk: u64, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { core.Calls } {
+    let ctrl = MediaController {}
+    loop {
+        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => break }
+        let id = request.id
+        provide { core.Native(desk, id) } {
+            let ev: Event = match request.task {
+                .Media { task } => try { ctrl.handle(task)? } catch {
+                    core.Failure.Said(error) => .Failed { error }
+                    core.Failure.Cancelled => .Done
+                }
+                _ => .Failed { error: "The desktop service is unavailable." }
+            }
+            core.Calls.end(desk, id)
+            let _ = replies.try_send(Reply { id, event: move ev })
+            core.Calls.wake(desk)
+        }
+    }
+    if ctrl.active.is_some() {
+        core.Calls.begin(desk, 0)
+        provide { core.Native(desk, 0) } { ctrl.close_active() }
+        core.Calls.end(desk, 0)
+    }
+}

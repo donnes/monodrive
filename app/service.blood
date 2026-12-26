@@ -571,6 +571,7 @@ enum Event {
     Destination { path: str, select: Option<str> }
     Completions { paths: Vec<str> }
     Picture { width: u64, height: u64 }
+    Pixels { width: u64, height: u64, rgba: Vec<u8> }
     VideoFrame { width: u64, height: u64 }
     Details { details: Details }
     FolderSize { size: FolderSizeDto }

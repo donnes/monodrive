@@ -1,13 +1,9 @@
 use crate::{
-    bridge::plans,
+    bridge::{media, plans},
     browse::store,
     changes::{self, Changed},
     details::{self, FolderSizeDto},
-    drag,
-    edits::{self, EditEvent, EditTask},
-    feedback, file_icons, finder,
-    media::{self, MediaState, MediaTask},
-    notify, onboarding, platform, quick_look,
+    drag, feedback, file_icons, finder, notify, onboarding, platform, quick_look,
     settings::{self, Settings},
     sharing,
 };
@@ -195,12 +191,6 @@ pub(crate) enum Task {
     OpenUrl {
         url: String,
     },
-    Media {
-        task: MediaTask,
-    },
-    Edit {
-        task: EditTask,
-    },
     Eject {
         mount: PathBuf,
     },
@@ -302,12 +292,6 @@ pub(crate) enum Event {
     FolderSize {
         size: FolderSizeDto,
     },
-    Media {
-        state: MediaState,
-    },
-    Edit {
-        event: EditEvent,
-    },
     Changed {
         changed: Changed,
     },
@@ -358,7 +342,6 @@ pub(crate) struct Worker {
     favorites: Option<disk::Watch>,
     folders: std::collections::HashMap<PathBuf, disk::Watch>,
     volumes: Option<volumes::Watch>,
-    media: media::Controller,
 }
 
 impl Worker {
@@ -669,75 +652,6 @@ impl Worker {
                 details::open_url(&url)?;
                 Event::Done
             }
-            Task::Media { task } => self.media.handle(task, tx)?,
-            Task::Edit { task } => match task {
-                EditTask::Open { path } => Event::Edit {
-                    event: edits::open(&path)?,
-                },
-                EditTask::Render {
-                    path,
-                    steps,
-                    max_edge,
-                } => {
-                    let core_steps: Vec<_> = steps.into_iter().map(Into::into).collect();
-                    Event::Picture(Some(edits::render_picture(&path, &core_steps, max_edge)?))
-                }
-                EditTask::SavePicture {
-                    path,
-                    opened,
-                    steps,
-                    save,
-                } => {
-                    let core_steps: Vec<_> = steps.into_iter().map(Into::into).collect();
-                    Event::Edit {
-                        event: edits::save_picture(
-                            self.client()?,
-                            &path,
-                            &opened,
-                            &core_steps,
-                            save,
-                        )?,
-                    }
-                }
-                EditTask::SaveMedia {
-                    path,
-                    opened,
-                    clips,
-                    audio_only,
-                    save,
-                    cancel,
-                } => {
-                    let core_clips: Vec<_> = clips.into_iter().map(Into::into).collect();
-                    Event::Edit {
-                        event: edits::save_media(
-                            self.client()?,
-                            &path,
-                            &opened,
-                            &core_clips,
-                            audio_only,
-                            save,
-                            &cancel,
-                        )?,
-                    }
-                }
-                EditTask::SaveFrame {
-                    path,
-                    opened,
-                    seconds,
-                } => Event::Edit {
-                    event: edits::save_frame(self.client()?, &path, &opened, seconds)?,
-                },
-                EditTask::FreezeFrame {
-                    path,
-                    seconds,
-                    turns,
-                } => Event::Picture(Some(edits::freeze_frame(&path, seconds, turns)?)),
-                EditTask::Filmstrip {
-                    path,
-                    count,
-                    height,
-                } => Event::Picture(Some(edits::filmstrip(&path, count, height)?)),
-            },
             Task::Eject { mount } => {
                 let result = self
                     .client()?

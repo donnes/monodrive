@@ -1,0 +1,844 @@
+namespace monodrive
+
+const EDIT_PREPARED_PREFIX: str = ".monodrive-edit-"
+
+/// Turns `quarter_turns` into 0, 1, 2, or 3 clockwise quarter-turns.
+fn rem_euclid_4(turns: i64) -> u8 {
+    let r = turns % 4
+    (if r < 0 { r + 4 } else { r }).to_u8()
+}
+
+/// Formats `v` with exactly three digits after the decimal point, matching Rust `{v:.3}`.
+fn fmt_3(v: f64) -> str {
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    let scaled = (a * 1000.0 + 0.5).floor().to_u64()
+    let whole = scaled / 1000
+    let frac = scaled % 1000
+    let f = if frac < 10 { "00$frac" } else if frac < 100 { "0$frac" } else { "$frac" }
+    if neg && scaled > 0 { "-$whole.$f" } else { "$whole.$f" }
+}
+
+priv fn ext_of(path: str) -> Option<str> {
+    let name = std.path.file_name(path) ?? { return .None }
+    let last: Option<u64> = .None
+    for i in 0..name.len() { if name.byte(i) == '.' { last = .Some(i) } }
+    if last is .Some(dot) && dot > 0 && dot + 1 < name.len() { .Some(name[dot + 1..].clone()) } else { .None }
+}
+
+fn image_uti(ext: str) -> Option<str> {
+    match core.ascii_lower(ext) {
+        "jpg" | "jpeg" => .Some("public.jpeg")
+        "heic" | "heif" => .Some("public.heic")
+        "tif" | "tiff" => .Some("public.tiff")
+        "bmp" => .Some("com.microsoft.bmp")
+        "png" => .Some("public.png")
+        _ => .None
+    }
+}
+
+fn linux_image_format(ext: str) -> Option<str> {
+    match core.ascii_lower(ext) {
+        "jpg" | "jpeg" => .Some("jpeg")
+        "bmp" => .Some("bmp")
+        "tif" | "tiff" => .Some("tiff")
+        "webp" => .Some("webp")
+        "png" => .Some("png")
+        _ => .None
+    }
+}
+
+fn edit_picture_extension(path: str) -> str {
+    if ext_of(path) is .Some(ext) && image_uti(ext).is_some() { return ext }
+    "png"
+}
+
+fn edit_video_extension(path: str) -> str {
+    if ext_of(path) is .Some(ext) {
+        match core.ascii_lower(ext) {
+            "mov" | "mp4" | "m4v" => return ext
+            _ => {}
+        }
+    }
+    "mp4"
+}
+
+fn edit_prepared_path(folder: str, extension: str) -> str needs { core.Core } fails { core.Failure } {
+    let tok = core.edit_token()?
+    std.path.join(folder, "$EDIT_PREPARED_PREFIX$tok.$extension")
+}
+
+/// Reads the `owner.Opened` stamp for `path` through the owner disk check.
+fn read_opened_edit(path: str) -> owner.Opened needs { core.Core } fails { core.Failure } {
+    if !path.starts_with("/") { fail .Said("$path: paths must be absolute.") }
+    let found = try { owner.existing(path)? } catch { owner.Refused { why } => fail core.Failure.Said(why) }
+    owner.Opened { path: path.clone(), id: found.id, stamp: found.stamp }
+}
+
+/// Concatenates two 2D affine transforms: `first`, then `then`.
+fn affine_concat(first: core.Affine6, then: core.Affine6) -> core.Affine6 {
+    core.Affine6 {
+        a: first.a * then.a + first.b * then.c
+        b: first.a * then.b + first.b * then.d
+        c: first.c * then.a + first.d * then.c
+        d: first.c * then.b + first.d * then.d
+        tx: first.tx * then.a + first.ty * then.c + then.tx
+        ty: first.tx * then.b + first.ty * then.d + then.ty
+    }
+}
+
+fn affine_translate(x: f64, y: f64) -> core.Affine6 {
+    core.Affine6 { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: x, ty: y }
+}
+
+/// Stands an AVAsset track upright with its top-left corner at `(0, 0)`.
+fn av_upright(natural_w: f64, natural_h: f64, t: core.Affine6) -> (core.Affine6, f64, f64) {
+    let xs: [f64; 4] = [0.0, natural_w, 0.0, natural_w]
+    let ys: [f64; 4] = [0.0, 0.0, natural_h, natural_h]
+    let x0 = std.f64.MAX
+    let y0 = std.f64.MAX
+    let x1 = std.f64.MIN
+    let y1 = std.f64.MIN
+    for i in 0..4u64 {
+        let px = xs[i] * t.a + ys[i] * t.c + t.tx
+        let py = xs[i] * t.b + ys[i] * t.d + t.ty
+        x0 = x0.min(px); y0 = y0.min(py)
+        x1 = x1.max(px); y1 = y1.max(py)
+    }
+    (affine_concat(t, affine_translate(-x0, -y0)), x1 - x0, y1 - y0)
+}
+
+/// Applies video rotates and crops in order, returning final affine transform and even render size.
+fn av_framed(start_t: core.Affine6, start_w: f64, start_h: f64, clips: [EditClip]) -> (core.Affine6, f64, f64) fails { core.Failure } {
+    let t = start_t
+    let w = start_w
+    let h = start_h
+    for clip in clips {
+        match clip {
+            .Rotate { quarter_turns } => {
+                let q = rem_euclid_4(quarter_turns)
+                if q == 1 {
+                    t = affine_concat(t, core.Affine6 { a: 0.0, b: 1.0, c: -1.0, d: 0.0, tx: h, ty: 0.0 })
+                    let old_w = w; w = h; h = old_w
+                } else if q == 2 {
+                    t = affine_concat(t, core.Affine6 { a: -1.0, b: 0.0, c: 0.0, d: -1.0, tx: w, ty: h })
+                } else if q == 3 {
+                    t = affine_concat(t, core.Affine6 { a: 0.0, b: -1.0, c: 1.0, d: 0.0, tx: 0.0, ty: w })
+                    let old_w = w; w = h; h = old_w
+                }
+            }
+            .Crop { rect } => {
+                if rect.width < 2.0 || rect.height < 2.0 { fail .Said("A crop needs some width and height.") }
+                if rect.x < 0.0 || rect.y < 0.0 || rect.x + rect.width > w || rect.y + rect.height > h {
+                    fail .Said("That crop is outside the video.")
+                }
+                t = affine_concat(t, affine_translate(-rect.x, -rect.y))
+                w = (rect.width * 0.5).floor() * 2.0
+                h = (rect.height * 0.5).floor() * 2.0
+            }
+            .Trim { .. } | .Mute => {}
+        }
+    }
+    (t, w, h)
+}
+
+fn parse_ffprobe_dims(text: str) -> Option<(u64, u64)> {
+    let trimmed = text.trim()
+    let x_at = try { std.text.find(trimmed, "x")? } catch { std.NotFound { .. } => return .None }
+    let w = std.num.parse_u64(trimmed[0..x_at]) ?? { return .None }
+    let h = std.num.parse_u64(trimmed[x_at + 1..trimmed.len()]) ?? { return .None }
+    if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+}
+
+fn parse_ffprobe_duration(text: str) -> Option<f64> {
+    let d = std.num.parse_f64(text.trim()) ?? { return .None }
+    if std.f64.is_finite(d) && d > 0.0 { .Some(d) } else { .None }
+}
+
+fn probe_media_dimensions(path: str) -> (u64, u64) needs { core.Core } {
+    if (core.image_dimensions(path) ?? .None) is .Some(pair) && pair.a > 0 && pair.b > 0 {
+        return (pair.a, pair.b)
+    }
+    if std.os.target() is .MacOs {
+        if (try core.av_probe(path)) is .Ok(info) {
+            let (_, w, h) = av_upright(info.natural_w, info.natural_h, info.transform)
+            return (w.round().max(0.0).to_u64(), h.round().max(0.0).to_u64())
+        }
+        return (0, 0)
+    }
+    let args: Vec<str> = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", path.clone()]
+    if (try core.run_process_stdout("ffprobe", args)) is .Ok(bytes) {
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        if parse_ffprobe_dims(text) is .Some(dims) { return dims }
+    }
+    (0, 0)
+}
+
+fn color_to_rgba8(c: EditColor) -> core.Rgba8 {
+    core.Rgba8 {
+        r: (c.r.clamp(0.0, 1.0) * 255.0).round().to_u8()
+        g: (c.g.clamp(0.0, 1.0) * 255.0).round().to_u8()
+        b: (c.b.clamp(0.0, 1.0) * 255.0).round().to_u8()
+        a: (c.a.clamp(0.0, 1.0) * 255.0).round().to_u8()
+    }
+}
+
+/// Crisp scalable 5x7 bitmap font for Linux pure-Blood text layout.
+fn glyph_5x7(ch: u32) -> [u8; 7] {
+    let up = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    match up {
+        65 => [0x0Eu8, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11] // A
+        66 => [0x1Eu8, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E] // B
+        67 => [0x0Eu8, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E] // C
+        68 => [0x1Eu8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E] // D
+        69 => [0x1Fu8, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F] // E
+        70 => [0x1Fu8, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10] // F
+        71 => [0x0Eu8, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F] // G
+        72 => [0x11u8, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11] // H
+        73 => [0x0Eu8, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E] // I
+        74 => [0x07u8, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C] // J
+        75 => [0x11u8, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11] // K
+        76 => [0x10u8, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F] // L
+        77 => [0x11u8, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11] // M
+        78 => [0x11u8, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11] // N
+        79 => [0x0Eu8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E] // O
+        80 => [0x1Eu8, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10] // P
+        81 => [0x0Eu8, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D] // Q
+        82 => [0x1Eu8, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11] // R
+        83 => [0x0Fu8, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E] // S
+        84 => [0x1Fu8, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04] // T
+        85 => [0x11u8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E] // U
+        86 => [0x11u8, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04] // V
+        87 => [0x11u8, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11] // W
+        88 => [0x11u8, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11] // X
+        89 => [0x11u8, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04] // Y
+        90 => [0x1Fu8, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F] // Z
+        48 => [0x0Eu8, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E] // 0
+        49 => [0x04u8, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E] // 1
+        50 => [0x0Eu8, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F] // 2
+        51 => [0x1Eu8, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E] // 3
+        52 => [0x02u8, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02] // 4
+        53 => [0x1Fu8, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E] // 5
+        54 => [0x0Eu8, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E] // 6
+        55 => [0x1Fu8, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08] // 7
+        56 => [0x0Eu8, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E] // 8
+        57 => [0x0Eu8, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E] // 9
+        46 => [0x00u8, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C] // .
+        44 => [0x00u8, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08] // ,
+        33 => [0x04u8, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04] // !
+        63 => [0x0Eu8, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04] // ?
+        58 => [0x00u8, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00] // :
+        45 => [0x00u8, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00] // -
+        43 => [0x00u8, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00] // +
+        47 => [0x01u8, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10] // /
+        40 => [0x02u8, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02] // (
+        41 => [0x08u8, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08] // )
+        95 => [0x00u8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F] // _
+        61 => [0x00u8, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00] // =
+        32 => [0x00u8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // space
+        _ => [0x1Fu8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F]
+    }
+}
+
+priv fn decode_utf8_at(s: str, mut at: u64) -> u32 {
+    let b0 = s.byte(at).to_u32()
+    if b0 < 0x80u32 { at += 1; return b0 }
+    if (b0 & 0xe0u32) == 0xc0u32 && at + 1 < s.len() {
+        let b1 = s.byte(at + 1).to_u32()
+        at += 2
+        return ((b0 & 0x1fu32) << 6) | (b1 & 0x3fu32)
+    }
+    if (b0 & 0xf0u32) == 0xe0u32 && at + 2 < s.len() {
+        let b1 = s.byte(at + 1).to_u32()
+        let b2 = s.byte(at + 2).to_u32()
+        at += 3
+        return ((b0 & 0x0fu32) << 12) | ((b1 & 0x3fu32) << 6) | (b2 & 0x3fu32)
+    }
+    if (b0 & 0xf8u32) == 0xf0u32 && at + 3 < s.len() {
+        let b1 = s.byte(at + 1).to_u32()
+        let b2 = s.byte(at + 2).to_u32()
+        let b3 = s.byte(at + 3).to_u32()
+        at += 4
+        return ((b0 & 0x07u32) << 18) | ((b1 & 0x3fu32) << 12) | ((b2 & 0x3fu32) << 6) | (b3 & 0x3fu32)
+    }
+    at += 1
+    0xfffdu32
+}
+
+priv fn polyline_center(points: [EditPt]) -> EditPt {
+    let r = around_pts(points)
+    EditPt { x: r.x + r.width * 0.5, y: r.y + r.height * 0.5 }
+}
+
+priv fn compile_polyline_op(points: [EditPt], color: EditColor, width: f64, rotation: f64, single_alpha: bool, cur_w: u64, cur_h: u64) -> Option<core.RasterOp> {
+    if points.is_empty() { return .None }
+    let center = polyline_center(points)
+    let pts: Vec<EditPt> = [turned_pt(p, center, rotation) for p in points]
+    let rgba = color_to_rgba8(color)
+    if single_alpha && rgba.a < 255u8 {
+        let r = (width * 0.5).max(0.5)
+        let pad = (r + 2.0).ceil().to_i64()
+        let min_x = pts[0].x; let min_y = pts[0].y; let max_x = pts[0].x; let max_y = pts[0].y
+        let out_pts: Vec<core.Pt2> = []
+        for p in pts {
+            min_x = min_x.min(p.x); min_y = min_y.min(p.y)
+            max_x = max_x.max(p.x); max_y = max_y.max(p.y)
+            out_pts.push(core.Pt2 { x: p.x, y: p.y })
+        }
+        let x0 = std.num.max(min_x.floor().to_i64() - pad, 0i64)
+        let y0 = std.num.max(min_y.floor().to_i64() - pad, 0i64)
+        let x1 = std.num.min(max_x.ceil().to_i64() + pad, cur_w.to_i64() - 1)
+        let y1 = std.num.min(max_y.ceil().to_i64() + pad, cur_h.to_i64() - 1)
+        return .Some(.PolylineMask { points: move out_pts, width, color: rgba, x0, y0, x1, y1 })
+    }
+    let segs: Vec<core.Seg4> = []
+    if pts.len() == 1 {
+        segs.push(core.Seg4 { x0: pts[0].x, y0: pts[0].y, x1: pts[0].x, y1: pts[0].y })
+    } else {
+        for i in 1..pts.len() {
+            segs.push(core.Seg4 { x0: pts[i - 1].x, y0: pts[i - 1].y, x1: pts[i].x, y1: pts[i].y })
+        }
+    }
+    .Some(.Segments { segments: move segs, width, color: rgba })
+}
+
+/// Validates and compiles high-level picture steps into low-level Linux raster primitives.
+fn compile_raster_ops(steps: [EditStep], start_w: u64, start_h: u64) -> Vec<core.RasterOp> fails { core.Failure } {
+    let cur_w = start_w
+    let cur_h = start_h
+    let ops: Vec<core.RasterOp> = []
+    for step in steps {
+        match step {
+            .Crop { rect } => {
+                if rect.width < 1.0 || rect.height < 1.0 { fail .Said("A crop needs some width and height.") }
+                let x = rect.x.max(0.0).round().to_u64()
+                let y = rect.y.max(0.0).round().to_u64()
+                let cw = rect.width.round().max(0.0).to_u64()
+                let ch = rect.height.round().max(0.0).to_u64()
+                if x >= cur_w || y >= cur_h || cw == 0 || ch == 0 { fail .Said("That crop is outside the picture.") }
+                let rw = std.num.min(cw, cur_w - x)
+                let rh = std.num.min(ch, cur_h - y)
+                cur_w = rw
+                cur_h = rh
+                ops.push(.Crop { x, y, width: rw, height: rh })
+            }
+            .Rotate { quarter_turns } => {
+                let q = rem_euclid_4(quarter_turns)
+                if q != 0 {
+                    if q % 2 == 1 { let tmp = cur_w; cur_w = cur_h; cur_h = tmp }
+                    ops.push(.Rotate { turns: q })
+                }
+            }
+            .Flip { vertical } => ops.push(.Flip { vertical })
+            .Pen { points, color, width, rotation } => {
+                if compile_polyline_op(points.view_of(), color, width, rotation, false, cur_w, cur_h) is .Some(op) {
+                    ops.push(move op)
+                }
+            }
+            .Highlighter { points, color, width, rotation } => {
+                if compile_polyline_op(points.view_of(), color, width, rotation, true, cur_w, cur_h) is .Some(op) {
+                    ops.push(move op)
+                }
+            }
+            .Arrow { from, to, color, width } => {
+                let angle = std.f64.atan2(to.y - from.y, to.x - from.x)
+                let barb = width * 4.0
+                let w1 = EditPt { x: to.x - barb * std.f64.cos(angle - 0.5), y: to.y - barb * std.f64.sin(angle - 0.5) }
+                let w2 = EditPt { x: to.x - barb * std.f64.cos(angle + 0.5), y: to.y - barb * std.f64.sin(angle + 0.5) }
+                ops.push(.Segments {
+                    segments: [
+                        core.Seg4 { x0: from.x, y0: from.y, x1: to.x, y1: to.y }
+                        core.Seg4 { x0: w1.x, y0: w1.y, x1: to.x, y1: to.y }
+                        core.Seg4 { x0: w2.x, y0: w2.y, x1: to.x, y1: to.y }
+                    ]
+                    width, color: color_to_rgba8(color)
+                })
+            }
+            .Rectangle { rect, color, width, rotation } => {
+                let c = EditPt { x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5 }
+                let c0 = turned_pt(EditPt { x: rect.x, y: rect.y }, c, rotation)
+                let c1 = turned_pt(EditPt { x: rect.x + rect.width, y: rect.y }, c, rotation)
+                let c2 = turned_pt(EditPt { x: rect.x + rect.width, y: rect.y + rect.height }, c, rotation)
+                let c3 = turned_pt(EditPt { x: rect.x, y: rect.y + rect.height }, c, rotation)
+                ops.push(.Segments {
+                    segments: [
+                        core.Seg4 { x0: c0.x, y0: c0.y, x1: c1.x, y1: c1.y }
+                        core.Seg4 { x0: c1.x, y0: c1.y, x1: c2.x, y1: c2.y }
+                        core.Seg4 { x0: c2.x, y0: c2.y, x1: c3.x, y1: c3.y }
+                        core.Seg4 { x0: c3.x, y0: c3.y, x1: c0.x, y1: c0.y }
+                    ]
+                    width, color: color_to_rgba8(color)
+                })
+            }
+            .Ellipse { rect, color, width, rotation } => {
+                let rx = rect.width * 0.5
+                let ry = rect.height * 0.5
+                if rx >= 0.5 && ry >= 0.5 {
+                    let c = EditPt { x: rect.x + rx, y: rect.y + ry }
+                    let n = (rx.max(ry) * 0.5).clamp(32.0, 160.0).to_u64()
+                    let pts: Vec<EditPt> = Vec.with_capacity<EditPt>(n + 1)
+                    for i in 0..(n + 1) {
+                        let angle = (i.to_f64() / n.to_f64()) * std.f64.TAU
+                        pts.push(turned_pt(EditPt { x: c.x + rx * std.f64.cos(angle), y: c.y + ry * std.f64.sin(angle) }, c, rotation))
+                    }
+                    let segs: Vec<core.Seg4> = Vec.with_capacity<core.Seg4>(n)
+                    for i in 1..pts.len() {
+                        segs.push(core.Seg4 { x0: pts[i - 1].x, y0: pts[i - 1].y, x1: pts[i].x, y1: pts[i].y })
+                    }
+                    ops.push(.Segments { segments: move segs, width, color: color_to_rgba8(color) })
+                }
+            }
+            .Redact { rect, rotation } => {
+                let c = EditPt { x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5 }
+                let corners: [EditPt; 4] = [
+                    turned_pt(EditPt { x: rect.x, y: rect.y }, c, rotation)
+                    turned_pt(EditPt { x: rect.x + rect.width, y: rect.y }, c, rotation)
+                    turned_pt(EditPt { x: rect.x + rect.width, y: rect.y + rect.height }, c, rotation)
+                    turned_pt(EditPt { x: rect.x, y: rect.y + rect.height }, c, rotation)
+                ]
+                let bx0 = corners[0].x; let by0 = corners[0].y; let bx1 = bx0; let by1 = by0
+                for p in corners { bx0 = bx0.min(p.x); by0 = by0.min(p.y); bx1 = bx1.max(p.x); by1 = by1.max(p.y) }
+                ops.push(.FillRotatedRect {
+                    x: rect.x, y: rect.y, width: rect.width, height: rect.height
+                    cx: c.x, cy: c.y, rotation
+                    x0: std.num.max(bx0.floor().to_i64(), 0i64)
+                    y0: std.num.max(by0.floor().to_i64(), 0i64)
+                    x1: std.num.min(bx1.ceil().to_i64(), cur_w.to_i64() - 1)
+                    y1: std.num.min(by1.ceil().to_i64(), cur_h.to_i64() - 1)
+                    color: core.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+                })
+            }
+            .Text { at, text, size, color, wrap, rotation } => {
+                let cell = (size / 7.0).max(1.0)
+                let char_adv = cell * 6.0
+                let line_h = cell * 9.0
+                let max_w = wrap ?? (cur_w.to_f64() - at.x).max(char_adv * 4.0)
+                let cols_f = (max_w / char_adv).floor()
+                let max_cols = if cols_f < 1.0 { 1u64 } else { cols_f.to_u64() }
+                let lines = wrap_text_lines(text, max_cols)
+                let max_len = 1u64
+                for l in lines {
+                    let cc = utf8_char_count(l)
+                    if cc > max_len { max_len = cc }
+                }
+                let total_w = max_len.to_f64() * char_adv
+                let total_h = (if lines.is_empty() { 1u64 } else { lines.len() }).to_f64() * line_h
+                let c = EditPt { x: at.x + total_w * 0.5, y: at.y + total_h * 0.5 }
+                let rects: Vec<core.Rect4> = []
+                for li in 0..lines.len() {
+                    let ly = at.y + li.to_f64() * line_h
+                    let line = lines[li]
+                    let pos = 0u64
+                    let ci = 0u64
+                    while pos < line.len() {
+                        let ch = decode_utf8_at(line, mut pos)
+                        let lx = at.x + ci.to_f64() * char_adv
+                        let bits = glyph_5x7(ch)
+                        for row in 0..7u64 {
+                            let mask = bits[row]
+                            for col in 0..5u64 {
+                                if ((mask >> (4 - col).to_u8()) & 1u8) == 1u8 {
+                                    let rx = lx + col.to_f64() * cell
+                                    let ry = ly + row.to_f64() * cell
+                                    if rotation == 0.0 {
+                                        rects.push(core.Rect4 { x: rx, y: ry, w: cell, h: cell })
+                                    } else {
+                                        let p = turned_pt(EditPt { x: rx + cell * 0.5, y: ry + cell * 0.5 }, c, rotation)
+                                        rects.push(core.Rect4 { x: p.x - cell * 0.5, y: p.y - cell * 0.5, w: cell, h: cell })
+                                    }
+                                }
+                            }
+                        }
+                        ci += 1
+                    }
+                }
+                if !rects.is_empty() {
+                    ops.push(.FillRects { rects: move rects, color: color_to_rgba8(color) })
+                }
+            }
+        }
+    }
+    move ops
+}
+
+priv fn compile_cg_ops(steps: [EditStep], start_w: u64, start_h: u64) -> Vec<core.CgOp> needs { core.Core } fails { core.Failure } {
+    let cur_w = start_w.to_f64()
+    let cur_h = start_h.to_f64()
+    let ops: Vec<core.CgOp> = []
+    for step in steps {
+        match step {
+            .Crop { rect } => {
+                if rect.width < 1.0 || rect.height < 1.0 { fail .Said("A crop needs some width and height.") }
+                ops.push(.Crop { x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+                cur_w = (cur_w - rect.x.max(0.0)).max(0.0).min(rect.width)
+                cur_h = (cur_h - rect.y.max(0.0)).max(0.0).min(rect.height)
+            }
+            .Rotate { quarter_turns } => {
+                let q = rem_euclid_4(quarter_turns)
+                if q != 0 {
+                    if q % 2 == 1 { let tmp = cur_w; cur_w = cur_h; cur_h = tmp }
+                    ops.push(.Rotate { turns: q })
+                }
+            }
+            .Flip { vertical } => ops.push(.Flip { vertical })
+            .Pen { points, color, width, rotation } | .Highlighter { points, color, width, rotation } => {
+                let c = polyline_center(points.view_of())
+                let pts: Vec<core.Pt2> = [core.Pt2 { x: p.x, y: p.y } for p in points]
+                ops.push(.Stroke {
+                    points: move pts, color: core.Color4 { r: color.r, g: color.g, b: color.b, a: color.a }
+                    width, cx: c.x, cy: c.y, rotation
+                })
+            }
+            .Arrow { from, to, color, width } => {
+                let col = core.Color4 { r: color.r, g: color.g, b: color.b, a: color.a }
+                ops.push(.Stroke { points: [core.Pt2 { x: from.x, y: from.y }, core.Pt2 { x: to.x, y: to.y }], color: col, width, cx: 0.0, cy: 0.0, rotation: 0.0 })
+                let angle = std.f64.atan2(to.y - from.y, to.x - from.x)
+                let barb = width * 4.0
+                for side in [-0.5f64, 0.5f64] {
+                    let wx = to.x - barb * std.f64.cos(angle + side)
+                    let wy = to.y - barb * std.f64.sin(angle + side)
+                    ops.push(.Stroke { points: [core.Pt2 { x: wx, y: wy }, core.Pt2 { x: to.x, y: to.y }], color: col, width, cx: 0.0, cy: 0.0, rotation: 0.0 })
+                }
+            }
+            .Rectangle { rect, color, width, rotation } => {
+                ops.push(.Rect {
+                    x: rect.x, y: rect.y, width: rect.width, height: rect.height
+                    color: core.Color4 { r: color.r, g: color.g, b: color.b, a: color.a }
+                    stroke_width: width, cx: rect.x + rect.width * 0.5, cy: rect.y + rect.height * 0.5, rotation
+                })
+            }
+            .Ellipse { rect, color, width, rotation } => {
+                ops.push(.Ellipse {
+                    x: rect.x, y: rect.y, width: rect.width, height: rect.height
+                    color: core.Color4 { r: color.r, g: color.g, b: color.b, a: color.a }
+                    stroke_width: width, cx: rect.x + rect.width * 0.5, cy: rect.y + rect.height * 0.5, rotation
+                })
+            }
+            .Redact { rect, rotation } => {
+                ops.push(.FillRect {
+                    x: rect.x, y: rect.y, width: rect.width, height: rect.height
+                    color: core.Color4 { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+                    cx: rect.x + rect.width * 0.5, cy: rect.y + rect.height * 0.5, rotation
+                })
+            }
+            .Text { at, text, size, color, wrap, rotation } => {
+                let first = core.cg_measure_text(text, size, (cur_w - at.x).max(1.0))?
+                let (x, room) = text_sliver_room(at.x, first.single, wrap, cur_w)
+                let box = core.cg_measure_text(text, size, room.max(1.0))?
+                ops.push(.Text {
+                    x, y: at.y, width: box.width + 1.0, height: box.height + 1.0
+                    text: text.clone(), size, color: core.Color4 { r: color.r, g: color.g, b: color.b, a: color.a }
+                    cx: x + box.width * 0.5, cy: at.y + box.height * 0.5, rotation
+                })
+            }
+        }
+    }
+    move ops
+}
+
+priv fn apply_picture_steps(canvas: u64, width: u64, height: u64, steps: [EditStep]) needs { core.Core } fails { core.Failure } {
+    if steps.is_empty() { return }
+    if std.os.target() is .MacOs {
+        let ops = compile_cg_ops(steps, width, height)?
+        if !ops.is_empty() { let _ = core.cg_apply(canvas, ops)? }
+    } else {
+        let ops = compile_raster_ops(steps, width, height)?
+        if !ops.is_empty() { let _ = core.apply_raster(canvas, ops)? }
+    }
+}
+
+fn edit_render_picture(path: str, steps: [EditStep], max_edge: u64) -> (u64, u64, Vec<u8>) needs { core.Core } fails { core.Failure } {
+    let info = core.decode_image(path)?
+    let alive = true
+    defer { if alive { let _ = try core.drop_canvases([info.id]) } }
+    apply_picture_steps(info.id, info.width, info.height, steps)?
+    alive = false
+    core.read_canvas(info.id, max_edge)?
+}
+
+fn edit_flatten_picture(path: str, steps: [EditStep], into: str) needs { core.Core } fails { core.Failure } {
+    let ext = ext_of(into) ?? "png"
+    let format = if std.os.target() is .MacOs {
+        image_uti(ext) ?? { fail .Said("Pictures can't be saved as $into.") }
+    } else {
+        linux_image_format(ext) ?? { fail .Said("Pictures can't be saved as $into.") }
+    }
+    let info = core.decode_image(path)?
+    defer { let _ = try core.drop_canvases([info.id]) }
+    apply_picture_steps(info.id, info.width, info.height, steps)?
+    let strip = for s in steps { if s is .Redact { .. } { break true } } else { false }
+    core.encode_image(info.id, into, format, strip)?
+}
+
+/// Validates video/audio clips and builds the exact `ffmpeg` argument list.
+fn ffmpeg_export_args(path: str, clips: [EditClip], audio_only: bool, into: str, dup_trim_word: str = "clip") -> Vec<str> fails { core.Failure } {
+    let trim: Option<(f64, f64)> = .None
+    let muted = false
+    let filters: Vec<str> = []
+    for clip in clips {
+        match clip {
+            .Trim { start, end } => {
+                if end <= start || start < 0.0 { fail .Said("A trim's end must come after its start.") }
+                if trim.is_some() { fail .Said("A $dup_trim_word can only be trimmed once at a time.") }
+                trim = .Some((start, end))
+            }
+            .Rotate { quarter_turns } => {
+                match rem_euclid_4(quarter_turns) {
+                    1 => filters.push("transpose=1")
+                    2 => filters.push("transpose=1,transpose=1")
+                    3 => filters.push("transpose=2")
+                    _ => {}
+                }
+            }
+            .Crop { rect } => {
+                let w = std.num.max((rect.width * 0.5).floor().max(0.0).to_u64() * 2, 2u64)
+                let h = std.num.max((rect.height * 0.5).floor().max(0.0).to_u64() * 2, 2u64)
+                let x = rect.x.max(0.0).round().to_u64()
+                let y = rect.y.max(0.0).round().to_u64()
+                filters.push("crop=$w:$h:$x:$y")
+            }
+            .Mute => muted = true
+        }
+    }
+    let args: Vec<str> = ["-y", "-v", "error"]
+    if trim is .Some((start, end)) {
+        args.push("-ss")
+        args.push(fmt_3(start))
+        if end < std.f64.MAX * 0.5 {
+            args.push("-to")
+            args.push(fmt_3(end))
+        }
+    }
+    args.push("-i")
+    args.push(path.clone())
+    if audio_only {
+        args.push("-vn")
+        args.push("-c:a")
+        args.push("copy")
+    } else {
+        if muted { args.push("-an") }
+        if filters.is_empty() {
+            args.push("-c")
+            args.push("copy")
+        } else {
+            args.push("-vf")
+            args.push(std.text.join(filters, ","))
+            args.push("-c:v")
+            args.push("libx264")
+            args.push("-crf")
+            args.push("18")
+            args.push("-pix_fmt")
+            args.push("yuv420p")
+            if !muted {
+                args.push("-c:a")
+                args.push("copy")
+            }
+        }
+    }
+    args.push(into.clone())
+    move args
+}
+
+fn edit_export_media(path: str, clips: [EditClip], audio_only: bool, into: str, dup_trim_word: str = "clip") needs { core.Core } fails { core.Failure } {
+    if std.os.target() is .MacOs && !audio_only {
+        let info = core.av_probe(path)?
+        let trim: Option<core.Pair<f64, f64>> = .None
+        let muted = false
+        let reframed = false
+        for clip in clips {
+            match clip {
+                .Trim { start, end } => {
+                    if end <= start || start < 0.0 { fail .Said("A trim's end must come after its start.") }
+                    if trim.is_some() { fail .Said("A $dup_trim_word can only be trimmed once at a time.") }
+                    trim = .Some(core.Pair { a: start, b: end })
+                }
+                .Crop { .. } | .Rotate { .. } => reframed = true
+                .Mute => muted = true
+            }
+        }
+        let (up_t, up_w, up_h) = av_upright(info.natural_w, info.natural_h, info.transform)
+        let (final_t, render_w, render_h) = av_framed(up_t, up_w, up_h, clips)?
+        let mov = if ext_of(into) is .Some(e) { core.ascii_lower(e) == "mov" } else { false }
+        core.av_export(
+            path, into, core.AvExportOptions { mov, passthrough: !reframed, muted }, trim
+            if reframed { .Some(final_t) } else { .None }
+            render_w, render_h, info.frame_value, info.frame_timescale
+        )?
+        return
+    }
+    let args = ffmpeg_export_args(path, clips, audio_only, into, dup_trim_word)?
+    let res = core.run_process("ffmpeg", args)?
+    if !res.found { fail .Said("ffmpeg is required to export media on this system.") }
+    if !res.ok {
+        let detail = res.stderr.trim()
+        fail .Said(if detail == "" { "The export failed." } else { move detail })
+    }
+}
+
+priv fn save_target_folder(path: str, save: SaveTarget) -> str fails { core.Failure } {
+    let from = match save {
+        .As { path: dest } => dest
+        _ => path
+    }
+    try { std.path.parent(from)? } catch { std.NotFound { .. } => fail core.Failure.Said("That file has no folder.") }
+}
+
+priv fn save_target_to_owner(save: SaveTarget) -> owner.SaveTo {
+    match save {
+        .Copy => .Copy
+        .Replace => .Replace
+        .As { path } => .As { path: path.clone() }
+    }
+}
+
+priv fn decode_opened_json(opened_json: str) -> owner.Opened fails { core.Failure } {
+    try { std.json.decode<owner.Opened>(opened_json)? } catch { std.json.Bad { .. } => fail core.Failure.Said("Couldn’t read the opened file state.") }
+}
+
+priv fn submit_prepared_edit(source: owner.Opened, prepared: str, save: owner.SaveTo) -> EditEvent needs { core.Core } fails { core.Failure } {
+    let outcome = core.submit_change(.SaveEdit { source: source.clone(), prepared: prepared.clone(), save: save.clone() })?
+    let changed = outcome_changed(outcome, true)
+    if changed.error != "" { fail .Said(changed.error.clone()) }
+    .Saved { changed: move changed }
+}
+
+fn edit_open(path: str) -> EditEvent needs { core.Core } fails { core.Failure } {
+    let opened = read_opened_edit(path)?
+    let opened_json = std.json.encode(opened)
+    let (width, height) = probe_media_dimensions(path)
+    .Opened { opened: move opened_json, width, height }
+}
+
+fn edit_save_picture(path: str, opened_json: str, steps: [EditStep], save: SaveTarget) -> EditEvent needs { core.Core } fails { core.Failure } {
+    let source = decode_opened_json(opened_json)?
+    let folder = save_target_folder(path, save)?
+    let extension = match save {
+        .As { path: dest } => ext_of(dest) ?? "png"
+        _ => edit_picture_extension(path)
+    }
+    let prepared = edit_prepared_path(folder, extension)?
+    defer { let _ = try core.discard_prepared(prepared) }
+    edit_flatten_picture(path, steps, prepared)?
+    submit_prepared_edit(source, prepared, save_target_to_owner(save))?
+}
+
+fn edit_save_media(path: str, opened_json: str, clips: [EditClip], audio_only: bool, save: SaveTarget) -> EditEvent needs { core.Core } fails { core.Failure } {
+    let source = decode_opened_json(opened_json)?
+    let folder = save_target_folder(path, save)?
+    let extension = match save {
+        .As { path: dest } => ext_of(dest) ?? (if audio_only { "m4a" } else { "mp4" })
+        _ => if audio_only { ext_of(path) ?? "m4a" } else { edit_video_extension(path) }
+    }
+    let prepared = edit_prepared_path(folder, extension)?
+    defer { let _ = try core.discard_prepared(prepared) }
+    edit_export_media(path, clips, audio_only, prepared, "clip")?
+    submit_prepared_edit(source, prepared, save_target_to_owner(save))?
+}
+
+fn edit_save_frame(path: str, opened_json: str, seconds: f64) -> EditEvent needs { core.Core } fails { core.Failure } {
+    let source = decode_opened_json(opened_json)?
+    let folder = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail core.Failure.Said("That file has no folder.") }
+    let prepared = edit_prepared_path(folder, "png")?
+    defer { let _ = try core.discard_prepared(prepared) }
+    if std.os.target() is .MacOs {
+        core.av_frame_to_file(path, seconds, prepared, "public.png")?
+    } else {
+        let args: Vec<str> = ["-y", "-v", "error", "-ss", fmt_3(seconds.max(0.0)), "-i", path.clone(), "-frames:v", "1", prepared.clone()]
+        let res = core.run_process("ffmpeg", args)?
+        if !res.found { fail .Said("ffmpeg is required to capture a video frame.") }
+        if !res.ok { fail .Said("Couldn't capture that video frame.") }
+    }
+    submit_prepared_edit(source, prepared, .Copy)?
+}
+
+fn edit_freeze_frame(path: str, seconds: f64, turns: i64) -> (u64, u64, Vec<u8>) needs { core.Core } fails { core.Failure } {
+    let info = if std.os.target() is .MacOs {
+        core.av_frame_canvas(path, seconds)?
+    } else {
+        let args: Vec<str> = ["-v", "error", "-ss", fmt_3(seconds.max(0.0)), "-i", path.clone(), "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]
+        let png = try { core.run_process_stdout("ffmpeg", args)? } catch {
+            core.Failure.Said(why) => fail core.Failure.Said(if why == "missing" { "ffmpeg is required to capture a video frame." } else { "Couldn't capture that video frame." })
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        }
+        if png.is_empty() { fail .Said("Couldn't capture that video frame.") }
+        core.decode_png(move png)?
+    }
+    let alive = true
+    defer { if alive { let _ = try core.drop_canvases([info.id]) } }
+    let q = rem_euclid_4(turns)
+    if q != 0 { let _ = core.apply_raster(info.id, [.Rotate { turns: q }])? }
+    alive = false
+    core.read_canvas(info.id, 0)?
+}
+
+fn edit_filmstrip(path: str, count: u64, height: u64) -> (u64, u64, Vec<u8>) needs { core.Core } fails { core.Failure } {
+    let n = std.num.clamp(count, 3u64, 24u64)
+    let h = std.num.clamp(height, 24u64, 96u64)
+    let canvases: Vec<u64> = []
+    defer { let _ = try core.drop_canvases(canvases) }
+    if std.os.target() is .MacOs {
+        let info = core.av_probe(path)?
+        if !(std.f64.is_finite(info.duration) && info.duration > 0.0) {
+            fail .Said("$path has no length macOS can read.")
+        }
+        let slot = info.duration / n.to_f64()
+        let times: Vec<f64> = [slot * (i.to_f64() + 0.5) for i in 0..n]
+        canvases = core.av_filmstrip(path, times, h.to_f64(), slot * 0.5)?
+    } else {
+        let dur_args: Vec<str> = ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path.clone()]
+        let dur_bytes = try { core.run_process_stdout("ffprobe", dur_args)? } catch {
+            core.Failure.Said(_) => fail core.Failure.Said("Couldn't read the video's length.")
+            core.Failure.Cancelled => fail core.Failure.Cancelled
+        }
+        let duration = parse_ffprobe_duration(std.text.from_utf8_lossy(dur_bytes.view_of())) ?? {
+            fail .Said("Couldn't read the video's length.")
+        }
+        let slot = duration / n.to_f64()
+        for i in 0..n {
+            let at = slot * (i.to_f64() + 0.5)
+            let args: Vec<str> = ["-v", "error", "-ss", fmt_3(at), "-i", path.clone(), "-frames:v", "1", "-vf", "scale=-2:$h", "-f", "image2pipe", "-vcodec", "png", "-"]
+            let png = try { core.run_process_stdout("ffmpeg", args)? } catch {
+                core.Failure.Said(why) => {
+                    if why == "missing" { fail core.Failure.Said("ffmpeg is required to build a filmstrip.") }
+                    continue
+                }
+                core.Failure.Cancelled => fail core.Failure.Cancelled
+            }
+            if !png.is_empty() {
+                if (try core.decode_png(move png)) is .Ok(frame) { canvases.push(frame.id) }
+            }
+        }
+    }
+    if canvases.is_empty() { fail .Said("Couldn't build the filmstrip.") }
+    let taken = std.mem.take(mut canvases)
+    core.stitch_canvases(taken, h)?
+}
+
+fn answer_edit(task: EditTask) -> Event needs { core.Core } {
+    try {
+        match task {
+            .Open { path } => .Edit { event: edit_open(path)? }
+            .Render { path, steps, max_edge } => {
+                let (width, height, rgba) = edit_render_picture(path, steps.view_of(), max_edge)?
+                .Pixels { width, height, rgba: move rgba }
+            }
+            .SavePicture { path, opened, steps, save } =>
+                .Edit { event: edit_save_picture(path, opened, steps.view_of(), save)? }
+            .SaveMedia { path, opened, clips, audio_only, save } =>
+                .Edit { event: edit_save_media(path, opened, clips.view_of(), audio_only, save)? }
+            .SaveFrame { path, opened, seconds } =>
+                .Edit { event: edit_save_frame(path, opened, seconds)? }
+            .FreezeFrame { path, seconds, turns } => {
+                let (width, height, rgba) = edit_freeze_frame(path, seconds, turns)?
+                .Pixels { width, height, rgba: move rgba }
+            }
+            .Filmstrip { path, count, height } => {
+                let (width, height, rgba) = edit_filmstrip(path, count, height)?
+                .Pixels { width, height, rgba: move rgba }
+            }
+        }
+    } catch {
+        core.Failure.Said(error) => .Failed { error }
+        core.Failure.Cancelled => .Failed { error: "cancelled" }
+    }
+}

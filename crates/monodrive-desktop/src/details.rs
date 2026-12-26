@@ -1,5 +1,5 @@
 use crate::{
-    edits, media,
+    bridge::{edits, media},
     syntax::{self, MAX_LINE_CHARS, MAX_LINES, StyledLine},
 };
 use monodrive_core::{

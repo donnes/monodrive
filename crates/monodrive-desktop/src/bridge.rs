@@ -6,10 +6,12 @@ pub(crate) mod archives;
 mod browse;
 mod changes;
 mod disk;
+pub(crate) mod edits;
 mod files;
 mod localsend;
 mod markdown;
 mod mcp;
+pub(crate) mod media;
 mod names;
 mod notices;
 mod overview;
@@ -54,10 +56,12 @@ enum Ask {
     Browse { ask: browse::Ask },
     Changes { ask: changes::Ask },
     Disk { ask: disk::Ask },
+    Edits { ask: edits::Ask },
     Files { ask: files::Ask },
     LocalSend { ask: localsend::Ask },
     Markdown { ask: markdown::Ask },
     Mcp { ask: mcp::Ask },
+    Media { ask: media::Ask },
     Names { ask: names::Ask },
     Notices { ask: notices::Ask },
     Overview { ask: overview::Ask },
@@ -115,6 +119,10 @@ pub(crate) struct Desk {
     proc: proc::Table,
     /// Child processes, local file handles and locks for Blood's SFTP client.
     remote: remote::State,
+    /// Open canvases for Blood's picture and video edit lanes.
+    edits: edits::State,
+    /// Live media players for Blood's media lane.
+    media: media::State,
 }
 
 /// What a `Dismiss` stops a request's calls with. A mount takes its own.
@@ -206,6 +214,8 @@ impl Desk {
             owner: owner::State::default(),
             proc: proc::Table::default(),
             remote: remote::State::default(),
+            edits: edits::State::default(),
+            media: media::State::default(),
         }
     }
 
@@ -271,10 +281,12 @@ impl Desk {
                 Ask::Browse { ask } => ask.answer(&run),
                 Ask::Changes { ask } => ask.answer(&run),
                 Ask::Disk { ask } => ask.answer(),
+                Ask::Edits { ask } => ask.answer(&run),
                 Ask::Files { ask } => ask.answer(&run),
                 Ask::LocalSend { ask } => ask.answer(&run),
                 Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Mcp { ask } => ask.answer(&run),
+                Ask::Media { ask } => ask.answer(&run),
                 Ask::Names { ask } => ask.answer(),
                 Ask::Notices { ask } => ask.answer(),
                 Ask::Overview { ask } => ask.answer(),

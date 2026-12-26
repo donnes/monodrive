@@ -1,0 +1,408 @@
+namespace monodrive
+
+const MARK_SMALLEST: f64 = 2.0
+const MARK_SMALLEST_TEXT: f64 = 6.0
+
+/// Where a mark sits: `rect`, then turned clockwise about its center.
+@derive(Copy)
+struct MarkFrame {
+    rect: EditRect
+    rotation: f64
+}
+
+/// What a mark can be dragged by.
+@derive(Copy, Eq)
+enum MarkHandle {
+    /// From the top left, clockwise (0..4).
+    Corner(u64)
+    /// An arrow's ends.
+    From
+    To
+    Turn
+}
+
+fn deg_to_rad(degrees: f64) -> f64 { degrees * (std.f64.PI / 180.0) }
+
+/// `at` turned clockwise about `about`, in top-left coordinates.
+fn turned_pt(at: EditPt, about: EditPt, degrees: f64) -> EditPt {
+    if degrees == 0.0 { return at }
+    let (sin, cos) = std.f64.sin_cos(deg_to_rad(degrees))
+    let x = at.x - about.x
+    let y = at.y - about.y
+    EditPt { x: about.x + x * cos - y * sin, y: about.y + x * sin + y * cos }
+}
+
+fn around_pts(points: [EditPt]) -> EditRect {
+    if points.is_empty() { return EditRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+    let x0 = points[0].x
+    let y0 = points[0].y
+    let x1 = x0
+    let y1 = y0
+    for p in points {
+        x0 = x0.min(p.x)
+        y0 = y0.min(p.y)
+        x1 = x1.max(p.x)
+        y1 = y1.max(p.y)
+    }
+    EditRect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+/// How far `at` is from the segment `a` to `b`.
+fn off_segment(at: EditPt, a: EditPt, b: EditPt) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let length = dx * dx + dy * dy
+    let along = if length == 0.0 { 0.0 } else { (((at.x - a.x) * dx + (at.y - a.y) * dy) / length).clamp(0.0, 1.0) }
+    std.f64.hypot(at.x - a.x - along * dx, at.y - a.y - along * dy)
+}
+
+fn MarkFrame.center(f: MarkFrame) -> EditPt {
+    EditPt { x: f.rect.x + f.rect.width * 0.5, y: f.rect.y + f.rect.height * 0.5 }
+}
+
+fn MarkFrame.unturned_corner(f: MarkFrame, corner: u64) -> EditPt {
+    let r = f.rect
+    match corner % 4 {
+        0 => EditPt { x: r.x, y: r.y }
+        1 => EditPt { x: r.x + r.width, y: r.y }
+        2 => EditPt { x: r.x + r.width, y: r.y + r.height }
+        _ => EditPt { x: r.x, y: r.y + r.height }
+    }
+}
+
+/// A corner where it shows, in the picture's pixels.
+fn MarkFrame.corner(f: MarkFrame, corner: u64) -> EditPt {
+    turned_pt(f.unturned_corner(corner), f.center(), f.rotation)
+}
+
+/// The point above the top edge's middle, `by` pixels out from it.
+fn MarkFrame.above_top(f: MarkFrame, by: f64) -> EditPt {
+    let c = f.center()
+    turned_pt(EditPt { x: c.x, y: f.rect.y - by }, c, f.rotation)
+}
+
+/// Whether `at`, in the picture's pixels, is inside the frame.
+fn MarkFrame.contains(f: MarkFrame, at: EditPt, slop: f64) -> bool {
+    let local = turned_pt(at, f.center(), -f.rotation)
+    local.x >= f.rect.x - slop && local.x <= f.rect.x + f.rect.width + slop
+        && local.y >= f.rect.y - slop && local.y <= f.rect.y + f.rect.height + slop
+}
+
+/// Word-wraps `text` into lines fitting `max_cols` characters (matching Linux 5x7 raster).
+fn wrap_text_lines(text: str, max_cols: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let raw_lines = split_lines_exact(text)
+    for raw in raw_lines {
+        let cur = ""
+        let cur_chars = 0u64
+        for word in split_whitespace_words(raw) {
+            let w_chars = utf8_char_count(word)
+            if cur != "" && cur_chars + 1 + w_chars > max_cols {
+                lines.push(move cur)
+                cur = ""
+                cur_chars = 0
+            }
+            if cur != "" {
+                cur.push(" ")
+                cur_chars += 1
+            }
+            cur.push(word)
+            cur_chars += w_chars
+        }
+        lines.push(move cur)
+    }
+    move lines
+}
+
+/// Matches Rust `str::lines()`: splits on `\n` or `\r\n`, omitting one trailing empty line.
+priv fn split_lines_exact(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.len() == 0 { return move out }
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 10u8 {
+            let end = if i > start && text.byte(i - 1) == 13u8 { i - 1 } else { i }
+            out.push(text[start..end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() {
+        out.push(text[start..text.len()].clone())
+    }
+    move out
+}
+
+priv fn is_ascii_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8 }
+
+priv fn split_whitespace_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = 0u64
+    let n = line.len()
+    while i < n {
+        while i < n && is_ascii_ws(line.byte(i)) { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && !is_ascii_ws(line.byte(i)) { i += 1 }
+        out.push(line[start..i].clone())
+    }
+    move out
+}
+
+fn utf8_char_count(s: str) -> u64 {
+    let count = 0u64
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xc0u8) != 0x80u8 { count += 1 }
+    }
+    count
+}
+
+/// Frame of a text mark using the 5x7 font metrics (used when AppKit text measurement isn't called).
+fn text_frame_box(at: EditPt, text: str, size: f64, wrap: Option<f64>, pic_w: f64) -> EditRect {
+    let cell = (size / 7.0).max(1.0)
+    let char_adv = cell * 6.0
+    let line_h = cell * 9.0
+    let max_w = wrap ?? (pic_w - at.x).max(char_adv * 4.0)
+    let cols_f = (max_w / char_adv).floor()
+    let max_cols = if cols_f < 1.0 { 1u64 } else { cols_f.to_u64() }
+    let lines = wrap_text_lines(text, max_cols)
+    let max_len = 1u64
+    for l in lines {
+        let c = utf8_char_count(l)
+        if c > max_len { max_len = c }
+    }
+    let line_count = if lines.is_empty() { 1u64 } else { lines.len() }
+    EditRect { x: at.x, y: at.y, width: max_len.to_f64() * char_adv, height: line_count.to_f64() * line_h }
+}
+
+/// Exact macOS text sliver placement given measured single-line width.
+fn text_sliver_room(at_x: f64, single_w: f64, wrap: Option<f64>, pic_w: f64) -> (f64, f64) {
+    if wrap is .Some(w) { return (at_x, w) }
+    let room = pic_w - at_x
+    let x = if single_w > room && room < pic_w * 0.25 {
+        (pic_w - single_w).max(pic_w * 0.75)
+    } else { at_x }
+    (x, pic_w - x)
+}
+
+/// Drawn on the picture, as opposed to changing its shape.
+fn step_is_mark(step: EditStep) -> bool {
+    match step {
+        .Crop { .. } | .Rotate { .. } | .Flip { .. } => false
+        _ => true
+    }
+}
+
+/// Where this mark sits in a picture of `(pic_w, pic_h)`. `None` isn't a mark.
+fn step_frame(step: EditStep, pic_w: f64, pic_h: f64) -> Option<MarkFrame> {
+    let _ = pic_h
+    match step {
+        .Crop { .. } | .Rotate { .. } | .Flip { .. } => .None
+        .Pen { points, rotation, .. } | .Highlighter { points, rotation, .. } =>
+            .Some(MarkFrame { rect: around_pts(points.view_of()), rotation })
+        .Arrow { from, to, .. } => {
+            let pair: Vec<EditPt> = [from, to]
+            .Some(MarkFrame { rect: around_pts(pair.view_of()), rotation: 0.0 })
+        }
+        .Rectangle { rect, rotation, .. } | .Ellipse { rect, rotation, .. } | .Redact { rect, rotation } =>
+            .Some(MarkFrame { rect, rotation })
+        .Text { at, text, size, wrap, rotation, .. } =>
+            .Some(MarkFrame { rect: text_frame_box(at, text, size, wrap, pic_w), rotation })
+    }
+}
+
+/// What this mark can be dragged by, and where each handle is. `out` is how
+/// many pixels the turning handle sits off the mark.
+fn step_handles(step: EditStep, pic_w: f64, pic_h: f64, out: f64) -> Vec<(MarkHandle, EditPt)> {
+    if step is .Arrow { from, to, .. } {
+        return [(.From, from), (.To, to)]
+    }
+    let .Some(frame) = step_frame(step, pic_w, pic_h) else { return [] }
+    let handles: Vec<(MarkHandle, EditPt)> = []
+    for c in 0..4u64 { handles.push((.Corner(c), frame.corner(c))) }
+    handles.push((.Turn, frame.above_top(out)))
+    move handles
+}
+
+priv fn along_points(local: EditPt, points: [EditPt], reach: f64) -> bool {
+    if points.is_empty() { return false }
+    if points.len() == 1 { return off_segment(local, points[0], points[0]) <= reach }
+    for i in 1..points.len() {
+        if off_segment(local, points[i - 1], points[i]) <= reach { return true }
+    }
+    false
+}
+
+/// Whether a press at `at` lands on the mark's ink, or inside it for the ones
+/// that are solid. An empty box doesn't cover what's inside it.
+fn step_hit(step: EditStep, at: EditPt, pic_w: f64, pic_h: f64, slop: f64) -> bool {
+    let .Some(frame) = step_frame(step, pic_w, pic_h) else { return false }
+    let local = turned_pt(at, frame.center(), -frame.rotation)
+    match step {
+        .Pen { points, width, .. } | .Highlighter { points, width, .. } =>
+            along_points(local, points.view_of(), width * 0.5 + slop)
+        .Arrow { from, to, width, .. } => {
+            let pair: Vec<EditPt> = [from, to]
+            along_points(local, pair.view_of(), width * 0.5 + slop)
+        }
+        .Rectangle { rect, width, .. } => {
+            let reach = width * 0.5 + slop
+            frame.contains(at, reach) && (
+                local.x - rect.x < reach
+                || rect.x + rect.width - local.x < reach
+                || local.y - rect.y < reach
+                || rect.y + rect.height - local.y < reach
+            )
+        }
+        .Ellipse { rect, width, .. } => {
+            let center = frame.center()
+            let rx = (rect.width * 0.5).max(1.0)
+            let ry = (rect.height * 0.5).max(1.0)
+            let round = std.f64.hypot((local.x - center.x) / rx, (local.y - center.y) / ry)
+            (round - 1.0).abs() * rx.min(ry) <= width * 0.5 + slop
+        }
+        _ => frame.contains(at, slop)
+    }
+}
+
+/// The mark `dx` and `dy` pixels away.
+fn step_moved(step: EditStep, dx: f64, dy: f64) -> EditStep {
+    match step.clone() {
+        .Rectangle { rect, color, width, rotation } =>
+            .Rectangle { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, color, width, rotation }
+        .Ellipse { rect, color, width, rotation } =>
+            .Ellipse { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, color, width, rotation }
+        .Redact { rect, rotation } =>
+            .Redact { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, rotation }
+        .Arrow { from, to, color, width } =>
+            .Arrow { from: EditPt { x: from.x + dx, y: from.y + dy }, to: EditPt { x: to.x + dx, y: to.y + dy }, color, width }
+        .Text { at, text, size, color, wrap, rotation } =>
+            .Text { at: EditPt { x: at.x + dx, y: at.y + dy }, text, size, color, wrap, rotation }
+        .Pen { points, color, width, rotation } => {
+            let moved: Vec<EditPt> = [EditPt { x: p.x + dx, y: p.y + dy } for p in points]
+            .Pen { points: move moved, color, width, rotation }
+        }
+        .Highlighter { points, color, width, rotation } => {
+            let moved: Vec<EditPt> = [EditPt { x: p.x + dx, y: p.y + dy } for p in points]
+            .Highlighter { points: move moved, color, width, rotation }
+        }
+        other => other
+    }
+}
+
+/// The mark set to turn `degrees` clockwise. An arrow turns by its ends.
+fn step_turned_to(step: EditStep, degrees: f64) -> EditStep {
+    let rot = std.f64.rem_euclid(degrees, 360.0)
+    match step.clone() {
+        .Pen { points, color, width, .. } => .Pen { points, color, width, rotation: rot }
+        .Highlighter { points, color, width, .. } => .Highlighter { points, color, width, rotation: rot }
+        .Rectangle { rect, color, width, .. } => .Rectangle { rect, color, width, rotation: rot }
+        .Ellipse { rect, color, width, .. } => .Ellipse { rect, color, width, rotation: rot }
+        .Redact { rect, .. } => .Redact { rect, rotation: rot }
+        .Text { at, text, size, color, wrap, .. } => .Text { at, text, size, color, wrap, rotation: rot }
+        other => other
+    }
+}
+
+/// The mark in another ink. A redact stays black, and a highlighter keeps its alpha.
+fn step_in_color(step: EditStep, ink: EditColor) -> EditStep {
+    match step.clone() {
+        .Highlighter { points, color, width, rotation } =>
+            .Highlighter { points, color: EditColor { r: ink.r, g: ink.g, b: ink.b, a: color.a }, width, rotation }
+        .Pen { points, width, rotation, .. } => .Pen { points, color: ink, width, rotation }
+        .Arrow { from, to, width, .. } => .Arrow { from, to, color: ink, width }
+        .Rectangle { rect, width, rotation, .. } => .Rectangle { rect, color: ink, width, rotation }
+        .Ellipse { rect, width, rotation, .. } => .Ellipse { rect, color: ink, width, rotation }
+        .Text { at, text, size, wrap, rotation, .. } => .Text { at, text, size, color: ink, wrap, rotation }
+        other => other
+    }
+}
+
+/// Text gets a fixed place and width, so moving it later can't reflow it.
+fn step_pinned(step: EditStep, pic_w: f64, pic_h: f64) -> EditStep {
+    let _ = pic_h
+    if step is .Text { at, text, size, color, wrap, rotation } {
+        let frame = text_frame_box(at, text, size, wrap, pic_w)
+        let pinned_wrap: Option<f64> = if wrap.is_some() { wrap } else { .Some(frame.width.ceil() + 1.0) }
+        return .Text {
+            at: EditPt { x: frame.x, y: frame.y }, text: text.clone(), size, color
+            wrap: pinned_wrap, rotation
+        }
+    }
+    step.clone()
+}
+
+priv fn resize_side(scale: f64, was: f64) -> f64 {
+    if (scale < 0.0) == (was < 0.0) { 0.5 } else { -0.5 }
+}
+
+/// The mark dragged by `handle` to `to`, with the opposite corner holding still.
+fn step_resized(step: EditStep, handle: MarkHandle, to: EditPt, pic_w: f64, pic_h: f64) -> EditStep {
+    if step is .Arrow { from, to: head, color, width } {
+        return match handle {
+            .From => .Arrow { from: to, to: head, color, width }
+            .To => .Arrow { from, to, color, width }
+            _ => step.clone()
+        }
+    }
+    let .Corner(corner) = handle else { return step.clone() }
+    let .Some(frame) = step_frame(step, pic_w, pic_h) else { return step.clone() }
+    let held = frame.corner(corner + 2)
+    let dragged = frame.unturned_corner(corner)
+    let fixed = frame.unturned_corner(corner + 2)
+    let along = turned_pt(to, held, -frame.rotation)
+    let rx = along.x - held.x
+    let ry = along.y - held.y
+    let wx = dragged.x - fixed.x
+    let wy = dragged.y - fixed.y
+    let sx = if wx == 0.0 { 1.0 } else { rx / wx }
+    let sy = if wy == 0.0 { 1.0 } else { ry / wy }
+    match step.clone() {
+        .Rectangle { rect, color, width, rotation } => {
+            let nw = (rect.width * sx.abs()).max(MARK_SMALLEST)
+            let nh = (rect.height * sy.abs()).max(MARK_SMALLEST)
+            let c = turned_pt(EditPt { x: held.x + resize_side(sx, wx) * nw, y: held.y + resize_side(sy, wy) * nh }, held, frame.rotation)
+            .Rectangle { rect: EditRect { x: c.x - nw * 0.5, y: c.y - nh * 0.5, width: nw, height: nh }, color, width, rotation }
+        }
+        .Ellipse { rect, color, width, rotation } => {
+            let nw = (rect.width * sx.abs()).max(MARK_SMALLEST)
+            let nh = (rect.height * sy.abs()).max(MARK_SMALLEST)
+            let c = turned_pt(EditPt { x: held.x + resize_side(sx, wx) * nw, y: held.y + resize_side(sy, wy) * nh }, held, frame.rotation)
+            .Ellipse { rect: EditRect { x: c.x - nw * 0.5, y: c.y - nh * 0.5, width: nw, height: nh }, color, width, rotation }
+        }
+        .Redact { rect, rotation } => {
+            let nw = (rect.width * sx.abs()).max(MARK_SMALLEST)
+            let nh = (rect.height * sy.abs()).max(MARK_SMALLEST)
+            let c = turned_pt(EditPt { x: held.x + resize_side(sx, wx) * nw, y: held.y + resize_side(sy, wy) * nh }, held, frame.rotation)
+            .Redact { rect: EditRect { x: c.x - nw * 0.5, y: c.y - nh * 0.5, width: nw, height: nh }, rotation }
+        }
+        .Pen { points, color, width, rotation } => {
+            let old = frame.center()
+            let nw = frame.rect.width * sx.abs()
+            let nh = frame.rect.height * sy.abs()
+            let c = turned_pt(EditPt { x: held.x + resize_side(sx, wx) * nw, y: held.y + resize_side(sy, wy) * nh }, held, frame.rotation)
+            let scaled: Vec<EditPt> = [EditPt { x: c.x + (p.x - old.x) * sx, y: c.y + (p.y - old.y) * sy } for p in points]
+            .Pen { points: move scaled, color, width, rotation }
+        }
+        .Highlighter { points, color, width, rotation } => {
+            let old = frame.center()
+            let nw = frame.rect.width * sx.abs()
+            let nh = frame.rect.height * sy.abs()
+            let c = turned_pt(EditPt { x: held.x + resize_side(sx, wx) * nw, y: held.y + resize_side(sy, wy) * nh }, held, frame.rotation)
+            let scaled: Vec<EditPt> = [EditPt { x: c.x + (p.x - old.x) * sx, y: c.y + (p.y - old.y) * sy } for p in points]
+            .Highlighter { points: move scaled, color, width, rotation }
+        }
+        .Text { at: _, text, size, color, wrap, rotation } => {
+            let least = MARK_SMALLEST_TEXT / size
+            let diag = (rx * wx + ry * wy) / (wx * wx + wy * wy).max(1.0)
+            let sc = diag.max(least)
+            let nw = frame.rect.width * sc
+            let nh = frame.rect.height * sc
+            let c = turned_pt(EditPt { x: held.x + resize_side(1.0, wx) * nw, y: held.y + resize_side(1.0, wy) * nh }, held, frame.rotation)
+            let next_wrap: Option<f64> = if wrap is .Some(w) { .Some(w * sc) } else { .None }
+            .Text { at: EditPt { x: c.x - nw * 0.5, y: c.y - nh * 0.5 }, text, size: size * sc, color, wrap: next_wrap, rotation }
+        }
+        other => other
+    }
+}

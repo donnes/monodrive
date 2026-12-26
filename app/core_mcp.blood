@@ -11,10 +11,6 @@ pub enum McpAsk {
     WatchJournal
     WaitJournal { wait_ms: u64 }
     Clones { pairs: Vec<Pair<str, str>> }
-    OpenEdit { path: str }
-    RenderImage { source: str, steps: Vec<monodrive.McpEditStep>, extension: str }
-    RenderVideo { source: str, steps: Vec<monodrive.McpVideoClip>, extension: str }
-    DiscardEdit { path: str }
     Find { name: str, limit: u64 }
     SearchIndex { query: str, limit: u64 }
     Misread { line: str }
@@ -96,25 +92,6 @@ pub fn session_clones(pairs: Vec<Pair<str, str>>) -> Vec<bool> needs { Core } fa
     mcp(.Clones { pairs: pairs.clone() })?
 }
 
-/// Reads the file stamp an edit starts from.
-pub fn open_edit(path: str) -> Tried<monodrive.owner.Opened> needs { Core } fails { Failure } {
-    mcp(.OpenEdit { path: path.clone() })?
-}
-
-/// Draws an edited picture into a hidden prepared file beside `source`.
-pub fn render_image(source: str, steps: Vec<monodrive.McpEditStep>, extension: str) -> Tried<str> needs { Core } fails { Failure } {
-    mcp(.RenderImage { source: source.clone(), steps: steps.clone(), extension: extension.clone() })?
-}
-
-/// Exports an edited video into a hidden prepared file beside `source`.
-pub fn render_video(source: str, steps: Vec<monodrive.McpVideoClip>, extension: str) -> Tried<str> needs { Core } fails { Failure } {
-    mcp(.RenderVideo { source: source.clone(), steps: steps.clone(), extension: extension.clone() })?
-}
-
-/// Removes a hidden prepared edit file that wasn't moved into place.
-pub fn discard_edit(path: str) needs { Core } fails { Failure } {
-    let _ = Core.ask(.Mcp { ask: .DiscardEdit { path: path.clone() } })?
-}
 
 /// What the session's index finds by name, or `None` when no tool has started
 /// one.

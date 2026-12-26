@@ -1,0 +1,61 @@
+namespace monodrive.core
+
+@derive(std.Json, Copy)
+pub struct PlayerStatus {
+    playing: bool = false
+    position: f64 = 0.0
+    duration: Option<f64> = .None
+    eof: bool = false
+    frame_ready: bool = false
+    width: u64 = 0
+    height: u64 = 0
+}
+
+@derive(std.Json)
+pub enum MediaAsk {
+    Available
+    Open { window: u64, path: str, video: bool, max_w: u64, max_h: u64, options: Vec<Pair<str, str>> }
+    Play { id: u64, end: Option<f64> }
+    Pause { id: u64 }
+    Seek { id: u64, seconds: f64 }
+    SetMuted { id: u64, muted: bool }
+    Resize { id: u64, max_w: u64, max_h: u64 }
+    Status { id: u64 }
+    Close { id: u64 }
+}
+
+priv fn media<T: std.Json>(move ask: MediaAsk) -> T needs { Core } fails { Failure } { read(.Media { ask: move ask })? }
+
+pub fn media_available() -> bool needs { Core } fails { Failure } { media(.Available)? }
+
+pub fn media_open(window: u64, path: str, video: bool, max_w: u64, max_h: u64, options: Vec<Pair<str, str>>) -> Option<u64> needs { Core } fails { Failure } {
+    media(.Open { window, path: path.clone(), video, max_w, max_h, options: options.clone() })?
+}
+
+pub fn media_play(id: u64, end: Option<f64>) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Media { ask: .Play { id, end } })?
+}
+
+pub fn media_pause(id: u64) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Media { ask: .Pause { id } })?
+}
+
+pub fn media_seek(id: u64, seconds: f64) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Media { ask: .Seek { id, seconds } })?
+}
+
+pub fn media_set_muted(id: u64, muted: bool) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Media { ask: .SetMuted { id, muted } })?
+}
+
+pub fn media_resize(id: u64, max_w: u64, max_h: u64) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Media { ask: .Resize { id, max_w, max_h } })?
+}
+
+pub fn media_status(id: u64) -> Option<PlayerStatus> needs { Core } fails { Failure } {
+    media(.Status { id })?
+}
+
+pub fn media_close(id: u64) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Media { ask: .Close { id } })?
+}

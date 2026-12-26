@@ -1,7 +1,7 @@
 namespace monodrive
 
 /// The lanes' threads, LocalSend's actor + event pump, and the window's.
-const THREADS: u64 = 18
+const THREADS: u64 = 21
 
 /// Where requests go. Blood answers some itself, away from the window's
 /// thread: a lane takes one at a time, in order, so what waits on the same
@@ -33,10 +33,16 @@ linear struct Lanes {
     launcher: std.sync.Sink<Request>
     /// App-wide LocalSend state task.
     localsend: std.sync.Sink<LocalSendActorMsg>
+    /// Picture/video edit opens and saves.
+    edits: std.sync.Sink<Request>
+    /// Interactive edit renders, freeze frames, and filmstrips.
+    edit_renders: std.sync.Sink<Request>
+    /// Live media player control.
+    media: std.sync.Sink<Request>
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, updates, launcher, localsend } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, updates, launcher, localsend, edits, edit_renders, media } = move lanes
     std.sync.Sink.release(move analysis)
     std.sync.Sink.release(move scans)
     std.sync.Sink.release(move names)
@@ -53,6 +59,9 @@ fn Lanes.close(move lanes: Lanes) {
     std.sync.Sink.release(move updates)
     std.sync.Sink.release(move launcher)
     std.sync.Sink.release(move localsend)
+    std.sync.Sink.release(move edits)
+    std.sync.Sink.release(move edit_renders)
+    std.sync.Sink.release(move media)
 }
 
 /// False when nothing took `request`.
@@ -90,6 +99,9 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
         .CloudSpace => queue(lanes.desk, lanes.clouds, request)
         .Change { .. } | .Jobs | .Restorable { .. } | .Pages { task: .OverviewClean { .. } | .OverviewTrashRow { .. } } => queue(lanes.desk, lanes.changes, request)
         .Details { .. } => queue(lanes.desk, lanes.previews, request)
+        .Edit { task: .Render { .. } | .FreezeFrame { .. } | .Filmstrip { .. } } => queue(lanes.desk, lanes.edit_renders, request)
+        .Edit { .. } => queue(lanes.desk, lanes.edits, request)
+        .Media { .. } => queue(lanes.desk, lanes.media, request)
         .Share { .. } | .Pages { task: .CloudDownload { .. } | .CloudProgress { .. } | .CloudRemove { .. } | .OverviewRemoveDownload { .. } }
         | .LocalSend { task: .ChooseFiles { .. } | .ChooseFolder | .ReadPicture { .. } } =>
             queue(lanes.desk, lanes.launcher, request)
@@ -328,6 +340,7 @@ fn answer_with(task: Task, mut remotes: core.Remotes, say: |move Event| -> ()) -
             .Restorable { paths } => .Restorable { paths: read_restorable(paths)? }
             .Suggest { path, sentence_case } => .Suggested { name: core.suggest_name(path, name_style(sentence_case))? }
             .Details { path, mode } => .Details { details: read_details(path, mode)? }
+            .Edit { task: edit_task } => answer_edit(edit_task)
             .Share { task: share_task } => answer_share(share_task)?
             _ => .Failed { error: "The desktop service is unavailable." }
         }

@@ -82,9 +82,7 @@ fn cancel_request(request: &Weak<AtomicBool>) {
 struct Desktop {
     browse: Queue,
     search: Queue,
-    preview: Queue,
     pictures: Queue,
-    media: Queue,
     sizes: Queue,
     icons: Queue,
     operations: Queue,
@@ -123,8 +121,6 @@ impl Desktop {
             search: Queue::open("search", sender.clone(), &shared)?,
             pictures: Queue::open("pictures", sender.clone(), &shared)?,
             icons: Queue::open("icons", sender.clone(), &shared)?,
-            preview: Queue::open("preview", sender.clone(), &shared)?,
-            media: Queue::open("media", sender.clone(), &shared)?,
             sizes: Queue::open("sizes", sender.clone(), &shared)?,
             operations: Queue::open("operations", sender.clone(), &shared)?,
             analysis: Queue::open("analysis", sender.clone(), &shared)?,
@@ -140,22 +136,11 @@ impl Desktop {
     }
 
     fn send(&mut self, request: Request) -> bool {
-        let cancel = match &request.task {
-            Task::Edit {
-                task: crate::edits::EditTask::SaveMedia { cancel, .. },
-            } => Some(Arc::downgrade(cancel)),
-            Task::Dismiss { token } => {
-                self.core.cancel(*token);
-                if let Some(request) = self.running.remove(token) {
-                    cancel_request(&request);
-                }
-                None
+        if let Task::Dismiss { token } = &request.task {
+            self.core.cancel(*token);
+            if let Some(request) = self.running.remove(token) {
+                cancel_request(&request);
             }
-            _ => None,
-        };
-        if let Some(cancel) = cancel {
-            self.running.retain(|_, request| request.strong_count() > 0);
-            self.running.insert(request.id, cancel);
         }
         let queue = match &request.task {
             Task::Observe { .. }
@@ -174,21 +159,9 @@ impl Desktop {
             | Task::Feedback { .. }
             | Task::QuickLook { .. }
             | Task::Notify { .. } => &self.launcher,
-            Task::SettingsOp { .. }
-            | Task::Picture { .. }
-            | Task::PdfPage { .. }
-            | Task::Edit {
-                task:
-                    crate::edits::EditTask::Render { .. }
-                    | crate::edits::EditTask::FreezeFrame { .. }
-                    | crate::edits::EditTask::Filmstrip { .. },
-            } => &self.pictures,
+            Task::SettingsOp { .. } | Task::Picture { .. } | Task::PdfPage { .. } => &self.pictures,
             Task::Icon { .. } => &self.icons,
-            Task::Media { .. } => &self.media,
             Task::MeasureFolder { .. } | Task::ForgetSizes => &self.sizes,
-            Task::Edit {
-                task: crate::edits::EditTask::Open { .. },
-            } => &self.preview,
             Task::Dismiss { .. } => &self.analysis,
             _ => &self.operations,
         };
@@ -222,13 +195,7 @@ impl Desktop {
         }
         crate::drag::listen(None);
         self.window.store(0, Ordering::Release);
-        for queue in [
-            self.operations,
-            self.search,
-            self.network,
-            self.launcher,
-            self.media,
-        ] {
+        for queue in [self.operations, self.search, self.network, self.launcher] {
             drop(queue.submit);
             let _ = queue.thread.join();
         }

@@ -61,8 +61,11 @@ struct EditModeState {
     redo_steps: Vec<Vec<EditStep>> = []
     selected_mark: Option<u64> = .None
     dragging_mark: bool = false
+    mark_handle: Option<MarkHandle> = .None
     mark_start_x: f64 = 0.0
     mark_start_y: f64 = 0.0
+    mark_turn_base: f64 = 0.0
+    mark_turn_start: f64 = 0.0
     mark_orig: Option<EditStep> = .None
     // Live draft stroke/shape in image pixel coordinates.
     draft: Vec<EditPt> = []
@@ -548,73 +551,6 @@ priv fn reshape_crop(orig: EditRect, grab: CropGrab, fx: f64, fy: f64, tx: f64, 
     }
 }
 
-priv fn step_is_mark(step: EditStep) -> bool {
-    match step {
-        .Crop { .. } | .Rotate { .. } | .Flip { .. } => false
-        _ => true
-    }
-}
-
-priv fn step_bounds(step: EditStep) -> Option<EditRect> {
-    match step {
-        .Rectangle { rect, .. } | .Ellipse { rect, .. } | .Redact { rect, .. } => .Some(rect)
-        .Arrow { from, to, .. } => .Some(EditRect {
-            x: from.x.min(to.x), y: from.y.min(to.y)
-            width: (to.x - from.x).abs().max(8.0), height: (to.y - from.y).abs().max(8.0)
-        })
-        .Pen { points, .. } | .Highlighter { points, .. } => {
-            if points.is_empty() { return .None }
-            let x0 = points[0].x
-            let y0 = points[0].y
-            let x1 = x0
-            let y1 = y0
-            for p in points {
-                x0 = x0.min(p.x); y0 = y0.min(p.y)
-                x1 = x1.max(p.x); y1 = y1.max(p.y)
-            }
-            .Some(EditRect { x: x0, y: y0, width: (x1 - x0).max(8.0), height: (y1 - y0).max(8.0) })
-        }
-        .Text { at, text, size, .. } => {
-            let w = (text.len().to_f64() * size * 0.65).max(size)
-            .Some(EditRect { x: at.x, y: at.y, width: w, height: size * 1.3 })
-        }
-        _ => .None
-    }
-}
-
-priv fn move_step(step: EditStep, dx: f64, dy: f64) -> EditStep {
-    match step.clone() {
-        .Rectangle { rect, color, width, rotation } => .Rectangle { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, color, width, rotation }
-        .Ellipse { rect, color, width, rotation } => .Ellipse { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, color, width, rotation }
-        .Redact { rect, rotation } => .Redact { rect: EditRect { x: rect.x + dx, y: rect.y + dy, ..rect }, rotation }
-        .Arrow { from, to, color, width } => .Arrow { from: EditPt { x: from.x + dx, y: from.y + dy }, to: EditPt { x: to.x + dx, y: to.y + dy }, color, width }
-        .Text { at, text, size, color, wrap, rotation } => .Text { at: EditPt { x: at.x + dx, y: at.y + dy }, text, size, color, wrap, rotation }
-        .Pen { points, color, width, rotation } => {
-            let moved: Vec<EditPt> = []
-            for p in points { moved.push(EditPt { x: p.x + dx, y: p.y + dy }) }
-            .Pen { points: move moved, color, width, rotation }
-        }
-        .Highlighter { points, color, width, rotation } => {
-            let moved: Vec<EditPt> = []
-            for p in points { moved.push(EditPt { x: p.x + dx, y: p.y + dy }) }
-            .Highlighter { points: move moved, color, width, rotation }
-        }
-        other => other
-    }
-}
-
-priv fn recolor_step(step: EditStep, ink: EditColor) -> EditStep {
-    match step.clone() {
-        .Rectangle { rect, width, rotation, .. } => .Rectangle { rect, color: ink, width, rotation }
-        .Ellipse { rect, width, rotation, .. } => .Ellipse { rect, color: ink, width, rotation }
-        .Arrow { from, to, width, .. } => .Arrow { from, to, color: ink, width }
-        .Text { at, text, size, wrap, rotation, .. } => .Text { at, text, size, color: ink, wrap, rotation }
-        .Pen { points, width, rotation, .. } => .Pen { points, color: ink, width, rotation }
-        .Highlighter { points, width, rotation, .. } => .Highlighter { points, color: EditColor { r: ink.r, g: ink.g, b: ink.b, a: 0.4 }, width, rotation }
-        other => other
-    }
-}
-
 priv fn first_movable_step(steps: [EditStep]) -> u64 {
     let i = steps.len()
     while i > 0 {
@@ -644,7 +580,7 @@ fn Browser.handle_edit(mut b: Browser, move intent: EditIntent) {
             if b.viewer.edit.selected_mark is .Some(at) && at < b.viewer.edit.steps.len() {
                 b.viewer.edit.undo_steps.push(b.viewer.edit.steps.clone())
                 b.viewer.edit.redo_steps.clear()
-                b.viewer.edit.steps[at] = recolor_step(b.viewer.edit.steps[at].clone(), EDIT_INKS[idx])
+                b.viewer.edit.steps[at] = step_in_color(b.viewer.edit.steps[at], EDIT_INKS[idx])
                 b.edit_render_picture()
             }
         }
@@ -819,19 +755,42 @@ fn Browser.handle_edit(mut b: Browser, move intent: EditIntent) {
                 return
             }
             if b.viewer.edit.tool == .Move {
+                let (_, _, scale) = place_image(w, h, iw, ih, b.viewer.preview.zoom_level, b.viewer.preview.pan_x, b.viewer.preview.pan_y)
+                let slop = if scale > 0.0 { 6.0 / scale.to_f64() } else { 6.0 }
+                let turn_out = if scale > 0.0 { 22.0 / scale.to_f64() } else { 22.0 }
+                // Check handles of the currently selected mark first.
+                if b.viewer.edit.selected_mark is .Some(at) && at < b.viewer.edit.steps.len() {
+                    let handles = step_handles(b.viewer.edit.steps[at], iw.to_f64(), ih.to_f64(), turn_out)
+                    for (handle, pos) in handles {
+                        if std.f64.hypot(pt.x - pos.x, pt.y - pos.y) <= slop * 1.5 {
+                            let orig = step_pinned(b.viewer.edit.steps[at], iw.to_f64(), ih.to_f64())
+                            b.viewer.edit.steps[at] = orig.clone()
+                            b.viewer.edit.dragging_mark = true
+                            b.viewer.edit.mark_handle = .Some(handle)
+                            b.viewer.edit.mark_start_x = pt.x
+                            b.viewer.edit.mark_start_y = pt.y
+                            if step_frame(orig, iw.to_f64(), ih.to_f64()) is .Some(fr) {
+                                let c = fr.center()
+                                b.viewer.edit.mark_turn_base = fr.rotation
+                                b.viewer.edit.mark_turn_start = std.f64.atan2(pt.y - c.y, pt.x - c.x) * (180.0 / std.f64.PI)
+                            }
+                            b.viewer.edit.mark_orig = .Some(move orig)
+                            return
+                        }
+                    }
+                }
                 let first = first_movable_step(b.viewer.edit.steps.view_of())
                 let hit: Option<u64> = .None
                 let idx = b.viewer.edit.steps.len()
                 while idx > first {
                     idx -= 1
-                    if step_bounds(b.viewer.edit.steps[idx]) is .Some(r) {
-                        if pt.x >= r.x - 6.0 && pt.x <= r.x + r.width + 6.0 && pt.y >= r.y - 6.0 && pt.y <= r.y + r.height + 6.0 {
-                            hit = .Some(idx)
-                            break
-                        }
+                    if step_hit(b.viewer.edit.steps[idx], pt, iw.to_f64(), ih.to_f64(), slop) {
+                        hit = .Some(idx)
+                        break
                     }
                 }
                 b.viewer.edit.selected_mark = hit
+                b.viewer.edit.mark_handle = .None
                 if hit is .Some(at) {
                     if clicks == 2 && b.viewer.edit.steps[at] is .Text { at: pos, text, .. } {
                         let field = ui.TextField {}
@@ -840,10 +799,12 @@ fn Browser.handle_edit(mut b: Browser, move intent: EditIntent) {
                         b.viewer.edit.focus_note = true
                         return
                     }
+                    let orig = step_pinned(b.viewer.edit.steps[at], iw.to_f64(), ih.to_f64())
+                    b.viewer.edit.steps[at] = orig.clone()
                     b.viewer.edit.dragging_mark = true
                     b.viewer.edit.mark_start_x = pt.x
                     b.viewer.edit.mark_start_y = pt.y
-                    b.viewer.edit.mark_orig = .Some(b.viewer.edit.steps[at].clone())
+                    b.viewer.edit.mark_orig = .Some(move orig)
                 }
                 return
             }
@@ -861,7 +822,17 @@ fn Browser.handle_edit(mut b: Browser, move intent: EditIntent) {
             }
             if b.viewer.edit.dragging_mark && b.viewer.edit.selected_mark is .Some(at) && b.viewer.edit.mark_orig is .Some(orig) {
                 if at < b.viewer.edit.steps.len() {
-                    b.viewer.edit.steps[at] = move_step(orig, pt.x - b.viewer.edit.mark_start_x, pt.y - b.viewer.edit.mark_start_y)
+                    b.viewer.edit.steps[at] = match b.viewer.edit.mark_handle {
+                        .Some(.Turn) => {
+                            if step_frame(orig, iw.to_f64(), ih.to_f64()) is .Some(fr) {
+                                let c = fr.center()
+                                let now = std.f64.atan2(pt.y - c.y, pt.x - c.x) * (180.0 / std.f64.PI)
+                                step_turned_to(orig, b.viewer.edit.mark_turn_base + (now - b.viewer.edit.mark_turn_start))
+                            } else { orig.clone() }
+                        }
+                        .Some(h) => step_resized(orig, h, pt, iw.to_f64(), ih.to_f64())
+                        .None => step_moved(orig, pt.x - b.viewer.edit.mark_start_x, pt.y - b.viewer.edit.mark_start_y)
+                    }
                 }
                 return
             }
@@ -881,6 +852,7 @@ fn Browser.handle_edit(mut b: Browser, move intent: EditIntent) {
             }
             if b.viewer.edit.dragging_mark {
                 b.viewer.edit.dragging_mark = false
+                b.viewer.edit.mark_handle = .None
                 if b.viewer.edit.mark_orig.take() is .Some(orig) && b.viewer.edit.selected_mark is .Some(at) && at < b.viewer.edit.steps.len() {
                     let prev = b.viewer.edit.steps.clone()
                     prev[at] = move orig
@@ -1141,7 +1113,13 @@ fn edit_surface(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layo
             let ink_col = rgb(EDIT_INK_RGB[e.ink_idx])
             let accent = t.accent
             let crop_opt: Option<EditRect> = if e.cropping is .Some(cr) { .Some(cr.rect) } else { .None }
-            let sel_box: Option<EditRect> = if e.selected_mark is .Some(at) && at < e.steps.len() { step_bounds(e.steps[at]) } else { .None }
+            let sel_frame: Option<MarkFrame> = if e.selected_mark is .Some(at) && at < e.steps.len() {
+                step_frame(e.steps[at], iw.to_f64(), ih.to_f64())
+            } else { .None }
+            let turn_out = if scale > 0.0 { 22.0 / scale.to_f64() } else { 22.0 }
+            let sel_handles: Vec<(MarkHandle, EditPt)> = if e.selected_mark is .Some(at) && at < e.steps.len() {
+                step_handles(e.steps[at], iw.to_f64(), ih.to_f64(), turn_out)
+            } else { [] }
             v.canvas_static("overlay", ui.Size { w: box_w, h: box_h }) { mut c =>
                 if !draft.is_empty() {
                     let st_w = ((iw.max(ih) / 300.0).max(2.0) * scale).max(1.5)
@@ -1178,16 +1156,22 @@ fn edit_surface(mut v: ui.View<Intent>, t: Theme, b: Browser, entry: Entry, layo
                         c.arc(ui.canvas.Pt.new(cx, cy), rx.max(ry).max(1.0), 0.0, 6.2831855, st)
                     }
                 }
-                if sel_box is .Some(r) {
-                    let rx0 = ox + r.x.to_f32() * scale
-                    let ry0 = oy + r.y.to_f32() * scale
-                    let rx1 = rx0 + r.width.to_f32() * scale
-                    let ry1 = ry0 + r.height.to_f32() * scale
+                if sel_frame is .Some(fr) {
                     let box_st = ui.canvas.StrokeStyle { width: 1.5, ink: accent, caps: ui.CAP_ROUND }
-                    c.line(ui.canvas.Pt.new(rx0, ry0), ui.canvas.Pt.new(rx1, ry0), box_st)
-                    c.line(ui.canvas.Pt.new(rx1, ry0), ui.canvas.Pt.new(rx1, ry1), box_st)
-                    c.line(ui.canvas.Pt.new(rx1, ry1), ui.canvas.Pt.new(rx0, ry1), box_st)
-                    c.line(ui.canvas.Pt.new(rx0, ry1), ui.canvas.Pt.new(rx0, ry0), box_st)
+                    let p0 = fr.corner(0); let p1 = fr.corner(1); let p2 = fr.corner(2); let p3 = fr.corner(3)
+                    let s0 = ui.canvas.Pt.new(ox + p0.x.to_f32() * scale, oy + p0.y.to_f32() * scale)
+                    let s1 = ui.canvas.Pt.new(ox + p1.x.to_f32() * scale, oy + p1.y.to_f32() * scale)
+                    let s2 = ui.canvas.Pt.new(ox + p2.x.to_f32() * scale, oy + p2.y.to_f32() * scale)
+                    let s3 = ui.canvas.Pt.new(ox + p3.x.to_f32() * scale, oy + p3.y.to_f32() * scale)
+                    c.line(s0, s1, box_st)
+                    c.line(s1, s2, box_st)
+                    c.line(s2, s3, box_st)
+                    c.line(s3, s0, box_st)
+                    let h_st = ui.canvas.StrokeStyle { width: 7.0, ink: accent, caps: ui.CAP_ROUND }
+                    for (_, hp) in sel_handles {
+                        let sp = ui.canvas.Pt.new(ox + hp.x.to_f32() * scale, oy + hp.y.to_f32() * scale)
+                        c.line(sp, sp, h_st)
+                    }
                 }
                 if crop_opt is .Some(cr) {
                     let rx0 = ox + cr.x.to_f32() * scale

@@ -211,40 +211,82 @@ fn edit_video_tool() -> ToolSpec {
     }
 }
 
-priv fn path_extension(path: str) -> Option<str> {
-    let name = std.path.file_name(path) ?? { return .None }
-    let last: Option<u64> = .None
-    for i in 0..name.len() { if name.byte(i) == '.' { last = .Some(i) } }
-    if last is .Some(dot) && dot > 0 && dot + 1 < name.len() { .Some(name[dot + 1..].clone()) } else { .None }
+priv fn mcp_pt(pair: [f64]) -> EditPt {
+    EditPt { x: if pair.len > 0 { pair[0] } else { 0.0 }, y: if pair.len > 1 { pair[1] } else { 0.0 } }
 }
 
-fn picture_extension(path: str) -> str {
-    if path_extension(path) is .Some(ext) {
-        match core.ascii_lower(ext) {
-            "jpg" | "jpeg" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "png" => return ext
-            _ => {}
-        }
+priv fn mcp_color(c: [f64]) -> EditColor {
+    EditColor {
+        r: if c.len > 0 { c[0] } else { 0.0 }
+        g: if c.len > 1 { c[1] } else { 0.0 }
+        b: if c.len > 2 { c[2] } else { 0.0 }
+        a: if c.len > 3 { c[3] } else { 1.0 }
     }
-    "png"
 }
 
-fn video_extension(path: str) -> str {
-    if path_extension(path) is .Some(ext) {
-        match core.ascii_lower(ext) {
-            "mov" | "mp4" | "m4v" => return ext
-            _ => {}
+priv fn mcp_rect(r: McpEditRect) -> EditRect { EditRect { x: r.x, y: r.y, width: r.width, height: r.height } }
+
+priv fn mcp_step_to_edit(step: McpEditStep) -> EditStep {
+    match step {
+        .Crop { rect } => .Crop { rect: mcp_rect(rect) }
+        .Rotate { quarter_turns } => .Rotate { quarter_turns: quarter_turns.to_i64() }
+        .Flip { vertical } => .Flip { vertical }
+        .Pen { points, color, width, rotation } => {
+            let pts: Vec<EditPt> = [mcp_pt(p.view_of()) for p in points]
+            .Pen { points: move pts, color: mcp_color(color.view_of()), width, rotation }
         }
+        .Highlighter { points, color, width, rotation } => {
+            let pts: Vec<EditPt> = [mcp_pt(p.view_of()) for p in points]
+            .Highlighter { points: move pts, color: mcp_color(color.view_of()), width, rotation }
+        }
+        .Arrow { from, to, color, width } =>
+            .Arrow { from: mcp_pt(from.view_of()), to: mcp_pt(to.view_of()), color: mcp_color(color.view_of()), width }
+        .Rectangle { rect, color, width, rotation } =>
+            .Rectangle { rect: mcp_rect(rect), color: mcp_color(color.view_of()), width, rotation }
+        .Ellipse { rect, color, width, rotation } =>
+            .Ellipse { rect: mcp_rect(rect), color: mcp_color(color.view_of()), width, rotation }
+        .Text { at, text, size, color, wrap, rotation } =>
+            .Text { at: mcp_pt(at.view_of()), text: text.clone(), size, color: mcp_color(color.view_of()), wrap, rotation }
+        .Redact { rect, rotation } => .Redact { rect: mcp_rect(rect), rotation }
     }
-    "mp4"
 }
+
+priv fn mcp_clip_to_edit(clip: McpVideoClip) -> EditClip {
+    match clip {
+        .Trim { start, end } => .Trim { start, end }
+        .Crop { rect } => .Crop { rect: mcp_rect(rect) }
+        .Rotate { quarter_turns } => .Rotate { quarter_turns: quarter_turns.to_i64() }
+        .Mute => .Mute
+    }
+}
+
+priv fn edit_tool_error(why: str) -> ToolError {
+    if why.contains("No such file or directory") { return ToolError.new(.NotFound, why) }
+    if why.contains("Permission denied") { return ToolError.new(.PermissionDenied, why) }
+    if why.contains("paths must be absolute") { return ToolError.new(.InvalidArgument, why) }
+    ToolError.new(.Failed, why)
+}
+
+fn picture_extension(path: str) -> str { edit_picture_extension(path) }
+
+fn video_extension(path: str) -> str { edit_video_extension(path) }
 
 fn run_edit_image(session: McpSession, args: EditImageArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let path = OwnTool.EditImage.local([args.path.clone()])?[0].clone()
     session.check_may("change files")?
-    let opened = core.settled(core.open_edit(path)?)?
-    let _ = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
-    let prepared = core.settled(core.render_image(path, args.steps, picture_extension(path))?)?
-    defer { let _ = try core.discard_edit(prepared) }
+    let opened = try { read_opened_edit(path)? } catch {
+        core.Failure.Said(why) => fail edit_tool_error(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    let folder = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
+    if !(std.os.target() is .MacOs) { fail ToolError.new(.Failed, "edit_image isn't available on this platform.") }
+    let prepared = edit_prepared_path(folder, picture_extension(path))?
+    defer { let _ = try core.discard_prepared(prepared) }
+    let steps: Vec<EditStep> = [mcp_step_to_edit(s) for s in args.steps]
+    try { edit_flatten_picture(path, steps.view_of(), prepared)? } catch {
+        core.Failure.Said(why) => fail edit_tool_error(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
     let save: owner.SaveTo = if args.replace { .Replace } else { .Copy }
     session.submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
 }
@@ -252,10 +294,19 @@ fn run_edit_image(session: McpSession, args: EditImageArgs) -> ToolReply needs {
 fn run_edit_video(session: McpSession, args: EditVideoArgs) -> ToolReply needs { core.Core, std.sys.Clock } fails { ToolError, core.Failure } {
     let path = OwnTool.EditVideo.local([args.path.clone()])?[0].clone()
     session.check_may("change files")?
-    let opened = core.settled(core.open_edit(path)?)?
-    let _ = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
-    let prepared = core.settled(core.render_video(path, args.steps, video_extension(path))?)?
-    defer { let _ = try core.discard_edit(prepared) }
+    let opened = try { read_opened_edit(path)? } catch {
+        core.Failure.Said(why) => fail edit_tool_error(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
+    let folder = try { std.path.parent(path)? } catch { std.NotFound { .. } => fail ToolError.new(.InvalidArgument, "That file has no folder.") }
+    if !(std.os.target() is .MacOs) { fail ToolError.new(.Failed, "edit_video isn't available on this platform.") }
+    let prepared = edit_prepared_path(folder, video_extension(path))?
+    defer { let _ = try core.discard_prepared(prepared) }
+    let clips: Vec<EditClip> = [mcp_clip_to_edit(c) for c in args.steps]
+    try { edit_export_media(path, clips.view_of(), false, prepared, "video")? } catch {
+        core.Failure.Said(why) => fail edit_tool_error(why)
+        core.Failure.Cancelled => fail core.Failure.Cancelled
+    }
     let save: owner.SaveTo = if args.replace { .Replace } else { .Copy }
     session.submit_change(.SaveEdit { source: opened, prepared: prepared.clone(), save }, args.request_id)?
 }

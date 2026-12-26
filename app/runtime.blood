@@ -839,6 +839,10 @@ fn App.finish_done(mut app: App, id: u64) -> Option<u64> {
             w.reply(id, .Done)
             changed = .Some(w.id)
         }
+        if id != 0 && w.viewer.edit.saving_request == id {
+            w.viewer.edit.saving_request = 0
+            changed = .Some(w.id)
+        }
     }
     changed
 }
@@ -994,11 +998,15 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let for_updates = std.sync.Channel.unbounded<Request>()
     let for_launcher = std.sync.Channel.unbounded<Request>()
     let for_localsend = std.sync.Channel.unbounded<LocalSendActorMsg>()
+    let for_edits = std.sync.Channel.unbounded<Request>()
+    let for_edit_renders = std.sync.Channel.unbounded<Request>()
+    let for_media = std.sync.Channel.unbounded<Request>()
     let lanes = Lanes {
         desk, analysis: for_analysis.sink(), scans: for_scans.sink(), names: for_names.sink(), plans: for_plans.sink(), folders: for_folders.sink()
         shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink(), clouds: for_clouds.sink()
         saves: for_saves.sink(), changes: for_changes.sink(), previews: for_previews.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
         localsend: for_localsend.sink()
+        edits: for_edits.sink(), edit_renders: for_edit_renders.sink(), media: for_media.sink()
     }
     scope {
         let analysis = fork { work_lane(desk, for_analysis, replies) }
@@ -1018,6 +1026,9 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         let launcher = fork { work_lane_ls(desk, for_launcher, replies, move for_localsend.sink()) }
         let ls_actor = fork { run_localsend_actor(desk, for_localsend, replies) }
         let ls_pump = fork { pump_localsend_events(desk, move for_localsend.sink()) }
+        let edits = fork { work_lane(desk, for_edits, replies) }
+        let edit_renders = fork { work_lane(desk, for_edit_renders, replies) }
+        let media = fork { work_media_lane(desk, for_media, replies) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
         let _ = lanes.localsend.try_send(.Shutdown)
         lanes.close()
@@ -1025,6 +1036,7 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         changes.join_ok()
         ls_actor.join_ok()
         ls_pump.join_ok()
+        media.join_ok()
         desktop.close()
         // A lane can be waiting for Git, which only the process's end stops.
         std.sys.Process.exit(status)
@@ -1041,6 +1053,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         previews.join_ok()
         updates.join_ok()
         launcher.join_ok()
+        edits.join_ok()
+        edit_renders.join_ok()
     }
     std.sync.Channel.release(move for_analysis)
     std.sync.Channel.release(move for_scans)
@@ -1058,6 +1072,9 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     std.sync.Channel.release(move for_updates)
     std.sync.Channel.release(move for_launcher)
     std.sync.Channel.release(move for_localsend)
+    std.sync.Channel.release(move for_edits)
+    std.sync.Channel.release(move for_edit_renders)
+    std.sync.Channel.release(move for_media)
     std.sync.Channel.release(move replies)
     0
 }
@@ -1136,7 +1153,18 @@ priv fn show_windows(folder: str, chooser: bool, mut desktop: Desktop, lanes: La
                 }
             } else { app.land(mut r, move reply) }
         }
-        while replies.try_recv() is .Ok(reply) { app.land(mut r, move reply) }
+        while replies.try_recv() is .Ok(reply) {
+            if reply.event is .Pixels { width, height, rgba } {
+                let owner = reply.id / REQUESTS_PER_WINDOW
+                for i in 0..app.windows.len() {
+                    if app.windows[i].id == owner {
+                        let _ = app.windows[i].edit_picture_reply(r.window_handle(owner), reply.id, width, height, rgba.view_of())
+                        r.invalidate(owner)
+                        break
+                    }
+                }
+            } else { app.land(mut r, move reply) }
+        }
         if app.quit { break }
         flush(mut app, mut r, lanes)
     }

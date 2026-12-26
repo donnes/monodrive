@@ -17,7 +17,7 @@ run() {
       scripts/blood lint
       scripts/blood test
       scripts/blood build
-      if grep -aqE 'monodrive_core(8overview|6search|3mcp(6server|5tools|8contract(12input_schema|13output_schema|7JobView|6Change))|7storage10duplicates|6naming7suggest|3ops(6engine|8organize7propose)|6agents7Harness|7updates7pending|7servers7address|6places8Favorite|5usage4body|9worktrees(4scan|8register|7removal)|13user_commands7preview|9localsend(7receive|4send|6nearby|8messages)|6remote(11Connections|4sftp|3ssh))' target/debug/libmonodrive_desktop.a; then
+      if grep -aqE 'monodrive_core(8overview|6search|3mcp(6server|5tools|8contract(12input_schema|13output_schema|7JobView|6Change))|7storage10duplicates|6naming7suggest|3ops(6engine|8organize7propose)|6agents7Harness|7updates7pending|7servers7address|6places8Favorite|5usage4body|9worktrees(4scan|8register|7removal)|13user_commands7preview|9localsend(7receive|4send|6nearby|8messages)|6remote(11Connections|4sftp|3ssh)|5edits(17picture_extension|15video_extension|13prepared_path|7discard))' target/debug/libmonodrive_desktop.a; then
         echo "The Blood app links Rust that Blood replaced: monodrive-core's rules feature is on." >&2
         exit 1
       fi
