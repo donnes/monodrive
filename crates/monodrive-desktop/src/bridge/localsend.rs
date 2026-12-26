@@ -55,9 +55,6 @@ pub(super) enum Ask {
         from: PathBuf,
         to: PathBuf,
     },
-    TrashTemp {
-        path: PathBuf,
-    },
     ReadClipboardPicture,
     StartServer {
         server_id: u64,
@@ -203,12 +200,6 @@ impl Ask {
                 json(&true)
             }
             Self::RenameNew { from, to } => json(&exclusive(disk::rename_new(&from, &to))),
-            Self::TrashTemp { path } => {
-                if path.symlink_metadata().is_ok() {
-                    let _ = disk::trash(&path);
-                }
-                json(&true)
-            }
             Self::ReadClipboardPicture => match crate::clipboard_picture::read() {
                 None => Ok(Vec::new()),
                 Some((ext, bytes)) => {

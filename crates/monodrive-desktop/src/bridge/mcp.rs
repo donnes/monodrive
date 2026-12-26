@@ -2,9 +2,7 @@
 //! remote operations and edits, over one session that lasts as long as the desk.
 
 use super::{Answer, Run, json, lock};
-use crate::service::Pending;
 use monodrive_core::{
-    Origin,
     mcp::{Session, ToolError, local},
     ops, places,
 };
@@ -25,8 +23,6 @@ pub(super) enum Ask {
     Open { paths: Paths },
     /// The local files `paths` name, for `tool`, which works on no others.
     Local { paths: Vec<String>, tool: String },
-    /// Hands over the change this request holds, which a dry run showed.
-    TakeHeld { skip_problems: bool },
     /// A name nobody can guess.
     NewToken,
     /// Arms a journal watcher before reading jobs.
@@ -42,8 +38,6 @@ pub(super) enum Ask {
     SearchIndex { query: String, limit: usize },
     /// Why `line` isn't JSON.
     Misread { line: String },
-    /// Ejects the volume mounted at `path` for whoever asked.
-    Eject { path: PathBuf, origin: Origin },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -138,15 +132,6 @@ impl Ask {
                 json(&())
             }
             Self::Local { paths, tool } => tried(local(&paths, &tool)),
-            Self::TakeHeld { skip_problems } => {
-                let Some(Pending::Operation(mut request)) = run.desk.replies.take(run.id) else {
-                    return Err("There's no plan to keep.".into());
-                };
-                if skip_problems {
-                    super::plans::settle(&mut request, &[], true)?;
-                }
-                json(&request)
-            }
             Self::NewToken => {
                 let unique = RandomState::new().hash_one(std::process::id());
                 json(&format!("{unique:016x}"))
@@ -211,9 +196,6 @@ impl Ask {
             Self::Misread { line } => {
                 let read = serde_json::from_str::<Value>(&line);
                 json(&read.err().map(|e| e.to_string()))
-            }
-            Self::Eject { path, origin } => {
-                json(&run.with_client(|client| client.eject(&path, &origin))?)
             }
         }
     }

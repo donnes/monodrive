@@ -62,7 +62,7 @@ fn installed_terminals(selected: Option<str>, os: std.os.Os) -> Vec<TerminalOpti
     let out: Vec<TerminalOption> = []
     for item in list {
         let (id, name, bundle_id) = item
-        if id == default_id || id == chosen || (bundle_id != "" && core.has_app(bundle_id)?) {
+        if id == default_id || id == chosen || (bundle_id != "" && core.has_app_on(os, bundle_id)?) {
             out.push(TerminalOption { id: id.clone(), name: name.clone() })
         }
     }
@@ -202,7 +202,6 @@ fn omarchy_from_core(colors: core.OmarchyColors, corners: Option<u32>, font: Opt
 
 fn read_omarchy() -> Option<Omarchy> needs { core.Core } fails { core.Failure } {
     if !(std.os.target() is .Linux) { return .None }
-    let info = core.omarchy()?
-    let .Some(colors) = info.colors else { return .None }
-    .Some(omarchy_from_core(colors, info.corners, info.font))
+    let .Some(colors) = core.omarchy_colors()? else { return .None }
+    .Some(omarchy_from_core(colors, core.omarchy_corners()?, core.omarchy_font()?))
 }

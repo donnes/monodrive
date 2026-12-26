@@ -28,6 +28,7 @@ pub trait CommandExt {
     /// can be stopped.
     fn detached(&mut self) -> &mut Self;
 
+    #[cfg(any(feature = "rules", target_os = "macos"))]
     /// On Windows, with no console window of its own, which would flash
     /// open over the app while a console program runs.
     fn windowless(&mut self) -> &mut Self;
@@ -48,7 +49,7 @@ impl CommandExt for std::process::Command {
         )
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, any(feature = "rules", target_os = "macos")))]
     fn windowless(&mut self) -> &mut Self {
         self
     }

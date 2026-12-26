@@ -97,7 +97,7 @@ priv fn drive_place(volume: core.Volume) -> SidePlace needs { core.Core } fails 
     SidePlace {
         id: (if named { DriveId { volume: volume.id.clone() } } else { DriveId { path: volume.mount.clone() } }).id()
         kind: .Drive, name: volume.name.clone(), own: volume.name.clone(), path: volume.mount.clone()
-        network: volume.network, read_only: volume.read_only, ejects: core.ejects(volume)?
+        network: volume.network, read_only: volume.read_only, ejects: core.ejects(volume)
         used: if volume.total == 0 { .None } else { .Some((volume.total.saturating_sub(volume.free).to_f64() / volume.total.to_f64()).to_f32()) }
         free: volume.free, total: volume.total
     }

@@ -4,15 +4,14 @@ namespace monodrive.core
 pub enum BrowseAsk {
     NeedsConsent { path: str }
     Free { path: str }
-    Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str>, takes: Option<Vec<str>> }
+    Folder { path: str, hidden: bool, sort: monodrive.Order, group: Option<str> }
     Trash { trash: str, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str> }
+    TrashPaths { paths: Vec<str>, sort: monodrive.Order, group: Option<str> }
     Recents { paths: Vec<str>, group: Option<str> }
     Indexing
     Search { text: Option<str>, wanted: Wanted, limit: u64, caps: Caps }
     Find { wanted: Wanted, limit: u64 }
     IndexGitFiles { query: str, limit: u64, suggested: Vec<str> }
-    UserDirs { home: str }
-    Ejects { volume: Volume }
     ReportsSpace { folder: CloudFolder }
     CloudSpace { folder: CloudFolder }
     Open { path: str }
@@ -92,10 +91,34 @@ pub fn free(path: str) -> Option<u64> needs { Core } fails { Failure } { browse(
 
 /// `from`'s own folder, or another as `from` lists its own.
 pub fn folder(path: str, from: monodrive.Browse, group: Option<str>) -> Packed needs { Core } fails { Failure } {
-    packed(.Folder { path: path.clone(), hidden: from.hidden, sort: from.sort.clone(), group: group.clone(), takes: from.takes.clone() })?
+    let out = packed(.Folder { path: path.clone(), hidden: from.hidden, sort: from.sort.clone(), group: group.clone() })?
+    if std.os.target() is .Linux && from.takes is .Some(globs) {
+        dim_unmatched(mut out, globs)
+    }
+    move out
+}
+
+priv fn dim_unmatched(mut out: Packed, globs: Vec<str>) {
+    for i in 0..out.count {
+        let start = std.bytes.load_u64_le(out.block.view_of(), out.base + i * 8)
+        let flags = out.block[start]
+        if (flags & 3u8) == 1u8 { continue } // Dir is never dimmed
+        let len = std.bytes.load_u32_le(out.block.view_of(), start + 17).to_u64()
+        let name = std.text.from_utf8_slice(out.block.view_range(start + 21, start + 21 + len)) ?? ""
+        let matched = false
+        for g in globs { if linux_name_matches(g, name) { matched = true; break } }
+        if !matched { out.block[start] = flags | 64u8 }
+    }
 }
 
 pub fn trash(env: Env, volumes: Vec<Volume>, sort: monodrive.Order, group: Option<str>) -> Packed needs { Core } fails { Failure } {
+    if std.os.target() is .Linux {
+        let trashes = linux_trashes_in(env.trash, volumes, linux_uid()?)?
+        let items = linux_trash_items(trashes)?
+        let paths: Vec<str> = []
+        for item in items { paths.push(item.path.clone()) }
+        return packed(.TrashPaths { paths: move paths, sort: sort.clone(), group: group.clone() })?
+    }
     packed(.Trash { trash: env.trash.clone(), volumes: volumes.clone(), sort: sort.clone(), group: group.clone() })?
 }
 
@@ -125,10 +148,6 @@ pub fn index_git_files(query: str, limit: u64, suggested: Vec<str>) -> IndexResu
     browse(.IndexGitFiles { query: query.clone(), limit, suggested: suggested.clone() })?
 }
 
-pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } { browse(.UserDirs { home: home.clone() })? }
-
-pub fn ejects(volume: Volume) -> bool needs { Core } fails { Failure } { browse(.Ejects { volume: volume.clone() })? }
-
 pub fn reports_space(folder: CloudFolder) -> bool needs { Core } fails { Failure } { browse(.ReportsSpace { folder: folder.clone() })? }
 
 /// What `folder`'s provider says is left, which it may take seconds to.
@@ -140,9 +159,19 @@ pub fn sidebar_preferences() -> SidebarPreferences needs { Core } fails { Failur
 pub fn prefer(move preferences: SidebarPreferences) needs { Core } fails { Failure } { save_settings(support_dir()?, std.json.encode(preferences))? }
 
 /// Opens `path` in the app it opens in.
-pub fn open_file(path: str) needs { Core } fails { Failure } { tell(.Open { path: path.clone() })? }
+pub fn open_file(path: str) needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { linux_open_path(path)?; return }
+    tell(.Open { path: path.clone() })?
+}
 
 /// Mounts an SMB share through the OS (`servers::mount`), without saving it.
 pub fn mount_share(address: str, prompt: bool) -> str needs { Core } fails { Failure } {
+    if std.os.target() is .Linux {
+        if mounted_share(address, volumes()?) is .Some(vol) { return vol.mount.clone() }
+        let got: str = browse(.MountShare { address: address.clone(), prompt })?
+        if got != "" { return move got }
+        if mounted_share(address, volumes()?) is .Some(vol) { return vol.mount.clone() }
+        fail .Said("$address: GVfs didn't say where it mounted.")
+    }
     browse(.MountShare { address: address.clone(), prompt })?
 }

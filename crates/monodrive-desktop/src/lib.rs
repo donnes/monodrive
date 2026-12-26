@@ -4,12 +4,13 @@ mod app_icon;
 mod bridge;
 mod browse;
 #[cfg(target_os = "linux")]
-pub mod chooser;
+mod chooser;
 mod clipboard_picture;
 mod details;
 mod drag;
 mod feedback;
 mod file_icons;
+#[cfg(target_os = "macos")]
 mod finder;
 mod notify;
 mod onboarding;
@@ -17,6 +18,7 @@ mod platform;
 mod quick_look;
 mod service;
 mod settings;
+#[cfg(target_os = "macos")]
 mod sharing;
 mod storage;
 mod syntax;

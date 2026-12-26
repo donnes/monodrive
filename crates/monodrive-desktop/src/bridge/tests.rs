@@ -1,6 +1,5 @@
 use super::*;
 use crate::service::Event;
-use std::path::PathBuf;
 
 pub(super) fn desk() -> Desk {
     Desk::new(
@@ -16,64 +15,28 @@ pub(super) fn begin(desk: &Desk, run: u64) {
 }
 
 #[test]
-fn a_reviewed_removal_is_held_with_its_risk_under_the_requests_id() {
+fn a_reviewed_change_is_handed_over_once_and_not_kept_for_a_dismissed_request() {
     let desk = desk();
-    let hold = |with_folder: bool| {
-        serde_json::to_vec(&serde_json::json!({
-            "Plans": {
-                "ask": {
-                    "HoldRemoval": {
-                        "repo": "/tmp/app/.git",
-                        "path": "/tmp/fix",
-                        "confirmed": {
-                            "files": ["? new.txt"],
-                            "paths": 1,
-                            "changed": 42,
-                            "commits": [],
-                            "unpushed": 0,
-                            "detached": false
-                        },
-                        "with_folder": with_folder
-                    }
-                }
-            }
-        }))
-        .unwrap()
+    let ask = |run: u64, ask: serde_json::Value| {
+        let ask = serde_json::to_vec(&serde_json::json!({ "Plans": { "ask": ask } })).unwrap();
+        desk.answer(run, &ask)
     };
+    let hold = serde_json::json!({ "Hold": { "change": "{}" } });
+    let take = serde_json::json!({ "TakeHeld": { "token": 7 } });
     begin(&desk, 7);
-    desk.answer(7, &hold(true)).unwrap().unwrap();
-    let Some(Pending::Operation(ops::Request::RemoveWorktree {
-        repo,
-        path,
-        confirmed,
-        with_folder,
-    })) = desk.replies.take(7)
-    else {
-        panic!("nothing held");
-    };
-    assert_eq!(
-        (repo, path),
-        (PathBuf::from("/tmp/app/.git"), PathBuf::from("/tmp/fix"))
-    );
-    assert_eq!(confirmed.files, ["? new.txt"]);
-    assert_eq!(confirmed.changed, 42);
-    assert!(with_folder);
-
-    begin(&desk, 9);
-    desk.answer(9, &hold(false)).unwrap().unwrap();
-    assert!(matches!(
-        desk.replies.take(9),
-        Some(Pending::Operation(ops::Request::RemoveWorktree {
-            with_folder: false,
-            ..
-        }))
-    ));
+    begin(&desk, 8);
+    ask(7, hold.clone()).unwrap().unwrap();
+    assert_eq!(ask(8, take.clone()).unwrap().unwrap(), br#""{}""#);
+    assert_eq!(ask(8, take.clone()).unwrap().unwrap(), b"null");
+    desk.cancel(7);
+    assert!(ask(7, hold).is_none());
+    assert_eq!(ask(8, take).unwrap().unwrap(), b"null");
 }
 
 #[test]
 fn a_cancelled_or_ended_run_gets_no_answer() {
     let desk = desk();
-    let ask = br#"{"Overview":{"ask":"Volumes"}}"#;
+    let ask = br#"{"Overview":{"ask":"Env"}}"#;
     begin(&desk, 7);
     assert!(desk.answer(7, ask).is_some());
     desk.cancel(7);

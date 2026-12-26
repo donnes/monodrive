@@ -119,7 +119,22 @@ priv fn tried<T: std.Json>(move ask: FilesAsk) -> T needs { Core } fails { Failu
 }
 
 /// What Get Info shows for `path`.
-pub fn info(path: str) -> Info needs { Core } fails { Failure } { read(.Files { ask: .Info { path: path.clone() } })? }
+pub fn info(path: str) -> Info needs { Core } fails { Failure } {
+    read(.Files { ask: .Info { path: path.clone() } })?
+}
+
+pub fn enrich_linux_info(mut info: Info, env: LinuxEnv, db: MimeDb, vols: Vec<Volume>) needs { Core } fails { Failure } {
+    if info.kind_name == "" && info.kind != .Dir {
+        if db.mime_by_name(info.path) is .Some(mime) {
+            if linux_describe_mime(env, mime)? is .Some(desc) { info.kind_name = move desc }
+        }
+    }
+    if info.volume.is_none() {
+        if holding_volume(vols, info.path) is .Some(vol) {
+            info.volume = .Some(OnVolume { name: vol.name.clone(), mount: vol.mount.clone() })
+        }
+    }
+}
 
 /// Where the session's index is, without starting it.
 pub fn session_status() -> IndexStatus needs { Core } fails { Failure, monodrive.ToolError } { tried(.Status)? }
@@ -175,4 +190,7 @@ pub fn session_read(path: str, offset: u64, limit: u64) -> Option<(FilePart, Vec
 }
 
 /// A JPEG of what's at `path`, its longer edge up to `side` pixels.
-pub fn picture_of(path: str, side: u64) -> Vec<u8> needs { Core } fails { Failure } { Core.ask(.Files { ask: .Thumbnail { path: path.clone(), side } })? }
+pub fn picture_of(path: str, side: u64) -> Vec<u8> needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { return linux_thumbnail_jpeg(path, side)? }
+    Core.ask(.Files { ask: .Thumbnail { path: path.clone(), side } })?
+}

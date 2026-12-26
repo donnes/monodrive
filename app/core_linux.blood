@@ -1,0 +1,518 @@
+namespace monodrive.core
+
+@derive(std.Json)
+pub enum LinuxAsk {
+    Env { keys: Vec<str> }
+    WalkFiles {
+        roots: Vec<str>
+        exts: Vec<str> = []
+        max_depth: Option<u64> = .None
+        skip_dirs: Vec<str> = []
+        follow_dir_links: bool = false
+    }
+    ReadEntries { dirs: Vec<str> }
+    ReadEntriesTry { dir: str }
+    Stat { paths: Vec<str> }
+    Lstat { paths: Vec<str> }
+    LstatOne { path: str }
+    LocalTime
+    CreateNewWrite { path: str, content: str }
+    RenameStamp { from: str, to: str, stamp: monodrive.owner.Stamp }
+    Absolute { paths: Vec<str> }
+    RefusePlaceholders { paths: Vec<str> }
+    Run { program: str, args: Vec<str>, cwd: Option<str> = .None, detach: bool = false }
+    ReadLossy { path: str }
+    StatVfs { paths: Vec<str> }
+    RenderIconFiles { paths: Vec<str>, pixels: u64 }
+    Pid
+    Uid
+    TempDir
+    NextSeq
+    Executable { paths: Vec<str> }
+    Writable { path: str }
+    MkdirMode { path: str, recursive: bool = false, mode: Option<u64> = .None }
+    ClearDir { path: str }
+    CopyFile { from: str, to: str }
+    RenameReplace { from: str, to: str }
+    DecodeJpeg { path: str, side: u64 }
+    TryWindowPicture { path: str, edge: u64 }
+    PostEmptyPicture
+    RunThumbnailer { program: str, args: Vec<str>, out_path: str, side: u64, jpeg: bool, source: str }
+    RawCurrentExe
+    DbusShowItems { uris: Vec<str>, token: str }
+    DbusPortalOpenFile { directory: bool, multiple: bool, prompt: str, title: str }
+    ReplaceFile { path: str, text: str }
+    RemoveFile { path: str }
+    RenameNew { from: str, to: str }
+    DbusSyncFileBrowser { on: bool }
+    PortalReply {
+        id: u64
+        code: u64
+        uris: Vec<str>
+        choices: Vec<Pair<str, str>>
+        current_filter: Option<RawPortalFilter> = .None
+    }
+    HyprSocket { path: str, message: str }
+    MacCanOpen { path: str }
+    MacDefaultFor { path: str }
+    MacOpenWith { files: Vec<str>, app: str }
+    MacMakeDefault { app: str, like: str }
+    MacWithBundleId { id: str }
+    MacVolumes { hidden: bool }
+    MacUnmount { volume: Volume }
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct FileMeta {
+    dev: u64
+    ino: u64
+    uid: u64
+    mode: u64
+    is_dir: bool
+    is_file: bool
+    is_symlink: bool
+    size: u64
+    mtime: i64
+}
+
+@derive(std.Json)
+pub enum LstatOut {
+    Found { meta: FileMeta }
+    NotFound
+    Err { error: str }
+}
+
+@derive(std.Json)
+pub enum CreateWriteOut {
+    Ok
+    Exists
+    OpenErr { error: str }
+    WriteErr { error: str }
+}
+
+@derive(std.Json)
+pub enum RenameStampOut {
+    Ok { stamp: monodrive.owner.Stamp }
+    Exists
+    Err { error: str }
+}
+
+@derive(std.Json)
+pub struct RunOut {
+    ok: bool
+    code: Option<i64> = .None
+    stdout: str = ""
+    stderr: str = ""
+    not_found: bool = false
+    error: Option<str> = .None
+}
+
+pub enum OsTry<T> {
+    Ok(T)
+    Err(str)
+}
+
+impl<T: std.Json> std.Json for OsTry<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Ok(v) => {
+                put_str("{\"Ok\":", mut out, mut at)
+                std.Json.to_json(v, mut out, mut at)
+                put_byte('}', mut out, mut at)
+            }
+            .Err(e) => {
+                put_str("{\"Err\":", mut out, mut at)
+                std.Json.to_json(e, mut out, mut at)
+                put_byte('}', mut out, mut at)
+            }
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> OsTry<T> fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> OsTry<T> fails { std.json.Bad } {
+        skip_ws(bytes, mut at)
+        expect_ch(bytes, mut at, '{')?
+        skip_ws(bytes, mut at)
+        let tag: str = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        skip_ws(bytes, mut at)
+        expect_ch(bytes, mut at, ':')?
+        let val: OsTry<T> = match tag {
+            "Ok" => .Ok(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "Err" => .Err(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            _ => fail std.json.Bad { at, expected: "Ok or Err", found: .Other }
+        }
+        skip_ws(bytes, mut at)
+        expect_ch(bytes, mut at, '}')?
+        val
+    }
+    fn absent() -> OsTry<T> fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "Result", found: .Missing }
+    }
+}
+
+priv fn put_byte(b: u8, mut out: [u8], mut at: u64) {
+    if at < out.len { out[at] = b }
+    at += 1
+}
+
+priv fn put_str(s: str, mut out: [u8], mut at: u64) {
+    for i in 0..s.len() { put_byte(s.byte(i), mut out, mut at) }
+}
+
+priv fn skip_ws(bytes: [u8], mut at: u64) {
+    while at < bytes.len {
+        let b = bytes[at]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { at += 1 } else { break }
+    }
+}
+
+priv fn expect_ch(bytes: [u8], mut at: u64, ch: u8) fails { std.json.Bad } {
+    if at >= bytes.len || bytes[at] != ch { fail std.json.Bad { at, expected: "json token", found: .Other } }
+    at += 1
+}
+
+/// Environment variables Linux desktop specifications read. Passing an explicit
+/// `LinuxEnv` lets tests run over a made-up root without touching process env.
+pub struct LinuxEnv {
+    home: Option<str> = .None
+    xdg_data_home: Option<str> = .None
+    xdg_data_dirs: Option<str> = .None
+    xdg_config_home: Option<str> = .None
+    xdg_config_dirs: Option<str> = .None
+    xdg_current_desktop: Option<str> = .None
+    xdg_runtime_dir: Option<str> = .None
+    path: Option<str> = .None
+}
+
+fn linux_read<T: std.Json>(move ask: LinuxAsk) -> T needs { Core } fails { Failure } {
+    read(.Linux { ask: move ask })?
+}
+
+pub fn linux_env_vars(keys: Vec<str>) -> Vec<Option<str>> needs { Core } fails { Failure } {
+    linux_read(.Env { keys: keys.clone() })?
+}
+
+pub fn read_linux_env() -> LinuxEnv needs { Core } fails { Failure } {
+    let vals = linux_env_vars([
+        "HOME",
+        "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_HOME",
+        "XDG_CONFIG_DIRS",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_RUNTIME_DIR",
+        "PATH",
+    ])?
+    LinuxEnv {
+        home: vals[0].clone()
+        xdg_data_home: vals[1].clone()
+        xdg_data_dirs: vals[2].clone()
+        xdg_config_home: vals[3].clone()
+        xdg_config_dirs: vals[4].clone()
+        xdg_current_desktop: vals[5].clone()
+        xdg_runtime_dir: vals[6].clone()
+        path: vals[7].clone()
+    }
+}
+
+pub fn linux_walk_files(
+    roots: Vec<str>,
+    exts: Vec<str>,
+    max_depth: Option<u64>,
+    skip_dirs: Vec<str>,
+    follow_dir_links: bool,
+) -> Vec<Vec<str>> needs { Core } fails { Failure } {
+    linux_read(.WalkFiles {
+        roots: roots.clone(),
+        exts: exts.clone(),
+        max_depth,
+        skip_dirs: skip_dirs.clone(),
+        follow_dir_links,
+    })?
+}
+
+pub fn linux_read_entries(dirs: Vec<str>) -> Vec<Option<Vec<str>>> needs { Core } fails { Failure } {
+    linux_read(.ReadEntries { dirs: dirs.clone() })?
+}
+
+pub fn linux_read_entries_try(dir: str) -> OsTry<Vec<str>> needs { Core } fails { Failure } {
+    linux_read(.ReadEntriesTry { dir: dir.clone() })?
+}
+
+pub fn linux_stat(paths: Vec<str>) -> Vec<OsTry<FileMeta>> needs { Core } fails { Failure } {
+    linux_read(.Stat { paths: paths.clone() })?
+}
+
+pub fn linux_lstat(paths: Vec<str>) -> Vec<OsTry<FileMeta>> needs { Core } fails { Failure } {
+    linux_read(.Lstat { paths: paths.clone() })?
+}
+
+pub fn linux_lstat_one(path: str) -> LstatOut needs { Core } fails { Failure } {
+    linux_read(.LstatOne { path: path.clone() })?
+}
+
+pub fn linux_local_time() -> Vec<i64> needs { Core } fails { Failure } {
+    linux_read(.LocalTime)?
+}
+
+pub fn linux_create_new_write(path: str, content: str) -> CreateWriteOut needs { Core } fails { Failure } {
+    linux_read(.CreateNewWrite { path: path.clone(), content: content.clone() })?
+}
+
+pub fn linux_rename_stamp(from: str, to: str, stamp: monodrive.owner.Stamp) -> RenameStampOut needs { Core } fails { Failure } {
+    linux_read(.RenameStamp { from: from.clone(), to: to.clone(), stamp })?
+}
+
+pub fn linux_absolute(paths: Vec<str>) -> Vec<OsTry<str>> needs { Core } fails { Failure } {
+    linux_read(.Absolute { paths: paths.clone() })?
+}
+
+pub fn linux_refuse_placeholders(paths: Vec<str>) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .RefusePlaceholders { paths: paths.clone() } })?
+}
+
+pub fn linux_run(program: str, args: Vec<str>, cwd: Option<str>, detach: bool) -> RunOut needs { Core } fails { Failure } {
+    linux_read(.Run { program: program.clone(), args: args.clone(), cwd: cwd.clone(), detach })?
+}
+
+pub fn linux_read_lossy(path: str) -> Option<str> needs { Core } fails { Failure } {
+    linux_read(.ReadLossy { path: path.clone() })?
+}
+
+pub fn linux_statvfs(paths: Vec<str>) -> Vec<Option<Pair<u64, u64>>> needs { Core } fails { Failure } {
+    linux_read(.StatVfs { paths: paths.clone() })?
+}
+
+pub fn linux_pid() -> u64 needs { Core } fails { Failure } {
+    linux_read(.Pid)?
+}
+
+pub fn linux_raw_current_exe() -> OsTry<str> needs { Core } fails { Failure } {
+    linux_read(.RawCurrentExe)?
+}
+
+pub fn linux_remove_file(path: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .RemoveFile { path: path.clone() } })?
+}
+
+pub fn linux_uid() -> u64 needs { Core } fails { Failure } {
+    linux_read(.Uid)?
+}
+
+pub fn linux_temp_dir() -> str needs { Core } fails { Failure } {
+    linux_read(.TempDir)?
+}
+
+pub fn linux_next_seq() -> u64 needs { Core } fails { Failure } {
+    linux_read(.NextSeq)?
+}
+
+pub fn linux_executable(paths: Vec<str>) -> Vec<bool> needs { Core } fails { Failure } {
+    linux_read(.Executable { paths: paths.clone() })?
+}
+
+pub fn linux_writable(path: str) -> bool needs { Core } fails { Failure } {
+    linux_read(.Writable { path: path.clone() })?
+}
+
+pub fn linux_mkdir_mode(path: str, recursive: bool, mode: Option<u64>) -> OsTry<bool> needs { Core } fails { Failure } {
+    linux_read(.MkdirMode { path: path.clone(), recursive, mode })?
+}
+
+pub fn linux_clear_dir(path: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .ClearDir { path: path.clone() } })?
+}
+
+pub fn linux_copy_file(from: str, to: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .CopyFile { from: from.clone(), to: to.clone() } })?
+}
+
+pub fn linux_rename_replace(from: str, to: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .RenameReplace { from: from.clone(), to: to.clone() } })?
+}
+
+/// The parent folder of a Unix path, matching `Path::parent`.
+pub fn unix_parent(path: str) -> Option<str> {
+    if path == "" || path == "/" { return .None }
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    if end == 1 && path.byte(0) == '/' { return .None }
+    let at = end
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    if at == 0 { return .Some("") }
+    if at == 1 && path.byte(0) == '/' { return .Some("/") }
+    while at > 1 && path.byte(at - 1) == '/' { at -= 1 }
+    .Some(path[..at].clone())
+}
+
+/// Joins `base` and `child` the way `Path::join` does on Unix.
+pub fn unix_join(base: str, child: str) -> str {
+    if child.starts_with("/") { return child.clone() }
+    if base == "" { return child.clone() }
+    if base.ends_with("/") { "$base$child" } else { "$base/$child" }
+}
+
+/// The final file name component of a Unix path, matching `Path::file_name`.
+pub fn unix_file_name(path: str) -> Option<str> {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 { return .None }
+    let start = end
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    let name = path[start..end].clone()
+    if name == "." || name == ".." { .None } else { .Some(move name) }
+}
+
+/// The extension of a Unix path (after the last `.` in the file name, unless
+/// the name starts with `.` and has no other `.`), matching `Path::extension`.
+pub fn unix_extension(path: str) -> Option<str> {
+    let name = unix_file_name(path) ?? { return .None }
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '.' { at -= 1 }
+    if at <= 1 { .None } else { .Some(name[at..].clone()) }
+}
+
+/// `$XDG_DATA_HOME`, then `$XDG_DATA_DIRS`, most important first.
+pub fn xdg_data_dirs(env: LinuxEnv) -> Vec<str> {
+    let dirs: Vec<str> = []
+    if env.xdg_data_home is .Some(d) && d.starts_with("/") {
+        dirs.push(d.clone())
+    } else if env.home is .Some(h) {
+        dirs.push(unix_join(h, ".local/share"))
+    }
+    let system = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
+    for part in system.split(":") {
+        dirs.push(part.clone())
+    }
+    dirs
+}
+
+/// `$XDG_CONFIG_HOME`, or `$HOME/.config`.
+pub fn xdg_config_home(env: LinuxEnv) -> Option<str> {
+    if env.xdg_config_home is .Some(d) && d.starts_with("/") { return .Some(d.clone()) }
+    if env.home is .Some(h) { return .Some(unix_join(h, ".config")) }
+    .None
+}
+
+/// `$XDG_CONFIG_DIRS` split by `:`, defaulting to `["/etc/xdg"]`.
+pub fn xdg_config_dirs(env: LinuxEnv) -> Vec<str> {
+    let raw = if env.xdg_config_dirs is .Some(s) { s.clone() } else { "/etc/xdg" }
+    let dirs: Vec<str> = []
+    for part in raw.split(":") { dirs.push(part.clone()) }
+    dirs
+}
+
+/// Lowercase desktop names from `$XDG_CURRENT_DESKTOP`, skipping empty ones.
+pub fn xdg_current_desktops(env: LinuxEnv) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw = env.xdg_current_desktop ?? ""
+    for part in raw.split(":") {
+        if part != "" { out.push(std.text.lower(part)) }
+    }
+    out
+}
+
+/// Parses `~/.config/user-dirs.dirs` as `xdg-user-dirs` writes it.
+pub fn parse_user_dirs(text: str, home: str) -> Vec<Pair<str, str>> {
+    let out: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let eq = line.find("=") ?? { continue }
+        let raw_key = line[..eq].trim()
+        if !raw_key.starts_with("XDG_") || !raw_key.ends_with("_DIR") || raw_key.len() < 8 { continue }
+        let key = raw_key[4..raw_key.len() - 4].clone()
+        let val = trim_quotes(line[eq + 1..].trim())
+        let path = if val.starts_with("$$HOME/") {
+            let rel = val[6..].clone()
+            while rel.starts_with("/") { rel = rel[1..].clone() }
+            unix_join(home, rel)
+        } else if val == "$$HOME" {
+            home.clone()
+        } else {
+            val
+        }
+        if path.starts_with("/") {
+            out.insert(key, path)
+        }
+    }
+    let pairs: Vec<Pair<str, str>> = []
+    out.for_each { k, v => pairs.push(Pair { a: k.clone(), b: v.clone() }) }
+    pairs
+}
+
+priv fn trim_quotes(s: str) -> str {
+    let start = 0u64
+    let end = s.len()
+    while start < end && s.byte(start) == '"' { start += 1 }
+    while end > start && s.byte(end - 1) == '"' { end -= 1 }
+    s[start..end].clone()
+}
+
+/// Reads `$XDG_CONFIG_HOME/user-dirs.dirs` (or `$home/.config/user-dirs.dirs`).
+pub fn linux_user_dirs_in(env: LinuxEnv, home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } {
+    let config = if env.xdg_config_home is .Some(d) && d.starts_with("/") {
+        d.clone()
+    } else {
+        unix_join(home, ".config")
+    }
+    let path = unix_join(config, "user-dirs.dirs")
+    let raw = texts([path])?[0].clone()
+    if raw is .Some(text) { parse_user_dirs(text, home) } else { [] }
+}
+
+/// Reads the current user's XDG user directories for `home`.
+pub fn user_dirs(home: str) -> Vec<Pair<str, str>> needs { Core } fails { Failure } {
+    let vals = linux_env_vars(["XDG_CONFIG_HOME"])?
+    let env = LinuxEnv { xdg_config_home: vals[0].clone() }
+    linux_user_dirs_in(env, home)?
+}
+
+priv fn encoded<T: std.Json>(value: T) -> Option<Vec<u8>> { .Some(std.bytes.of_str(std.json.encode(value))) }
+
+/// What Blood itself answers on Linux, or `None` for Rust to.
+fn linux_answer(ask: Ask) -> Option<Vec<u8>> needs { Core } fails { Failure } {
+    match ask {
+        .Overview { ask: .Volumes } => encoded(linux_mounted(false)?)
+        .Sharing { ask: share } => match share {
+            .ReadAirDrop => .Some(std.bytes.of_str("[\"\",null]"))
+            .OpenAirDropSettings => .Some(std.bytes.of_str("null"))
+            .SendAirDrop { .. } => fail .Said("AirDrop is only on macOS.")
+            .ShareMenu { .. } => fail .Said("Share is only on macOS.")
+            .ChoosePaths { files, directories, multiple, prompt } => encoded(linux_choose_paths(files, directories, multiple, prompt)?)
+        }
+        .Owner { ask: .Shift { from, to: .None, stamp, .. } } => encoded(linux_trash_shift(from, stamp)?)
+        .Owner { ask: .FindTrashed { id, original, taken } } => encoded(linux_find_in_trash(id, original, taken)?)
+        .Owner { ask: .InVolumeTrash { path } } => encoded(linux_in_volume_trash(path)?)
+        _ => .None
+    }
+}
+
+/// Finishes on Linux what Rust answered: an item that left the Trash is
+/// forgotten there, and what an item is called and what opens it are added.
+fn linux_finish(ask: Ask, move answer: Vec<u8>) -> Vec<u8> needs { Core } fails { Failure } {
+    match ask {
+        .Owner { ask: .Shift { from, to: .Some(_), from_trash: true, .. } } => linux_forget_trashed(from)
+        .Owner { ask: .Erase { listed, .. } } => linux_forget_trashed(listed)
+        .Files { ask: .Info { .. } } => {
+            let info: Info = decoded(answer.view_of())?
+            enrich_linux_info(mut info, read_linux_env()?, load_mime_db(read_linux_env()?)?, all_volumes()?)?
+            return std.bytes.of_str(std.json.encode(info))
+        }
+        .Files { ask: .Stat { .. } } => {
+            let seen: Vec<Statted> = decoded(answer.view_of())?
+            let env = read_linux_env()?
+            let db = load_mime_db(env)?
+            let volumes = all_volumes()?
+            for i in 0..seen.len() {
+                if seen[i] is .Local { info: own } {
+                    let info = own.clone()
+                    enrich_linux_info(mut info, env, db, volumes)?
+                    seen[i] = .Local { info: move info }
+                }
+            }
+            return std.bytes.of_str(std.json.encode(seen))
+        }
+        _ => {}
+    }
+    move answer
+}

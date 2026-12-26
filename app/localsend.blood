@@ -109,6 +109,7 @@ enum LocalSendEvent {
     Said { text: str, failed: bool, show: Option<str> = .None }
     CopyText { text: str }
     FolderChosen { path: str }
+    FilesChosen { device: LocalSendDevice, paths: Vec<str> }
     PinGenerated { pin: str }
     PictureRead { picture: Option<LocalSendOutgoing>, hold: bool }
 }
@@ -397,6 +398,11 @@ fn Browser.localsend_reply(mut b: Browser, move event: LocalSendEvent) {
         .FolderChosen { path } => {
             b.prefs.localsend_folder = .Some(move path)
             b.save_prefs = true
+        }
+        .FilesChosen { device, paths } => {
+            if !paths.is_empty() {
+                let _ = b.send(.LocalSend { task: .Send { device: move device, outgoing: .Files { paths: move paths }, pin: .None } })
+            }
         }
         .PinGenerated { pin } => {
             b.prefs.localsend_pin = .Some(move pin)

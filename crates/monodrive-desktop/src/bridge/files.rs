@@ -5,15 +5,18 @@ use super::{
     Answer, Run, json,
     mcp::{self, Tried, tried},
 };
+#[cfg(not(target_os = "linux"))]
+use monodrive_core::thumbnails;
 use monodrive_core::{
     entries::{Kind, Sort},
     index::{Caps, GrepMode, Wanted},
     info,
     mcp::{Page, archive_at},
-    thumbnails,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 pub(super) enum Ask {
@@ -77,6 +80,7 @@ fn framed(head: &impl Serialize, data: &[u8]) -> Answer {
     Ok(out)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn picture(path: &Path, side: u32) -> Answer {
     thumbnails::generate(path, side, &|| false).and_then(|bitmap| thumbnails::jpeg(&bitmap))
 }
@@ -134,7 +138,17 @@ impl Ask {
                 };
                 framed(&read, data)
             }),
-            Self::Thumbnail { path, side } => picture(&path, side),
+            Self::Thumbnail { path, side } => {
+                #[cfg(not(target_os = "linux"))]
+                {
+                    picture(&path, side)
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = (path, side);
+                    Err("Linux thumbnails run in Blood.".into())
+                }
+            }
         }
     }
 }

@@ -1,0 +1,214 @@
+namespace monodrive.core
+
+priv const FINDER_DESKTOP_ID: str = "monodrive-blood.desktop"
+priv const FINDER_NAME: str = "Monodrive Blood"
+priv const FINDER_FILE_MANAGER: str = "org.freedesktop.FileManager1"
+priv const FINDER_GROUP: str = "File Browser"
+priv const FINDER_OFFER: str = "Folders other apps open, open here."
+
+priv enum FinderViewer { Finder, Monodrive, Other(str) }
+
+priv enum FinderBlocked { DevBuild, NoDesktopEntry }
+
+priv struct FinderState {
+    viewer: FinderViewer
+    blocked: Option<FinderBlocked> = .None
+    failed: Option<str> = .None
+    dialogs: bool = false
+}
+
+priv fn FinderState.summary(s: FinderState) -> str {
+    if s.failed is .Some(why) { return why.clone() }
+    if s.blocked is .Some(.DevBuild) {
+        return "Only Monodrive installed from a release can open your folders."
+    }
+    if s.blocked is .Some(.NoDesktopEntry) {
+        return "Install Monodrive's desktop entry to open your folders here."
+    }
+    match s.viewer {
+        .Other(name) if s.dialogs => "Other apps open folders and choose files here instead of $name."
+        .Other(name) => "Folders other apps open, open here instead of $name."
+        .Monodrive | .Finder if s.dialogs => "Other apps open folders and choose files here."
+        .Monodrive | .Finder => FINDER_OFFER
+    }
+}
+
+priv fn FinderState.to_view(s: FinderState) -> monodrive.FinderStatus {
+    monodrive.FinderStatus {
+        available: true
+        group: FINDER_GROUP
+        offer: FINDER_OFFER
+        is_default: s.viewer is .Monodrive
+        can_switch: s.blocked.is_none()
+        summary: s.summary()
+        failed: s.failed.clone()
+        dialogs: s.dialogs
+    }
+}
+
+priv fn finder_desktop_entry(env: LinuxEnv, dev: bool, appimage: Option<str>) -> Option<App> needs { Core } fails { Failure } {
+    let app_id = if dev { "monodrive-dev" } else { "monodrive" }
+    let found = linux_with_bundle_id_in(env, FINDER_DESKTOP_ID)?
+    if found.is_none() && appimage.is_some() {
+        found = linux_with_wm_class_in(env, app_id)?
+    }
+    if found is .Some(app) && app.name == FINDER_NAME { .Some(move app) } else { .None }
+}
+
+priv fn finder_is_ours(env: LinuxEnv, dev: bool, appimage: Option<str>, app: App) -> bool needs { Core } fails { Failure } {
+    if dev { return false }
+    let .Some(id) = app.bundle_id else { return false }
+    if id == FINDER_DESKTOP_ID { return true }
+    if appimage.is_some() {
+        if finder_desktop_entry(env, dev, appimage)? is .Some(ours) && ours.bundle_id == .Some(id.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn finder_viewer(env: LinuxEnv, dev: bool, appimage: Option<str>) -> FinderViewer needs { Core } fails { Failure } {
+    let home = env.home ?? "~"
+    match linux_default_for_in(env, home)? {
+        .Some(app) => if finder_is_ours(env, dev, appimage, app)? { .Monodrive } else { .Other(app.name.clone()) }
+        .None => .Finder
+    }
+}
+
+pub fn linux_finder_is_default_in(env: LinuxEnv, dev: bool, appimage: Option<str>) -> bool needs { Core } fails { Failure } {
+    finder_viewer(env, dev, appimage)? is .Monodrive
+}
+
+pub fn file_manager_service_for(exe: str) -> str {
+    let exec = if exe.contains(" ") { "\"$exe\"" } else { exe.clone() }
+    "[D-BUS Service]\nName=$FINDER_FILE_MANAGER\nExec=$exec\n"
+}
+
+priv fn activation_file_in(env: LinuxEnv) -> Option<str> {
+    let data = if env.xdg_data_home is .Some(d) && d.starts_with("/") {
+        d.clone()
+    } else if env.home is .Some(h) {
+        unix_join(h, ".local/share")
+    } else { return .None }
+    .Some(unix_join(data, "dbus-1/services/org.freedesktop.FileManager1.service"))
+}
+
+priv fn set_aside_path(file: str) -> str {
+    if file.ends_with(".service") {
+        "${file[..file.len() - 8]}.service.before-monodrive"
+    } else {
+        "$file.service.before-monodrive"
+    }
+}
+
+priv fn is_our_service(file: str, exe: str) -> bool needs { Core } fails { Failure } {
+    let is_reg = linux_lstat([file.clone()])?[0] is .Ok(m) && m.is_file
+    is_reg && texts([file.clone()])?[0] == .Some(file_manager_service_for(exe))
+}
+
+priv fn room_to_set_aside(env: LinuxEnv, exe: str) needs { Core } fails { Failure } {
+    let .Some(file) = activation_file_in(env) else { return }
+    let aside = set_aside_path(file)
+    let checks = present([file.clone(), aside.clone()])?
+    if checks[0] && !is_our_service(file, exe)? && checks[1] {
+        fail .Said("$aside is already set aside. Move it before switching this on.")
+    }
+}
+
+priv fn answer_show_in_folder(env: LinuxEnv, on: bool, exe: str) needs { Core } fails { Failure } {
+    let file = activation_file_in(env) ?? { fail .Said("HOME isn't set.") }
+    if on {
+        let service = file_manager_service_for(exe)
+        if present([file.clone()])?[0] && !is_our_service(file, exe)? {
+            let aside = set_aside_path(file)
+            let _ = Core.ask(.Linux { ask: .RenameNew { from: file.clone(), to: move aside } })?
+        }
+        write_in_place(file, service)?
+    } else if is_our_service(file, exe)? {
+        let _ = Core.ask(.Linux { ask: .RemoveFile { path: file.clone() } })?
+        let aside = set_aside_path(file)
+        if present([aside.clone()])?[0] {
+            let _ = Core.ask(.Linux { ask: .RenameNew { from: move aside, to: file.clone() } })?
+        }
+    }
+    let _ = Core.ask(.Linux { ask: .DbusSyncFileBrowser { on } })?
+}
+
+priv fn read_finder_state(env: LinuxEnv, dev: bool, appimage: Option<str>) -> FinderState needs { Core } fails { Failure } {
+    let viewer = finder_viewer(env, dev, appimage)?
+    let dialogs = if viewer is .Monodrive { portal_registered_in(env)? } else { portal_reachable_in(env)? }
+    let blocked: Option<FinderBlocked> = if viewer is .Monodrive {
+        .None
+    } else if dev {
+        .Some(.DevBuild)
+    } else if finder_desktop_entry(env, dev, appimage)?.is_none() {
+        .Some(.NoDesktopEntry)
+    } else { .None }
+    FinderState { viewer: move viewer, blocked, failed: .None, dialogs }
+}
+
+pub fn linux_finder_status() -> monodrive.FinderStatus needs { Core } fails { Failure } {
+    let env = read_linux_env()?
+    let dev = build_info()?.dev
+    let ai = linux_appimage()?
+    read_finder_state(env, dev, ai)?.to_view()
+}
+
+pub fn linux_finder_set(on: bool) -> monodrive.FinderStatus needs { Core } fails { Failure } {
+    let env = read_linux_env()?
+    let dev = build_info()?.dev
+    let ai = linux_appimage()?
+    let support = support_dir()?
+    let home = env.home ?? "~"
+    let now = read_finder_state(env, dev, ai)?
+    let failed: Option<str> = .None
+    if on && !(now.viewer is .Monodrive) && now.blocked.is_none() {
+        if linux_default_for_in(env, home)? is .Some(before) && !finder_is_ours(env, dev, ai, before)? {
+            if before.bundle_id is .Some(id) && id != FINDER_DESKTOP_ID {
+                let _ = try write_in_place(unix_join(support, "file-browser-before-blood"), id)
+            }
+        }
+        let tried = try {
+            let app = finder_desktop_entry(env, dev, ai)? ?? { fail .Said("Monodrive's desktop entry isn't installed.") }
+            let exe = linux_current_exe()?
+            room_to_set_aside(env, exe)?
+            linux_make_default_in(env, app.path, home)?
+            answer_show_in_folder(env, true, exe)?
+            if now.dialogs {
+                if portal_answer_dialogs_in(env, support, true, exe)? { portal_restart()? }
+            }
+        }
+        if tried is .Err(.Said(why)) { failed = .Some(why.clone()) }
+        else if tried is .Err(.Cancelled) { fail .Cancelled }
+    } else if !on && now.viewer is .Monodrive {
+        let rem_raw = texts([unix_join(support, "file-browser-before-blood")])?[0].clone()
+        let remembered: Option<str> = if rem_raw is .Some(t) && t.trim() != "" { .Some(t.trim()) } else { .None }
+        let back: Option<App> = if remembered is .Some(id) { linux_with_bundle_id_in(env, id)? } else { .None }
+        if back.is_none() {
+            for app in linux_can_open_in(env, home)? {
+                if !finder_is_ours(env, dev, ai, app)? { back = .Some(app.clone()); break }
+            }
+        }
+        if back is .Some(app) {
+            let tried = try {
+                let exe = linux_current_exe()?
+                linux_make_default_in(env, app.path, home)?
+                answer_show_in_folder(env, false, exe)?
+                if portal_answer_dialogs_in(env, support, false, exe)? { portal_restart()? }
+            }
+            if tried is .Err(.Said(why)) { failed = .Some(why.clone()) }
+            else if tried is .Err(.Cancelled) { fail .Cancelled }
+        }
+    }
+    let after = read_finder_state(env, dev, ai)?
+    FinderState { failed: move failed, ..after }.to_view()
+}
+
+/// Once the first window shows: claims D-Bus names if Monodrive is the default,
+/// and reconciles `portals.conf`.
+pub fn linux_startup_sync() needs { Core } fails { Failure } {
+    let env = read_linux_env()?
+    let is_def = linux_finder_is_default_in(env, build_info()?.dev, linux_appimage()?)?
+    if is_def { let _ = Core.ask(.Linux { ask: .DbusSyncFileBrowser { on: true } })? }
+    portal_reconcile_in(env, support_dir()?, is_def, linux_current_exe()?)?
+}

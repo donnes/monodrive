@@ -37,7 +37,9 @@ fn McpSession.keep(mut session: McpSession, move kept: Kept) -> str needs { core
 
 /// Keeps the change this request holds, which a dry run of `tool` showed.
 fn McpSession.keep_change(mut session: McpSession, tool: OwnTool, skip_problems: bool) -> str needs { core.Core, std.sys.Clock } fails { core.Failure } {
-    session.keep(.Change { tool: std.Name.name(tool), request: core.take_held(skip_problems)? })?
+    let change = core.take_held()? ?? { fail core.Failure.Said("There's no plan to keep.") }
+    if skip_problems { core.settle(mut change, [], true)? }
+    session.keep(.Change { tool: std.Name.name(tool), request: move change })?
 }
 
 /// The plan kept under `token`, until it runs. It stays kept when the owner

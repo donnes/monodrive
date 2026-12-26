@@ -1,0 +1,720 @@
+namespace monodrive.core
+
+pub const PORTAL_NAME: str = "org.freedesktop.impl.portal.desktop.monodrive"
+pub const PORTAL_BACKEND: str = "monodrive"
+pub const PORTAL_INTERFACE: str = "org.freedesktop.impl.portal.FileChooser"
+pub const PORTALS_EMPTY: str = "[preferred]\n"
+
+/// The asking app's window identifier from xdg-desktop-portal.
+@derive(Eq)
+pub enum ForeignParent {
+    Wayland(str)
+    X11(u64)
+}
+
+@derive(std.Json)
+pub struct RawPortalFilter {
+    name: str
+    rules: Vec<Pair<u64, str>> = []
+}
+
+priv fn same_portal_filter(a: RawPortalFilter, b: RawPortalFilter) -> bool {
+    if a.name != b.name || a.rules.len() != b.rules.len() { return false }
+    for i in 0..a.rules.len() {
+        if a.rules[i].a != b.rules[i].a || a.rules[i].b != b.rules[i].b { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+pub struct RawPortalChoice {
+    id: str
+    label: str
+    options: Vec<Pair<str, str>> = []
+    default_id: str
+}
+
+/// Raw D-Bus FileChooser request forwarded from `chooser.rs` to Blood.
+@derive(std.Json)
+pub struct RawPortalAsk {
+    id: u64
+    kind: str
+    title: str
+    parent_window: str = ""
+    accept_label: Option<str> = .None
+    multiple: bool = false
+    directory: bool = false
+    filters: Vec<RawPortalFilter> = []
+    current_filter: Option<RawPortalFilter> = .None
+    choices: Vec<RawPortalChoice> = []
+    current_folder: Option<Vec<u8>> = .None
+    current_name: Option<str> = .None
+    current_file: Option<Vec<u8>> = .None
+    files: Vec<Vec<u8>> = []
+}
+
+/// Extra portal metadata kept on `Picker` to validate and encode the D-Bus reply.
+@derive(std.Json)
+pub struct PortalMeta {
+    save_files_names: Vec<str> = []
+    wire_filters: Vec<RawPortalFilter> = []
+    wire_choices: Vec<Pair<str, str>> = []
+}
+
+/// Parses `1.20.3` from `xdg-desktop-portal 1.20.3`.
+pub fn portal_version_in(said: str) -> Option<(u64, u64, u64)> {
+    let last = ""
+    for w in said.split_whitespace() { last = w.clone() }
+    if last == "" { return .None }
+    let parts = last.split(".")
+    if parts.len() < 2 { return .None }
+    let a: Option<u64> = try std.text.parse_u64(parts[0])
+    let b: Option<u64> = try std.text.parse_u64(parts[1])
+    let c: u64 = if parts.len() >= 3 {
+        let p: Option<u64> = try std.text.parse_u64(parts[2])
+        p ?? { return .None }
+    } else { 0u64 }
+    let maj = a ?? { return .None }
+    let min = b ?? { return .None }
+    .Some((maj, min, c))
+}
+
+pub fn version_at_least(v: (u64, u64, u64), min: (u64, u64, u64)) -> bool {
+    if v.0 != min.0 { return v.0 > min.0 }
+    if v.1 != min.1 { return v.1 > min.1 }
+    v.2 >= min.2
+}
+
+/// Strips GTK mnemonic underscores: `_Open` -> `Open`, `Save __As` -> `Save _As`.
+pub fn without_mnemonic(label: str) -> str {
+    let out = std.text.Builder.new()
+    let prev_under = false
+    for c: u32 in label.chars() {
+        if prev_under {
+            let _ = out.push_scalar(c)
+            prev_under = false
+        } else if c == 95u32 { // '_'
+            prev_under = true
+        } else {
+            let _ = out.push_scalar(c)
+        }
+    }
+    out.finish()
+}
+
+/// Parses `wayland:<handle>` or `x11:<hex id>`.
+pub fn portal_parent_of(window: str) -> Option<ForeignParent> {
+    let col = window.find(":") ?? { return .None }
+    let kind = window[..col].clone()
+    let rest = window[col + 1..].clone()
+    if kind == "wayland" {
+        return if rest != "" { .Some(.Wayland(move rest)) } else { .None }
+    }
+    if kind == "x11" {
+        let id = parse_hex_u32(rest) ?? { return .None }
+        return .Some(.X11(id))
+    }
+    .None
+}
+
+priv fn parse_hex_u32(s: str) -> Option<u64> {
+    if s == "" || s.len() > 8 { return .None }
+    let acc = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() }
+            else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_u64() }
+            else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_u64() }
+            else { return .None }
+        acc = (acc << 4) | d
+    }
+    .Some(acc)
+}
+
+/// Converts a NUL-terminated portal byte path to a string.
+pub fn portal_path_of(bytes: Vec<u8>) -> str {
+    let len = bytes.len()
+    if len > 0 && bytes[len - 1] == 0u8 { len -= 1 }
+    std.text.from_utf8_lossy(bytes.view_range(0, len))
+}
+
+/// Returns `path` if it is a single normal file name with no `/` or `..`.
+pub fn portal_file_name(path: str) -> Option<str> {
+    if path == "" || path == "." || path == ".." || path.contains("/") { return .None }
+    .Some(path.clone())
+}
+
+/// Rejects trailing `/`, `/.`, `/..` and returns the final normal file name.
+pub fn usable_file_name(path: str) -> Option<str> {
+    if path == "" || path.ends_with("/") || path.ends_with("/.") || path.ends_with("/..") {
+        return .None
+    }
+    let name = unix_file_name(path) ?? { return .None }
+    if name == "" { .None } else { .Some(move name) }
+}
+
+/// Whether Monodrive leads the `FileChooser` line of `conf`.
+pub fn portals_leads(conf: str) -> bool {
+    for raw in conf.lines() {
+        let line = raw.trim()
+        let eq = line.find("=") ?? { continue }
+        if line[..eq].trim() != PORTAL_INTERFACE { continue }
+        let val = line[eq + 1..].clone()
+        for b in val.split(";") {
+            let trimmed = b.trim()
+            if trimmed != "" { return trimmed == PORTAL_BACKEND }
+        }
+        return false
+    }
+    false
+}
+
+/// Returns `conf` with `monodrive` first among `FileChooser` backends (if `on`)
+/// or removed from them (if `!on`), leaving everything else as it was.
+pub fn portals_with_chooser(conf: str, on: bool) -> str {
+    let lines: Vec<str> = []
+    for line in conf.lines() { lines.push(line.clone()) }
+    let group: Option<u64> = .None
+    let found_ix: Option<u64> = .None
+    let found_val = ""
+    let in_preferred = false
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed.starts_with("[") {
+            in_preferred = trimmed == "[preferred]"
+            if in_preferred { group = .Some(i) }
+        } else if in_preferred {
+            if (try trimmed.find("=")) is .Ok(eq) && trimmed[..eq].trim() == PORTAL_INTERFACE {
+                found_ix = .Some(i)
+                found_val = trimmed[eq + 1..].trim()
+            }
+        }
+    }
+    if found_ix is .Some(ix) {
+        if !on {
+            let has_monodrive = false
+            for b in found_val.split(";") { if b.trim() == PORTAL_BACKEND { has_monodrive = true; break } }
+            if !has_monodrive { return conf.clone() }
+        } else if portals_leads(conf) {
+            return conf.clone()
+        }
+        let backends: Vec<str> = []
+        if on { backends.push(PORTAL_BACKEND.clone()) }
+        for b in found_val.split(";") {
+            let t = b.trim()
+            if t != "" && t != PORTAL_BACKEND { backends.push(move t) }
+        }
+        if backends.is_empty() {
+            let _ = try lines.remove(ix)
+        } else {
+            let joined = std.text.Builder.new()
+            joined.push_str("$PORTAL_INTERFACE=")
+            for j in 0..backends.len() {
+                if j > 0 { joined.push_str(";") }
+                joined.push_str(backends[j])
+            }
+            lines[ix] = joined.finish()
+        }
+    } else if on {
+        let line = "$PORTAL_INTERFACE=$PORTAL_BACKEND"
+        if group is .Some(ix) {
+            let _ = try lines.insert(ix + 1, move line)
+        } else {
+            lines.push("[preferred]")
+            lines.push(move line)
+        }
+    } else {
+        return conf.clone()
+    }
+    let out = std.text.Builder.new()
+    for i in 0..lines.len() {
+        if i > 0 { out.push_str("\n") }
+        out.push_str(lines[i])
+    }
+    out.push_str("\n")
+    out.finish()
+}
+
+pub fn portal_service_for(exe: str) -> str {
+    let exec = if exe.contains(" ") { "\"$exe\"" } else { exe.clone() }
+    "[D-BUS Service]\nName=$PORTAL_NAME\nExec=$exec --file-chooser\n"
+}
+
+pub fn portal_config_names(env: LinuxEnv) -> Vec<str> {
+    let names: Vec<str> = []
+    for d in xdg_current_desktops(env) { names.push("$d-portals.conf") }
+    names.push("portals.conf")
+    names
+}
+
+priv fn portal_config_dir(env: LinuxEnv) -> Option<str> {
+    let cfg = xdg_config_home(env) ?? { return .None }
+    .Some(unix_join(cfg, "xdg-desktop-portal"))
+}
+
+pub fn portal_config_files(env: LinuxEnv) -> Vec<str> {
+    let .Some(dir) = portal_config_dir(env) else { return [] }
+    let out: Vec<str> = []
+    for name in portal_config_names(env) { out.push(unix_join(dir, name)) }
+    out
+}
+
+priv fn system_data_dirs_of(env: LinuxEnv) -> Vec<str> {
+    let raw = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
+    let out: Vec<str> = []
+    for part in raw.split(":") { out.push(part.clone()) }
+    out
+}
+
+priv fn user_data_home_of(env: LinuxEnv) -> Option<str> {
+    if env.xdg_data_home is .Some(d) && d.starts_with("/") { return .Some(d.clone()) }
+    if env.home is .Some(h) { return .Some(unix_join(h, ".local/share")) }
+    .None
+}
+
+pub fn portal_installed_for_everyone(env: LinuxEnv) -> bool needs { Core } fails { Failure } {
+    let paths: Vec<str> = []
+    for d in system_data_dirs_of(env) {
+        paths.push(unix_join(d, "xdg-desktop-portal/portals/$PORTAL_BACKEND.portal"))
+    }
+    for st in linux_stat(paths)? { if st is .Ok(_) { return true } }
+    false
+}
+
+/// Queries the installed `xdg-desktop-portal` binary's version via its D-Bus service file.
+pub fn portal_version_in_env(env: LinuxEnv) -> Option<(u64, u64, u64)> needs { Core } fails { Failure } {
+    let paths: Vec<str> = []
+    for d in system_data_dirs_of(env) {
+        paths.push(unix_join(d, "dbus-1/services/org.freedesktop.portal.Desktop.service"))
+    }
+    let exe: Option<str> = .None
+    for raw in texts(paths)? {
+        let .Some(text) = raw else { continue }
+        for line in text.lines() {
+            if line.starts_with("Exec=") {
+                for w in line[5..].clone().split_whitespace() {
+                    exe = .Some(w.clone())
+                    break
+                }
+                if exe.is_some() { break }
+            }
+        }
+        if exe.is_some() { break }
+    }
+    let bin = exe ?? { return .None }
+    let out = linux_run(bin, ["--version"], .None, false)?
+    if out.error.is_some() { return .None }
+    portal_version_in(out.stdout)
+}
+
+pub fn portal_reachable_in(env: LinuxEnv) -> bool needs { Core } fails { Failure } {
+    if portal_installed_for_everyone(env)? { return true }
+    if portal_version_in_env(env)? is .Some(v) { version_at_least(v, (1, 20, 1)) } else { false }
+}
+
+pub fn portal_registered_in(env: LinuxEnv) -> bool needs { Core } fails { Failure } {
+    let files = portal_config_files(env)
+    if files.is_empty() { return false }
+    for raw in texts(files)? {
+        if raw is .Some(conf) { return portals_leads(conf) }
+    }
+    false
+}
+
+priv struct PortalRecord {
+    file: Option<str> = .None
+    made_as: Option<str> = .None
+}
+
+priv fn read_portal_record(support_dir: str) -> Option<PortalRecord> needs { Core } fails { Failure } {
+    let path = unix_join(support_dir, "file-chooser-blood")
+    let raw = texts([path])?[0].clone() ?? { return .None }
+    let nl = raw.find("\n") ?? raw.len()
+    let head = raw[..nl].clone()
+    let rest: Option<str> = if nl < raw.len() { .Some(raw[nl + 1..].clone()) } else { .None }
+    let file: Option<str> = if head.starts_with("edited ") {
+        .Some(head[7..].clone())
+    } else if head.starts_with("made ") {
+        .Some(head[5..].clone())
+    } else { .None }
+    let made_as: Option<str> = if head.starts_with("made ") { move rest } else { .None }
+    .Some(PortalRecord { file: move file, made_as: move made_as })
+}
+
+priv fn write_portal_record(support_dir: str, rec: PortalRecord) needs { Core } fails { Failure } {
+    let path = unix_join(support_dir, "file-chooser-blood")
+    let text = match (rec.file, rec.made_as) {
+        (.Some(f), .Some(m)) => "made $f\n$m"
+        (.Some(f), .None) => "edited $f"
+        _ => ""
+    }
+    write_if_changed(path, text)?
+}
+
+priv fn PortalRecord.names_monodrive(rec: PortalRecord) -> bool needs { Core } fails { Failure } {
+    let .Some(file) = rec.file else { return false }
+    let raw = texts([file.clone()])?[0].clone() ?? { return false }
+    portals_leads(raw)
+}
+
+priv fn write_if_changed(file: str, text: str) needs { Core } fails { Failure } {
+    if texts([file.clone()])?[0] == .Some(text.clone()) { return }
+    let _ = Core.ask(.Linux { ask: .ReplaceFile { path: file.clone(), text: text.clone() } })?
+}
+
+priv fn write_through(file: str, text: str) needs { Core } fails { Failure } {
+    let target = match canonical([file.clone()])?[0] {
+        .Ok { path } => path.clone()
+        .Err { .. } => file.clone()
+    }
+    write_if_changed(target, text)?
+}
+
+priv fn remove_owned_file(file: str) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .RemoveFile { path: file.clone() } })?
+}
+
+priv fn portal_backend_files(env: LinuxEnv, exe: str) -> Vec<Pair<str, str>> fails { Failure } {
+    let data = user_data_home_of(env) ?? { fail .Said("HOME isn't set.") }
+    [
+        Pair {
+            a: unix_join(data, "xdg-desktop-portal/portals/$PORTAL_BACKEND.portal")
+            b: "[portal]\nDBusName=$PORTAL_NAME\nInterfaces=$PORTAL_INTERFACE;\n"
+        }
+        Pair {
+            a: unix_join(data, "dbus-1/services/$PORTAL_NAME.service")
+            b: portal_service_for(exe)
+        }
+    ]
+}
+
+priv fn install_portal_backend(env: LinuxEnv, exe: str) needs { Core } fails { Failure } {
+    if portal_installed_for_everyone(env)? { return }
+    for pair in portal_backend_files(env, exe)? {
+        write_if_changed(pair.a, pair.b)?
+    }
+}
+
+priv fn portal_system_config(env: LinuxEnv) -> Option<Pair<str, str>> needs { Core } fails { Failure } {
+    let dirs: Vec<str> = []
+    let cfg_dirs = if env.xdg_config_dirs is .Some(s) && s != "" { s.clone() } else { "/etc/xdg" }
+    for d in cfg_dirs.split(":") { dirs.push(unix_join(d, "xdg-desktop-portal")) }
+    dirs.push("/etc/xdg-desktop-portal")
+    if user_data_home_of(env) is .Some(dh) { dirs.push(unix_join(dh, "xdg-desktop-portal")) }
+    for d in system_data_dirs_of(env) { dirs.push(unix_join(d, "xdg-desktop-portal")) }
+    let names = portal_config_names(env)
+    let paths: Vec<str> = []
+    let path_names: Vec<str> = []
+    for d in dirs {
+        for name in names {
+            paths.push(unix_join(d, name))
+            path_names.push(name.clone())
+        }
+    }
+    let contents = texts(paths)?
+    for i in 0..contents.len() {
+        if contents[i] is .Some(text) { return .Some(Pair { a: path_names[i].clone(), b: text.clone() }) }
+    }
+    .None
+}
+
+/// Makes the portal hand apps' dialogs to Monodrive (`on = true`) or hands them
+/// back (`on = false`). Returns whether `portals.conf` changed.
+pub fn portal_answer_dialogs_in(env: LinuxEnv, support_dir: str, on: bool, exe: str) -> bool needs { Core } fails { Failure } {
+    if on {
+        install_portal_backend(env, exe)?
+        let files = portal_config_files(env)
+        let existing: Option<str> = .None
+        if !files.is_empty() {
+            let stats = linux_stat(files)?
+            for i in 0..files.len() {
+                if stats[i] is .Ok(_) { existing = .Some(files[i].clone()); break }
+            }
+        }
+        let (file, made_as): (str, Option<str>) = if existing is .Some(f) {
+            (move f, .None)
+        } else {
+            let dir = portal_config_dir(env) ?? { fail .Said("HOME isn't set.") }
+            let merges = if portal_version_in_env(env)? is .Some(v) { version_at_least(v, (1, 21, 1)) } else { false }
+            let base: Option<Pair<str, str>> = if merges { .None } else { portal_system_config(env)? }
+            let (name, text) = if base is .Some(p) { (p.a.clone(), p.b.clone()) } else { ("portals.conf", PORTALS_EMPTY) }
+            (unix_join(dir, name), .Some(move text))
+        }
+        let before = if made_as is .Some(text) {
+            text.clone()
+        } else {
+            read_strict(file)? ?? { fail .Said("$file: couldn't read") }
+        }
+        let after = portals_with_chooser(before, true)
+        let changed = after != before || made_as.is_some()
+        if changed { write_through(file, after)? }
+        write_portal_record(support_dir, PortalRecord { file: .Some(move file), made_as: move made_as })?
+        return changed
+    }
+    let rec = read_portal_record(support_dir)?
+    let files: Vec<str> = if rec is .Some(r) && r.file is .Some(f) { [f.clone()] } else { portal_config_files(env) }
+    let changed = false
+    for file in files {
+        let raw = texts([file.clone()])?[0].clone()
+        let .Some(before) = raw else { continue }
+        let after = portals_with_chooser(before, false)
+        if after == before { continue }
+        changed = true
+        let made_as: Option<str> = if rec is .Some(r) { r.made_as.clone() } else { .None }
+        let is_regular = linux_lstat([file.clone()])?[0] is .Ok(m) && m.is_file
+        if made_as == .Some(after.clone()) && is_regular {
+            remove_owned_file(file)?
+        } else {
+            write_through(file, after)?
+        }
+    }
+    if rec.is_some() {
+        write_portal_record(support_dir, PortalRecord {})?
+    }
+    for pair in portal_backend_files(env, exe)? {
+        if texts([pair.a.clone()])?[0] == .Some(pair.b.clone()) {
+            remove_owned_file(pair.a)?
+        }
+    }
+    changed
+}
+
+pub fn portal_reconcile_in(env: LinuxEnv, support_dir: str, is_default: bool, exe: str) needs { Core } fails { Failure } {
+    let rec = read_portal_record(support_dir)?
+    if is_default && rec.is_none() {
+        if portal_reachable_in(env)? { let _ = portal_answer_dialogs_in(env, support_dir, true, exe)? }
+    } else if is_default && rec is .Some(r) && r.names_monodrive()? {
+        install_portal_backend(env, exe)?
+    } else if !is_default && rec is .Some(r) && r.names_monodrive()? {
+        let _ = portal_answer_dialogs_in(env, support_dir, false, exe)?
+    }
+}
+
+pub fn portal_restart() needs { Core } fails { Failure } {
+    let _ = linux_run("systemctl", ["--user", "try-restart", "xdg-desktop-portal.service"], .None, false)?
+}
+
+// ---------------------------------------------------------------------------
+// Runtime dialog decoding, validation & D-Bus reply (replaces platform/portal.rs)
+// ---------------------------------------------------------------------------
+
+pub fn portal_reply(
+    id: u64,
+    code: u64,
+    uris: Vec<str>,
+    choices: Vec<Pair<str, str>>,
+    current_filter: Option<RawPortalFilter>,
+) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .PortalReply {
+        id, code, uris: uris.clone(), choices: choices.clone(), current_filter: current_filter.clone()
+    } })?
+}
+
+/// Decodes a raw D-Bus `FileChooser` request into a UI `Picker` + `PortalMeta`.
+/// Returns `None` if the request is invalid (e.g. a `SaveFiles` name is a path),
+/// in which case the caller replies `Ended` (code 2).
+pub fn decode_portal_ask(env: LinuxEnv, raw: RawPortalAsk) -> Option<monodrive.Picker> needs { Core } fails { Failure } {
+    let save = false
+    let multiple = false
+    let directory = false
+    let name = ""
+    let default_accept = "Open"
+    let folder: Option<str> = .None
+    let save_files_names: Vec<str> = []
+
+    if raw.kind == "open" {
+        multiple = raw.multiple
+        directory = raw.directory
+        default_accept = if directory { "Choose" } else { "Open" }
+        if raw.current_folder is .Some(bytes) { folder = .Some(portal_path_of(bytes)) }
+    } else if raw.kind == "save" {
+        save = true
+        default_accept = "Save"
+        let file: Option<str> = if raw.current_file is .Some(bytes) { .Some(portal_path_of(bytes)) } else { .None }
+        if raw.current_name is .Some(n) {
+            name = n.clone()
+        } else if file is .Some(f) && unix_file_name(f) is .Some(fnm) {
+            name = move fnm
+        }
+        if raw.current_folder is .Some(bytes) {
+            folder = .Some(portal_path_of(bytes))
+        } else if file is .Some(f) {
+            if (try std.path.parent(f)) is .Ok(p) { folder = .Some(move p) }
+        }
+    } else if raw.kind == "save_files" {
+        save = true
+        directory = true
+        default_accept = "Save"
+        for fbytes in raw.files {
+            let checked = portal_file_name(portal_path_of(fbytes)) ?? { return .None }
+            save_files_names.push(move checked)
+        }
+        if raw.current_folder is .Some(bytes) { folder = .Some(portal_path_of(bytes)) }
+    } else {
+        return .None
+    }
+
+    let abs_folder: Option<str> = if folder is .Some(f) && f.starts_with("/") { .Some(move f) } else { .None }
+    let accept = if raw.accept_label is .Some(lbl) {
+        let stripped = without_mnemonic(lbl)
+        if stripped != "" { move stripped } else { move default_accept }
+    } else { move default_accept }
+
+    let wire = raw.filters.clone()
+    let filter_ix = 0u64
+    if raw.current_filter is .Some(cur) {
+        if wire.is_empty() {
+            wire.push(cur.clone())
+            filter_ix = 0u64
+        } else {
+            for i in 0..wire.len() { if same_portal_filter(wire[i], cur) { filter_ix = i; break } }
+        }
+    }
+
+    let db = load_mime_db(env)?
+    let filter_names: Vec<str> = []
+    let globs: Vec<Vec<str>> = []
+    for wf in wire {
+        filter_names.push(wf.name.clone())
+        let pats: Vec<str> = []
+        for rule in wf.rules {
+            if rule.a == 0 {
+                pats.push(rule.b.clone())
+            } else {
+                for g in db.globs_for(rule.b) { pats.push(g.clone()) }
+            }
+        }
+        globs.push(move pats)
+    }
+    if !filter_names.is_empty() && filter_ix >= filter_names.len() {
+        filter_ix = filter_names.len() - 1
+    }
+    let wire_choices: Vec<Pair<str, str>> = []
+    for ch in raw.choices { wire_choices.push(Pair { a: ch.id.clone(), b: ch.default_id.clone() }) }
+
+    .Some(monodrive.Picker {
+        id: raw.id
+        title: raw.title.clone()
+        folder: move abs_folder
+        accept: move accept
+        save, multiple, directory
+        name: move name
+        filters: move filter_names
+        globs: move globs
+        filter: filter_ix
+        meta: PortalMeta { save_files_names: move save_files_names, wire_filters: move wire, wire_choices: move wire_choices }
+    })
+}
+
+/// Validates a user's picker choice, checking overwrite/folder prompts, and
+/// replies to the portal D-Bus request on success.
+pub fn answer_portal_picker(
+    dialog: monodrive.Picker,
+    filter: u64,
+    paths: Vec<str>,
+    name: Option<str>,
+    replace: Option<str>,
+) -> monodrive.Event needs { Core } fails { Failure } {
+    let chosen = paths.clone()
+    if name is .Some(n) {
+        let problems = name_problems([n.clone()])?
+        if problems[0] is .Some(why) { fail .Said(why.clone()) }
+        if chosen.len() != 1 { fail .Said("Choose a folder.") }
+        let path = unix_join(chosen[0], n)
+        if linux_stat([path.clone()])?[0] is .Ok(m) && m.is_dir {
+            return .PickerFolder { path: move path }
+        }
+        if replace != .Some(path.clone()) && linux_lstat([path.clone()])?[0] is .Ok(_) {
+            return .Overwrite { paths: [move path] }
+        }
+        chosen = [move path]
+    } else if dialog.save && dialog.directory && chosen.len() == 1 {
+        let folder = chosen[0]
+        let targets: Vec<str> = []
+        for fnm in dialog.meta.save_files_names { targets.push(unix_join(folder, fnm)) }
+        if !targets.is_empty() {
+            let lstats = linux_lstat(targets)?
+            let taken: Vec<str> = []
+            for i in 0..targets.len() {
+                if lstats[i] is .Ok(_) { taken.push(targets[i].clone()) }
+            }
+            if !taken.is_empty() && replace != .Some(folder.clone()) {
+                return .Overwrite { paths: move taken }
+            }
+        }
+    }
+
+    let (final_paths, final_filter) = validate_portal_answer(dialog, chosen, filter)?
+    let uris: Vec<str> = []
+    for p in final_paths {
+        if (try file_uri_of(p)) is .Ok(u) { uris.push(move u) }
+    }
+    let cur_filter: Option<RawPortalFilter> = if final_filter < dialog.meta.wire_filters.len() {
+        .Some(dialog.meta.wire_filters[final_filter].clone())
+    } else { .None }
+    portal_reply(dialog.id, 0, uris, dialog.meta.wire_choices, cur_filter)?
+    .PickerClosed { picker: dialog.id }
+}
+
+/// Validates chosen paths against the dialog's mode and active filter.
+pub fn validate_portal_answer(dialog: monodrive.Picker, paths: Vec<str>, filter: u64) -> (Vec<str>, u64) needs { Core } fails { Failure } {
+    if dialog.filters.is_empty() {
+        if filter != 0 { fail .Said("Invalid filter index.") }
+    } else if filter >= dialog.filters.len() {
+        fail .Said("Invalid filter index.")
+    }
+    if paths.is_empty() { fail .Said("No path selected.") }
+    for p in paths {
+        if p == "" || !p.starts_with("/") { fail .Said("$p: path must be absolute.") }
+    }
+    if !dialog.save && !dialog.directory {
+        if !dialog.multiple && paths.len() > 1 { fail .Said("This dialog accepts only one file.") }
+        let stats = linux_stat(paths)?
+        for i in 0..paths.len() {
+            let p = paths[i]
+            match stats[i] {
+                .Ok(m) if !m.is_file => fail .Said("$p: expected a file, not a folder.")
+                .Err(e) => fail .Said("$p: $e")
+                _ => {}
+            }
+            let fname = usable_file_name(p) ?? { fail .Said("$p: invalid file name.") }
+            if filter < dialog.globs.len() {
+                let matched = false
+                for g in dialog.globs[filter] {
+                    if linux_name_matches(g, fname) { matched = true; break }
+                }
+                if !matched {
+                    fail .Said("$fname: does not match the selected filter (${dialog.filters[filter]}).")
+                }
+            }
+        }
+        return (paths.clone(), filter)
+    }
+    if !dialog.save && dialog.directory {
+        if !dialog.multiple && paths.len() > 1 { fail .Said("This dialog accepts only one folder.") }
+        let stats = linux_stat(paths)?
+        for i in 0..paths.len() {
+            if !(stats[i] is .Ok(m) && m.is_dir) { fail .Said("${paths[i]}: expected a folder.") }
+        }
+        return (paths.clone(), filter)
+    }
+    if dialog.save && !dialog.directory {
+        if paths.len() != 1 { fail .Said("Save dialogs accept a single file path.") }
+        let p = paths[0]
+        if usable_file_name(p).is_none() { fail .Said("Enter a valid file name.") }
+        if linux_stat([p.clone()])?[0] is .Ok(m) && m.is_dir {
+            fail .Said("$p: cannot save over a folder.")
+        }
+        return (paths.clone(), filter)
+    }
+    // SaveFiles (save && directory)
+    if dialog.meta.save_files_names.is_empty() { fail .Said("No file names to save.") }
+    if paths.len() != 1 { fail .Said("Choose a single folder to save files into.") }
+    let folder = paths[0]
+    if !(linux_stat([folder.clone()])?[0] is .Ok(m) && m.is_dir) {
+        fail .Said("$folder: expected a folder.")
+    }
+    let expanded: Vec<str> = []
+    for n in dialog.meta.save_files_names { expanded.push(unix_join(folder, n)) }
+    (move expanded, filter)
+}

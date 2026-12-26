@@ -43,54 +43,6 @@ fn start_desktop(folder: str, chooser: bool, say: |move Event| -> ()) -> Event n
     }
 }
 
-/// Validates and answers a Linux XDG FileChooser dialog request.
-fn pick_files(picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str>) -> Event needs { core.Core } fails { core.Failure } {
-    if !(core.picker_pending(picker)?) {
-        return .PickerClosed { picker }
-    }
-    let chosen = paths.clone()
-    if name is .Some(file_name) {
-        let problems = core.name_problems([file_name.clone()])?
-        if !problems.is_empty() && problems[0] is .Some(why) {
-            fail core.Failure.Said(why.clone())
-        }
-        if chosen.len() != 1 {
-            fail core.Failure.Said("Choose a folder.")
-        }
-        let target = std.path.join(chosen[0], file_name)
-        let kinds = core.kinds([target.clone()])?
-        if !kinds.is_empty() && kinds[0] is .Some(.Folder) {
-            return .PickerFolder { path: move target }
-        }
-        let same_replace = match replace { .Some(r) => r == target, .None => false }
-        let exists = core.present([target.clone()])?
-        if !same_replace && !exists.is_empty() && exists[0] {
-            return .Overwrite { paths: [move target] }
-        }
-        chosen = [move target]
-    } else if chosen.len() == 1 {
-        let folder = chosen[0].clone()
-        if core.save_files_targets(picker, folder.clone())? is .Some(targets) {
-            let exists = core.present(targets.clone())?
-            let taken: Vec<str> = []
-            for i in 0..targets.len() {
-                if i < exists.len() && exists[i] { taken.push(targets[i].clone()) }
-            }
-            let same_replace = match replace { .Some(r) => r == folder, .None => false }
-            if !taken.is_empty() && !same_replace {
-                return .Overwrite { paths: move taken }
-            }
-        }
-    }
-    core.answer_picker(picker, chosen, filter)?
-    .PickerClosed { picker }
-}
-
-fn cancel_picker(picker: u64) -> Event needs { core.Core } fails { core.Failure } {
-    core.cancel_picker(picker)?
-    .PickerClosed { picker }
-}
-
 /// Resolves a path to its open kind (Folder, Archive, or File).
 fn resolve_path(path: str, tab: bool) -> Event needs { core.Core } fails { core.Failure } {
     let canons = core.canonical([path.clone()])?
@@ -131,14 +83,14 @@ fn open_path(path: str) -> Event needs { core.Core } fails { core.Failure } {
 }
 
 fn open_with(paths: Vec<str>, app: str) -> Event needs { core.Core } fails { core.Failure } {
-    core.open_with_app(paths.clone(), app)?
+    core.open_with_handler(paths, app)?
     let store = core.env()?.store
     for p in paths { core.record_recent(store, p)? }
     .Done
 }
 
 fn make_default(path: str, app: str) -> Event needs { core.Core } fails { core.Failure } {
-    core.set_default_app(path, app)?
+    core.set_default_handler(app, path)?
     .Notice { message: "Default application changed" }
 }
 
@@ -151,7 +103,7 @@ fn open_web_url(url: str) -> Event needs { core.Core } fails { core.Failure } {
 }
 
 fn eject_mount(mount: str, say: |move Event| -> ()) -> Event needs { core.Core } fails { core.Failure } {
-    let message = try { core.eject_volume(mount, .Window)? } catch {
+    let message = try { core.eject_volume(mount)? } catch {
         core.Failure.Said(why) => { say(.PlacesChanged); fail core.Failure.Said(why) }
         core.Failure.Cancelled => { say(.PlacesChanged); fail core.Failure.Cancelled }
     }

@@ -3,24 +3,32 @@
 //! Pictures themselves decode through ImageIO on macOS and the `image`
 //! crate on Linux.
 
-#[cfg(unix)]
+#[cfg(all(unix, any(not(target_os = "linux"), feature = "rules")))]
 use std::time::Duration;
 
 #[cfg(not(target_os = "macos"))]
 mod decoded;
-#[cfg_attr(target_os = "macos", path = "thumbnails/macos.rs")]
-#[cfg_attr(target_os = "linux", path = "thumbnails/linux.rs")]
-#[cfg_attr(windows, path = "thumbnails/windows.rs")]
+#[cfg(target_os = "macos")]
+#[path = "thumbnails/macos.rs"]
 mod platform;
+#[cfg(all(target_os = "linux", feature = "rules"))]
+#[path = "thumbnails/linux.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "thumbnails/windows.rs"]
+mod platform;
+#[cfg(all(target_os = "linux", not(feature = "rules")))]
+pub use decoded::picture;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::{bitmap, upright};
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub use platform::{generate, picture};
 
 /// A share can stall without ever failing, and a stuck caller holds a thread.
-#[cfg(unix)]
+#[cfg(all(unix, any(not(target_os = "linux"), feature = "rules")))]
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often a wait looks at `cancelled`.
-#[cfg(unix)]
+#[cfg(all(unix, any(not(target_os = "linux"), feature = "rules")))]
 const CHECK: Duration = Duration::from_millis(100);
 
 /// BGRA, top row first, with the alpha already applied to the colors.

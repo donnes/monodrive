@@ -3,15 +3,23 @@
 //! volume's contents, so nothing here raises a privacy prompt.
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg_attr(target_os = "macos", path = "volumes/macos.rs")]
 #[cfg_attr(target_os = "linux", path = "volumes/linux.rs")]
 #[cfg_attr(windows, path = "volumes/windows.rs")]
 mod platform;
+#[cfg(feature = "rules")]
 use platform::FIXED_DISKS_EJECT;
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
+pub(crate) use platform::mounted;
+#[cfg(all(target_os = "linux", feature = "rules", feature = "test-support"))]
+pub use platform::parity;
+#[cfg(any(feature = "rules", target_os = "macos"))]
+pub use platform::unmount;
 pub use platform::{Watch, watch};
-pub(crate) use platform::{mounted, unmount};
 
 /// Which volume this is, whatever it's called and wherever it's mounted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +56,7 @@ pub struct Volume {
     pub system: Option<u64>,
 }
 
+#[cfg(feature = "rules")]
 impl Volume {
     /// Whether Eject is offered for it: never for the startup disk, and a
     /// fixed disk's volume only where the platform ejects those.
@@ -58,17 +67,20 @@ impl Volume {
 
 /// The volumes Finder shows, the startup disk first. Each read can wait on
 /// a slow network share, so call it off the UI thread.
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 pub fn list() -> Vec<Volume> {
     mounted(false)
 }
 
 /// Every mounted volume, hidden ones too, such as a disk image attached
 /// with `-nobrowse`: what holds a path, whether Finder shows it or not.
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 pub fn all() -> Vec<Volume> {
     mounted(true)
 }
 
 /// The volume `path` is on: the one mounted deepest above it.
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 pub fn holding<'a>(volumes: &'a [Volume], path: &Path) -> Option<&'a Volume> {
     volumes
         .iter()
@@ -78,12 +90,14 @@ pub fn holding<'a>(volumes: &'a [Volume], path: &Path) -> Option<&'a Volume> {
 
 /// Ejecting takes the whole disk, every volume on it, when its media can
 /// be ejected or unplugged; otherwise it unmounts only this volume.
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 fn whole_disk(volume: &Volume) -> bool {
     volume.ejectable || volume.removable
 }
 
 /// `url` without any password, as macOS's remount address could hold one
 /// for a share someone else mounted.
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 pub fn without_password(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.into();
@@ -100,6 +114,7 @@ pub fn without_password(url: &str) -> String {
 
 /// The volumes ejecting `volume` takes: itself, and the others on its disk
 /// when the whole disk goes.
+#[cfg(feature = "rules")]
 pub(crate) fn ejected_with<'a>(volume: &'a Volume, volumes: &'a [Volume]) -> Vec<&'a Volume> {
     let along = volumes.iter().filter(|other| {
         whole_disk(volume)

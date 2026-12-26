@@ -3,7 +3,9 @@
 //! corners Hyprland rounds windows with, and the desktop's font.
 
 use crate::disk::Watch;
+#[cfg(feature = "rules")]
 use crate::hyprland;
+#[cfg(feature = "rules")]
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
@@ -24,6 +26,7 @@ fn applied() -> Vec<PathBuf> {
 }
 
 /// The applied theme's colors, or None off Omarchy.
+#[cfg(feature = "rules")]
 pub fn colors() -> Option<Colors> {
     applied().into_iter().find_map(|folder| {
         let text = std::fs::read_to_string(folder.join("theme/colors.toml")).ok()?;
@@ -34,6 +37,7 @@ pub fn colors() -> Option<Colors> {
 /// How round Hyprland draws windows' corners, in pixels: what the theme,
 /// `omarchy hyprland corners` and the user's own config settle on. None
 /// outside Hyprland.
+#[cfg(feature = "rules")]
 pub fn corners() -> Option<u32> {
     #[derive(Deserialize)]
     struct Rounding {
@@ -47,6 +51,7 @@ pub fn corners() -> Option<u32> {
 
 /// The font Omarchy sets for the desktop, as `omarchy font current` reads it:
 /// fontconfig's first choice for monospace.
+#[cfg(feature = "rules")]
 pub fn font() -> Option<String> {
     let found = std::process::Command::new("fc-match")
         .args(["monospace", "-f", "%{family}"])
@@ -56,6 +61,17 @@ pub fn font() -> Option<String> {
     let families = String::from_utf8(found.stdout).ok()?;
     let family = families.split(',').next()?.trim();
     (!family.is_empty()).then(|| family.to_owned())
+}
+
+fn hyprland_events_socket() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    Some(
+        PathBuf::from(runtime)
+            .join("hypr")
+            .join(instance)
+            .join(".socket2.sock"),
+    )
 }
 
 /// Calls `changed` on its own thread when another theme is applied, and when
@@ -68,7 +84,7 @@ pub fn watch(changed: impl Fn() + Send + Sync + 'static) -> Option<Watching> {
         .into_iter()
         .find(|folder| folder.is_dir())
         .and_then(|folder| Watch::start(&folder, OsStr::new("theme"), move || heard()).ok());
-    let reloads = hyprland::socket(".socket2.sock")
+    let reloads = hyprland_events_socket()
         .and_then(|path| UnixStream::connect(path).ok())
         .and_then(|socket| {
             let events = BufReader::new(socket.try_clone().ok()?);
@@ -103,6 +119,7 @@ impl Drop for Watching {
     }
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Colors {
     mode: Option<Mode>,
@@ -123,6 +140,7 @@ pub struct Colors {
     pub bright_magenta: Option<Color>,
 }
 
+#[cfg(feature = "rules")]
 impl Colors {
     /// What a selection fills with: the theme's own color for it, or its
     /// background where it has none.
@@ -143,6 +161,7 @@ impl Colors {
     }
 }
 
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
@@ -151,10 +170,12 @@ enum Mode {
 }
 
 /// `#rrggbb` as `0xrrggbb`. An alpha after it is dropped.
+#[cfg(feature = "rules")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Color(pub u32);
 
+#[cfg(feature = "rules")]
 impl TryFrom<String> for Color {
     type Error = String;
 
@@ -170,7 +191,7 @@ impl TryFrom<String> for Color {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rules"))]
 mod tests {
     use super::*;
 

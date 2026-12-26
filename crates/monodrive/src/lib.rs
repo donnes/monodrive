@@ -7,7 +7,7 @@ pub mod assets;
 mod background;
 pub mod browser;
 #[cfg(target_os = "linux")]
-pub(crate) use monodrive_desktop::chooser;
+pub(crate) mod chooser;
 pub mod commands;
 pub mod connect;
 pub mod downloads;

@@ -9,6 +9,7 @@ mod disk;
 pub(crate) mod edits;
 mod files;
 mod host;
+mod linux;
 mod localsend;
 mod markdown;
 mod mcp;
@@ -27,7 +28,7 @@ mod space;
 use crate::{
     onboarding::IndexGate,
     platform,
-    service::{Event, PagesEvent, Pending, Sender},
+    service::{Event, PagesEvent, Sender},
 };
 use monodrive_core::{
     disk::Watch,
@@ -60,6 +61,7 @@ enum Ask {
     Files { ask: files::Ask },
     LocalSend { ask: localsend::Ask },
     Host { ask: host::Ask },
+    Linux { ask: linux::Ask },
     Markdown { ask: markdown::Ask },
     Mcp { ask: mcp::Ask },
     Media { ask: media::Ask },
@@ -152,16 +154,10 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// Keeps what the user is about to review, for a `Confirm` with this
-    /// run's id. Only this copy is ever carried out.
-    fn hold(&self, request: ops::Request) {
-        self.keep(Pending::Operation(request));
-    }
-
-    /// Keeps something for a later ask, unless the window already dismissed
-    /// it. Its `Dismiss` cancels the run before it drops what's kept.
-    fn keep(&self, pending: Pending) {
-        self.desk.replies.hold(self.id, pending);
+    /// Keeps a reviewed change, unless the window already dismissed it. Its
+    /// `Dismiss` cancels the run before it drops what's held.
+    fn hold(&self, change: String) {
+        self.desk.replies.hold(self.id, change);
         if self.progress.is_cancelled() {
             self.desk.replies.take(self.id);
         }
@@ -298,6 +294,7 @@ impl Desk {
                 Ask::Files { ask } => ask.answer(&run),
                 Ask::LocalSend { ask } => ask.answer(&run),
                 Ask::Host { ask } => ask.answer(&run),
+                Ask::Linux { ask } => ask.answer(&run),
                 Ask::Markdown { ask } => ask.answer(&run),
                 Ask::Mcp { ask } => ask.answer(&run),
                 Ask::Media { ask } => ask.answer(&run),

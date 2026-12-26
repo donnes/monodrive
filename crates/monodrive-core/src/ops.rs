@@ -5,6 +5,7 @@
 //! they share one journal, one list of jobs and one undo history.
 //! docs/operations.md records why.
 
+#[cfg(feature = "rules")]
 mod eject;
 #[cfg(feature = "rules")]
 mod engine;
@@ -20,7 +21,9 @@ pub(crate) use engine::TRASH_JOB_AT;
 pub use engine::{AgentChange, Owner, agent_changes, run_owner};
 pub use job::{Conflict, Done, Job, Kind as JobKind, State, Task, Transfer};
 pub use owner::{Claim, Client, Heard, Post};
-pub use trash::{TrashItem, trash_items, trashes};
+pub use trash::TrashItem;
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
+pub use trash::{trash_items, trashes};
 
 use crate::Origin;
 use crate::disk::{self, FileId, Stamp};

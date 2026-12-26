@@ -1,0 +1,912 @@
+namespace monodrive.core
+
+/// An installed application that can open files.
+@derive(std.Json, Eq)
+pub struct App {
+    name: str
+    bundle_id: Option<str> = .None
+    path: str
+}
+
+/// The apps Open With offers: A to Z, the default first.
+@derive(Eq)
+pub struct Offered {
+    apps: Vec<App> = []
+    has_default: bool = false
+}
+
+/// A parsed `[Desktop Entry]` application on Linux.
+pub struct DesktopEntry {
+    id: str
+    name: str
+    path: str
+    opens: Vec<str>
+    wm_class: Option<str>
+    hidden: bool
+}
+
+fn DesktopEntry.to_app(e: DesktopEntry) -> App {
+    App { name: e.name.clone(), bundle_id: .Some(e.id.clone()), path: e.path.clone() }
+}
+
+/// One parsed line of `globs2`.
+struct GlobRule {
+    order: u64
+    weight: u64
+    glob_len: u64
+    glob: str
+    glob_lower: str
+    case_sensitive: bool
+    mime: str
+}
+
+/// Indexed shared MIME database (`globs2`, `subclasses`, `generic-icons`).
+/// Produces identical precedence to scanning every `globs2` file in XDG order,
+/// while looking up typical filenames in O(1).
+pub struct MimeDb {
+    /// Rules indexed by lowercase last extension (for `*.ext` without other wildcards).
+    by_ext: Map<str, Vec<GlobRule>>
+    /// Literal filenames without wildcards, keyed by lowercase name.
+    exact: Map<str, Vec<GlobRule>>
+    /// Remaining wildcard patterns (`*`, `?`, `[...]`, or `*suffix` without `.`).
+    complex: Vec<GlobRule>
+    /// All glob rules in file order, for `globs_for`.
+    all_rules: Vec<Pair<str, str>>
+    /// `child -> parents` from `subclasses`.
+    parents: Map<str, Vec<str>>
+    /// `mime -> icon` from `generic-icons` (first match wins).
+    generic: Map<str, str>
+}
+
+pub fn MimeDb.empty() -> MimeDb {
+    MimeDb {
+        by_ext: Map.new()
+        exact: Map.new()
+        complex: []
+        all_rules: []
+        parents: Map.new()
+        generic: Map.new()
+    }
+}
+
+priv fn has_glob_meta(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '*' || b == '?' || b == '[' { return true }
+    }
+    false
+}
+
+priv fn last_dot_ext(s: str) -> Option<str> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == '.' { return .Some(s[i + 1..].clone()) }
+    }
+    .None
+}
+
+/// Builds a `MimeDb` from the contents of `globs2`, `subclasses` and
+/// `generic-icons` across XDG MIME directories (highest priority first).
+pub fn parse_mime_db(globs_texts: Vec<Option<str>>, subclass_texts: Vec<Option<str>>, generic_texts: Vec<Option<str>>) -> MimeDb {
+    let db = MimeDb.empty()
+    let order = 0u64
+    for raw in globs_texts {
+        let .Some(text) = raw else { continue }
+        for line in text.lines() {
+            if line.starts_with("#") { continue }
+            let c1 = line.find(":") ?? { continue }
+            let rest1 = line[c1 + 1..].clone()
+            let c2 = rest1.find(":") ?? { continue }
+            let weight_s = line[..c1].clone()
+            let mime = rest1[..c2].clone()
+            let rest2 = rest1[c2 + 1..].clone()
+            let c3 = rest2.find(":") ?? rest2.len()
+            let glob = rest2[..c3].clone()
+            let case_sensitive = if c3 < rest2.len() { rest2[c3 + 1..].contains("cs") } else { false }
+            let weight = std.text.parse_u64(weight_s) ?? 50u64
+            let glob_lower = std.text.lower(glob)
+            let rule = GlobRule {
+                order, weight, glob_len: glob.len(), glob: glob.clone(), glob_lower: glob_lower.clone()
+                case_sensitive, mime: mime.clone()
+            }
+            order += 1
+            db.all_rules.push(Pair { a: mime.clone(), b: glob.clone() })
+            if glob.starts_with("*") && !has_glob_meta(glob[1..].clone()) {
+                let suffix = glob[1..].clone()
+                if last_dot_ext(suffix) is .Some(ext) {
+                    let key = std.text.lower(ext)
+                    let bucket = db.by_ext.lookup(key) ?? []
+                    bucket.push(move rule)
+                    db.by_ext.insert(move key, move bucket)
+                } else {
+                    db.complex.push(move rule)
+                }
+            } else if !has_glob_meta(glob) {
+                let key = glob_lower.clone()
+                let bucket = db.exact.lookup(key) ?? []
+                bucket.push(move rule)
+                db.exact.insert(move key, move bucket)
+            } else {
+                db.complex.push(move rule)
+            }
+        }
+    }
+    for raw in subclass_texts {
+        let .Some(text) = raw else { continue }
+        for line in text.lines() {
+            let sp = line.find(" ") ?? { continue }
+            let child = line[..sp].clone()
+            let parent = line[sp + 1..].clone()
+            let list = db.parents.lookup(child) ?? []
+            list.push(move parent)
+            db.parents.insert(move child, move list)
+        }
+    }
+    for raw in generic_texts {
+        let .Some(text) = raw else { continue }
+        for line in text.lines() {
+            let col = line.find(":") ?? { continue }
+            let mime = line[..col].clone()
+            let icon = line[col + 1..].clone()
+            if !db.generic.contains(mime) {
+                db.generic.insert(move mime, move icon)
+            }
+        }
+    }
+    move db
+}
+
+/// Loads the shared MIME database from `env`'s XDG data dirs in one batched read.
+pub fn load_mime_db(env: LinuxEnv) -> MimeDb needs { Core } fails { Failure } {
+    let data = xdg_data_dirs(env)
+    let paths: Vec<str> = []
+    for d in data {
+        let mime = unix_join(d, "mime")
+        paths.push(unix_join(mime, "globs2"))
+        paths.push(unix_join(mime, "subclasses"))
+        paths.push(unix_join(mime, "generic-icons"))
+    }
+    let read = texts(paths)?
+    let globs: Vec<Option<str>> = []
+    let subs: Vec<Option<str>> = []
+    let generics: Vec<Option<str>> = []
+    let n = data.len()
+    for i in 0..n {
+        globs.push(read[i * 3].clone())
+        subs.push(read[i * 3 + 1].clone())
+        generics.push(read[i * 3 + 2].clone())
+    }
+    parse_mime_db(globs, subs, generics)
+}
+
+priv fn rule_matches(rule: GlobRule, name: str, lower: str) -> bool {
+    let subject = if rule.case_sensitive { name } else { lower }
+    let pat = if rule.case_sensitive { rule.glob } else { rule.glob_lower }
+    glob_matches(pat, subject)
+}
+
+priv fn better_match(cand: GlobRule, best: Option<(u64, u64, u64, str)>) -> bool {
+    let .Some((bw, bl, bo, _)) = best else { return true }
+    if cand.weight != bw { return cand.weight > bw }
+    if cand.glob_len != bl { return cand.glob_len > bl }
+    cand.order < bo
+}
+
+/// Best glob match for `file`'s name: highest weight, then longest pattern,
+/// earliest rule on ties.
+pub fn MimeDb.mime_by_name(db: MimeDb, file: str) -> Option<str> {
+    let name = unix_file_name(file) ?? { return .None }
+    let lower = std.text.lower(name)
+    let best: Option<(u64, u64, u64, str)> = .None
+    if db.exact.lookup(lower) is .Some(rules) {
+        for r in rules {
+            if rule_matches(r, name, lower) && better_match(r, best) {
+                best = .Some((r.weight, r.glob_len, r.order, r.mime.clone()))
+            }
+        }
+    }
+    if last_dot_ext(lower) is .Some(ext) {
+        if db.by_ext.lookup(ext) is .Some(rules) {
+            for r in rules {
+                if rule_matches(r, name, lower) && better_match(r, best) {
+                    best = .Some((r.weight, r.glob_len, r.order, r.mime.clone()))
+                }
+            }
+        }
+    }
+    for r in db.complex {
+        if rule_matches(r, name, lower) && better_match(r, best) {
+            best = .Some((r.weight, r.glob_len, r.order, r.mime.clone()))
+        }
+    }
+    if best is .Some((_, _, _, mime)) { .Some(move mime) } else { .None }
+}
+
+/// `file`'s MIME type, then each type it's a kind of.
+pub fn MimeDb.types_of(db: MimeDb, file: str, is_dir: bool) -> Vec<str> {
+    let mime = if is_dir {
+        "inode/directory"
+    } else {
+        db.mime_by_name(file) ?? "application/octet-stream"
+    }
+    let types: Vec<str> = [move mime]
+    let i = 0u64
+    while i < types.len() {
+        let cur = types[i].clone()
+        if db.parents.lookup(cur) is .Some(ps) {
+            for parent in ps {
+                if !types.contains(parent) { types.push(parent.clone()) }
+            }
+        }
+        i += 1
+    }
+    let has_text = false
+    let has_plain = false
+    for m in types {
+        if m.starts_with("text/") { has_text = true }
+        if m == "text/plain" { has_plain = true }
+    }
+    if has_text && !has_plain { types.push("text/plain") }
+    types
+}
+
+/// Whether `mime` is `wanted`, in `type/*`, or a kind of it via `subclasses`.
+pub fn MimeDb.is_a(db: MimeDb, mime: str, wanted: str) -> bool {
+    let media: Option<str> = if wanted.ends_with("/*") { .Some(wanted[..wanted.len() - 2].clone()) } else { .None }
+    let lineage: Vec<str> = [mime.clone()]
+    let i = 0u64
+    while i < lineage.len() {
+        let cur = lineage[i].clone()
+        if cur == wanted { return true }
+        if media is .Some(med) {
+            let slash = cur.find("/") ?? cur.len()
+            if cur[..slash] == med { return true }
+        }
+        if db.parents.lookup(cur) is .Some(ps) {
+            for parent in ps {
+                if !lineage.contains(parent) { lineage.push(parent.clone()) }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Name patterns the MIME database gives files of `wanted` (or `type/*`).
+pub fn MimeDb.globs_for(db: MimeDb, wanted: str) -> Vec<str> {
+    let globs: Vec<str> = []
+    let seen = Set.new<str>()
+    for pair in db.all_rules {
+        if db.is_a(pair.a, wanted) && seen.insert(pair.b.clone()) {
+            globs.push(pair.b.clone())
+        }
+    }
+    globs
+}
+
+/// Icon theme names for a file named `file`, best first.
+pub fn MimeDb.icon_names(db: MimeDb, file: str) -> Vec<str> {
+    let mime = db.mime_by_name(file) ?? "application/octet-stream"
+    let names: Vec<str> = [mime.replace("/", "-")]
+    if db.generic.lookup(mime) is .Some(g) { names.push(move g) }
+    let slash = mime.find("/") ?? mime.len()
+    let media = if slash < mime.len() { mime[..slash].clone() } else { mime.clone() }
+    names.push("$media-x-generic")
+    names.push("text-x-generic")
+    names
+}
+
+/// Matches a glob pattern: literal, `*suffix`, or wildcards `*`, `?`, `[...]`.
+pub fn glob_matches(glob: str, name: str) -> bool {
+    if glob.starts_with("*") {
+        let suffix = glob[1..].clone()
+        if !has_glob_meta(suffix) { return name.ends_with(suffix) }
+    }
+    if !has_glob_meta(glob) { return glob == name }
+    let gchars: Vec<u32> = []
+    for c: u32 in glob.chars() { gchars.push(c) }
+    let nchars: Vec<u32> = []
+    for c: u32 in name.chars() { nchars.push(c) }
+    wildcard(gchars, nchars)
+}
+
+/// Case-insensitive shell glob matching (as choosers use).
+pub fn linux_name_matches(glob: str, name: str) -> bool {
+    glob_matches(std.text.lower(glob), std.text.lower(name))
+}
+
+priv fn wildcard(glob: Vec<u32>, name: Vec<u32>) -> bool {
+    let g = 0u64
+    let n = 0u64
+    let star_g = 0u64
+    let star_n = 0u64
+    let has_star = false
+    while n < name.len() {
+        if g < glob.len() && glob[g] == 42u32 { // '*'
+            has_star = true
+            star_g = g + 1
+            star_n = n
+            g += 1
+            continue
+        }
+        if step_glob(glob, g, name[n]) is .Some(next) {
+            g = next
+            n += 1
+            continue
+        }
+        if !has_star { return false }
+        star_n += 1
+        g = star_g
+        n = star_n
+    }
+    while g < glob.len() {
+        if glob[g] != 42u32 { return false }
+        g += 1
+    }
+    true
+}
+
+priv fn step_glob(glob: Vec<u32>, g: u64, c: u32) -> Option<u64> {
+    if g >= glob.len() { return .None }
+    let pat = glob[g]
+    if pat == 63u32 { return .Some(g + 1) } // '?'
+    if pat == 91u32 { // '['
+        // Find closing ']' after at least 1 char (a ']' first in [...] is literal).
+        let close = 0u64
+        let found = false
+        let i = g + 2
+        while i < glob.len() {
+            if glob[i] == 93u32 { close = i; found = true; break } // ']'
+            i += 1
+        }
+        if !found { return if c == 91u32 { .Some(g + 1) } else { .None } }
+        if in_char_set(glob, g + 1, close, c) { return .Some(close + 1) }
+        return .None
+    }
+    if pat == c { .Some(g + 1) } else { .None }
+}
+
+priv fn in_char_set(glob: Vec<u32>, start: u64, end: u64, c: u32) -> bool {
+    let negated = false
+    let i = start
+    if i < end && (glob[i] == 33u32 || glob[i] == 94u32) { // '!' or '^'
+        negated = true
+        i += 1
+    }
+    let found = false
+    while i < end {
+        if i + 2 < end && glob[i + 1] == 45u32 { // '-'
+            if c >= glob[i] && c <= glob[i + 2] { found = true }
+            i += 3
+        } else {
+            if glob[i] == c { found = true }
+            i += 1
+        }
+    }
+    found != negated
+}
+
+/// Key/value pairs from the `[Desktop Entry]` group of a `.desktop` file.
+pub fn desktop_entry_keys(text: str) -> Map<str, str> {
+    let in_entry = false
+    let keys: Map<str, str> = Map.new()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            in_entry = line == "[Desktop Entry]"
+            continue
+        }
+        if !in_entry { continue }
+        let eq = line.find("=") ?? { continue }
+        let k = line[..eq].trim()
+        if !keys.contains(k) {
+            keys.insert(move k, line[eq + 1..].trim())
+        }
+    }
+    keys
+}
+
+/// The `Icon` key in `[Desktop Entry]` of a `.desktop` file's text.
+pub fn parse_desktop_icon(text: str) -> Option<str> {
+    let keys = desktop_entry_keys(text)
+    if keys.lookup("Icon") is .Some(icon) && icon != "" { .Some(move icon) } else { .None }
+}
+
+/// The `Icon` a `.desktop` file names in `[Desktop Entry]`.
+pub fn linux_desktop_icon(path: str) -> Option<str> needs { Core } fails { Failure } {
+    if unix_extension(path) != .Some("desktop") { return .None }
+    let raw = texts([path.clone()])?[0].clone()
+    if raw is .Some(text) { parse_desktop_icon(text) } else { .None }
+}
+
+/// Parses one `.desktop` entry.
+/// Returns `None` if unreadable/missing `Name`, `Some(None)` if not an
+/// Application or `Hidden=true` (still shadowing lower-priority entries),
+/// `Some(Some(entry))` otherwise.
+pub fn parse_desktop_entry(text: str, path: str, id: str) -> Option<Option<DesktopEntry>> {
+    let keys = desktop_entry_keys(text)
+    let is_app = keys.get_view("Type") is .Some(t) && t == "Application"
+    let is_hidden = keys.get_view("Hidden") is .Some(h) && h == "true"
+    if !is_app || is_hidden { return .Some(.None) }
+    let name = keys.lookup("Name") ?? { return .None }
+    let opens: Vec<str> = []
+    if keys.lookup("MimeType") is .Some(mt) {
+        for part in mt.split(";") { if part != "" { opens.push(part.clone()) } }
+    }
+    let nodisplay = keys.get_view("NoDisplay") is .Some(nd) && nd == "true"
+    let wm_class: Option<str> = keys.lookup("StartupWMClass")
+    .Some(.Some(DesktopEntry { id: id.clone(), name: move name, path: path.clone(), opens: move opens, wm_class: move wm_class, hidden: nodisplay }))
+}
+
+priv fn strip_root_prefix(path: str, root: str) -> Option<str> {
+    let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+    if path.starts_with(prefix) { .Some(path[prefix.len()..].clone()) } else { .None }
+}
+
+/// Every installed desktop entry by its desktop file ID; first found wins.
+pub fn linux_entries(env: LinuxEnv) -> Map<str, DesktopEntry> needs { Core } fails { Failure } {
+    let roots: Vec<str> = []
+    for d in xdg_data_dirs(env) { roots.push(unix_join(d, "applications")) }
+    let walked = linux_walk_files(roots, ["desktop"], .None, [], false)?
+    let all_paths: Vec<str> = []
+    let all_ids: Vec<str> = []
+    for i in 0..roots.len() {
+        let root = roots[i]
+        for path in walked[i] {
+            let .Some(rel) = strip_root_prefix(path, root) else { continue }
+            all_paths.push(path.clone())
+            all_ids.push(rel.replace("/", "-"))
+        }
+    }
+    let contents = texts(all_paths)?
+    let found: Map<str, Option<DesktopEntry>> = Map.new()
+    for i in 0..all_paths.len() {
+        let id = all_ids[i]
+        if found.contains(id) { continue }
+        let .Some(text) = contents[i].clone() else { continue }
+        if parse_desktop_entry(text, all_paths[i], id) is .Some(entry) {
+            found.insert(id.clone(), move entry)
+        }
+    }
+    let result: Map<str, DesktopEntry> = Map.new()
+    found.for_each { id, maybe =>
+        if maybe is .Some(e) { result.insert(id.clone(), e.clone()) }
+    }
+    result
+}
+
+/// Each MIME type's default desktop IDs in a `mimeapps.list`, in order.
+pub fn defaults_in_mimeapps(text: str) -> Map<str, Vec<str>> {
+    let in_defaults = false
+    let found: Map<str, Vec<str>> = Map.new()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            in_defaults = line == "[Default Applications]"
+        } else if in_defaults {
+            let eq = line.find("=") ?? { continue }
+            let mime = line[..eq].trim()
+            let apps: Vec<str> = []
+            let rhs = line[eq + 1..].clone()
+            for part in rhs.split(";") {
+                let app = part.trim()
+                if app != "" { apps.push(move app) }
+            }
+            found.insert(move mime, move apps)
+        }
+    }
+    found
+}
+
+/// The desktop file ID `mimeapps.list` names as default for the first of `types` that has one.
+pub fn linux_default_id(env: LinuxEnv, types: Vec<str>, installed: Map<str, DesktopEntry>) -> Option<str> needs { Core } fails { Failure } {
+    let desktops: Vec<str> = []
+    for d in xdg_current_desktops(env) { desktops.push("$d-mimeapps.list") }
+    desktops.push("mimeapps.list")
+    let folders: Vec<str> = []
+    if xdg_config_home(env) is .Some(ch) { folders.push(move ch) }
+    for d in xdg_config_dirs(env) { folders.push(d.clone()) }
+    for d in xdg_data_dirs(env) { folders.push(unix_join(d, "applications")) }
+    let list_paths: Vec<str> = []
+    for f in folders {
+        for name in desktops { list_paths.push(unix_join(f, name)) }
+    }
+    let raw_lists = texts(list_paths)?
+    let defaults: Vec<Map<str, Vec<str>>> = []
+    for raw in raw_lists {
+        if raw is .Some(text) { defaults.push(defaults_in_mimeapps(text)) }
+    }
+    for mime in types {
+        for list in defaults {
+            if list.lookup(mime) is .Some(ids) {
+                for id in ids {
+                    if installed.contains(id) { return .Some(id.clone()) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn file_is_dir(file: str) -> bool needs { Core } fails { Failure } {
+    kinds([file.clone()])?[0] == .Some(.Folder)
+}
+
+/// Every app whose desktop entry says it opens `file`'s type, default first,
+/// reusing already-loaded `db` and `installed`.
+pub fn linux_can_open_with(env: LinuxEnv, db: MimeDb, installed: Map<str, DesktopEntry>, file: str) -> Vec<App> needs { Core } fails { Failure } {
+    let types = db.types_of(file, file_is_dir(file)?)
+    let def_id = linux_default_id(env, types, installed)?
+    can_open_from(types, installed, def_id)
+}
+
+/// Every app whose desktop entry says it opens `file`'s type, default first.
+pub fn linux_can_open_in(env: LinuxEnv, file: str) -> Vec<App> needs { Core } fails { Failure } {
+    let db = load_mime_db(env)?
+    let installed = linux_entries(env)?
+    linux_can_open_with(env, db, installed, file)?
+}
+
+priv fn can_open_from(types: Vec<str>, installed: Map<str, DesktopEntry>, def_id: Option<str>) -> Vec<App> {
+    let items: Vec<(bool, str, App)> = []
+    installed.for_each { _, entry =>
+        let opens = false
+        for m in entry.opens {
+            if types.contains(m) { opens = true; break }
+        }
+        if !opens { return }
+        let is_def = def_id is .Some(d) && d == entry.id
+        if entry.hidden && !is_def { return }
+        items.push((!is_def, std.text.lower(entry.name), entry.to_app()))
+    }
+    items.sort_by { a, b => a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)) }
+    items.map { x => x.2.clone() }
+}
+
+/// Default app `mimeapps.list` names for `file`'s type, reusing `db` and `installed`.
+pub fn linux_default_for_with(env: LinuxEnv, db: MimeDb, installed: Map<str, DesktopEntry>, file: str) -> Option<App> needs { Core } fails { Failure } {
+    let types = db.types_of(file, file_is_dir(file)?)
+    let def_id = linux_default_id(env, types, installed)?
+    if def_id is .Some(id) && installed.get_view(id) is .Some(e) {
+        return .Some(e.to_app())
+    }
+    let apps = can_open_from(types, installed, def_id)
+    if apps.is_empty() { .None } else { .Some(apps[0].clone()) }
+}
+
+/// Default app `mimeapps.list` names for `file`'s type, or the first that can open it.
+pub fn linux_default_for_in(env: LinuxEnv, file: str) -> Option<App> needs { Core } fails { Failure } {
+    let db = load_mime_db(env)?
+    let installed = linux_entries(env)?
+    linux_default_for_with(env, db, installed, file)?
+}
+
+pub fn linux_with_bundle_id_in(env: LinuxEnv, id: str) -> Option<App> needs { Core } fails { Failure } {
+    let installed = linux_entries(env)?
+    if installed.get_view(id) is .Some(e) { .Some(e.to_app()) } else { .None }
+}
+
+pub fn linux_with_wm_class_in(env: LinuxEnv, wm_class: str) -> Option<App> needs { Core } fails { Failure } {
+    let installed = linux_entries(env)?
+    let matches: Vec<DesktopEntry> = []
+    installed.for_each { _, entry =>
+        if !entry.hidden && entry.wm_class == .Some(wm_class.clone()) {
+            matches.push(entry.clone())
+        }
+    }
+    matches.sort_by { a, b => a.id.cmp(b.id) }
+    if matches.is_empty() { .None } else { .Some(matches[0].to_app()) }
+}
+
+pub fn linux_open_with(files: Vec<str>, app: str) needs { Core } fails { Failure } {
+    let args: Vec<str> = ["launch", app.clone()]
+    for f in files { args.push(f.clone()) }
+    let out = linux_run("gio", args, .None, false)?
+    if out.error is .Some(e) { fail .Said("$app: couldn't run gio: $e") }
+    if !out.ok { fail .Said("$app: it couldn't be opened.") }
+}
+
+pub fn linux_make_default_in(env: LinuxEnv, app: str, like: str) needs { Core } fails { Failure } {
+    let installed = linux_entries(env)?
+    let found_id: Option<str> = .None
+    installed.for_each { _, entry =>
+        if entry.path == app && found_id.is_none() { found_id = .Some(entry.id.clone()) }
+    }
+    let id = found_id ?? { fail .Said("$app: not an installed desktop entry") }
+    let db = load_mime_db(env)?
+    let types = db.types_of(like, file_is_dir(like)?)
+    if types.is_empty() { fail .Said("$like: its type isn't known") }
+    let mime = types[0].clone()
+    let out = linux_run("xdg-mime", ["default", id.clone(), mime.clone()], .None, false)?
+    if out.error is .Some(e) { fail .Said("$app: couldn't run xdg-mime: $e") }
+    if !out.ok { fail .Said("$app: ${out.stderr.trim()}") }
+    let after = linux_entries(env)?
+    if linux_default_id(env, [mime.clone()], after)? != .Some(id) {
+        fail .Said("$app: your desktop's own mimeapps.list still names another app for $mime.")
+    }
+}
+
+/// The MIME database's `<comment>` description of `mime`, in Title Case.
+pub fn parse_mime_comment(xml: str) -> Option<str> {
+    let open = xml.find("<comment>") ?? { return .None }
+    let start = open + 9
+    let close_rel = xml[start..].find("</comment>") ?? { return .None }
+    let comment = xml[start..start + close_rel].clone()
+    let parts: Vec<str> = []
+    for word in comment.split(" ") {
+        parts.push(title_word(word))
+    }
+    let out = std.text.Builder.new()
+    for i in 0..parts.len() {
+        if i > 0 { out.push_str(" ") }
+        out.push_str(parts[i])
+    }
+    .Some(out.finish())
+}
+
+priv fn title_word(word: str) -> str {
+    let out = std.text.Builder.new()
+    let first = true
+    for c: u32 in word.chars() {
+        if first {
+            let s = std.text.from_scalar(c)
+            out.push_str(std.text.upper(s))
+            first = false
+        } else {
+            let _ = out.push_scalar(c)
+        }
+    }
+    out.finish()
+}
+
+pub fn linux_describe_mime(env: LinuxEnv, mime: str) -> Option<str> needs { Core } fails { Failure } {
+    let system = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
+    let paths: Vec<str> = []
+    for d in system.split(":") {
+        paths.push(unix_join(unix_join(d, "mime"), "$mime.xml"))
+    }
+    for raw in texts(paths)? {
+        if raw is .Some(xml) {
+            if parse_mime_comment(xml) is .Some(desc) { return .Some(move desc) }
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Cross-platform Open With & Handlers (replaces apps::offered & platform/handlers.rs)
+// ---------------------------------------------------------------------------
+
+pub fn has_app_on(os: std.os.Os, bundle_id: str) -> bool needs { Core } fails { Failure } {
+    if os is .Linux {
+        let env = read_linux_env()?
+        linux_with_bundle_id_in(env, bundle_id)?.is_some()
+    } else {
+        let found: Option<App> = linux_read(.MacWithBundleId { id: bundle_id.clone() })?
+        found.is_some()
+    }
+}
+
+pub fn has_app(bundle_id: str) -> bool needs { Core } fails { Failure } {
+    has_app_on(std.os.target(), bundle_id)?
+}
+
+priv fn can_open_file(env: Option<LinuxEnv>, db: Option<MimeDb>, installed: Option<Map<str, DesktopEntry>>, file: str) -> Vec<App> needs { Core } fails { Failure } {
+    if std.os.target() is .Linux {
+        let env = env ?? read_linux_env()?
+        let db = db ?? load_mime_db(env)?
+        let installed = installed ?? linux_entries(env)?
+        let types = db.types_of(file, file_is_dir(file)?)
+        let def_id = linux_default_id(env, types, installed)?
+        can_open_from(types, installed, def_id)
+    } else {
+        linux_read(.MacCanOpen { path: file.clone() })?
+    }
+}
+
+priv fn default_for_file(env: Option<LinuxEnv>, db: Option<MimeDb>, installed: Option<Map<str, DesktopEntry>>, file: str) -> Option<App> needs { Core } fails { Failure } {
+    if std.os.target() is .Linux {
+        let env = env ?? read_linux_env()?
+        let db = db ?? load_mime_db(env)?
+        let installed = installed ?? linux_entries(env)?
+        let types = db.types_of(file, file_is_dir(file)?)
+        let def_id = linux_default_id(env, types, installed)?
+        if def_id is .Some(id) && installed.get_view(id) is .Some(e) {
+            return .Some(e.to_app())
+        }
+        let apps = can_open_from(types, installed, def_id)
+        if apps.is_empty() { .None } else { .Some(apps[0].clone()) }
+    } else {
+        linux_read(.MacDefaultFor { path: file.clone() })?
+    }
+}
+
+/// The apps that can open all of `files`, A to Z with the default first.
+pub fn offered_apps(files: Vec<str>) -> Offered needs { Core } fails { Failure } {
+    if files.is_empty() { return Offered {} }
+    let metas = linux_lstat(files)?
+    let seen = Set.new<str>()
+    let of_each: Vec<str> = []
+    for i in 0..files.len() {
+        let regular = metas[i] is .Ok(m) && m.is_file
+        if regular && unix_extension(files[i]) is .Some(ext) {
+            if seen.insert(std.text.lower(ext)) { of_each.push(files[i].clone()) }
+        } else {
+            of_each.push(files[i].clone())
+        }
+    }
+    if of_each.is_empty() { return Offered {} }
+    let env: Option<LinuxEnv> = if std.os.target() is .Linux { .Some(read_linux_env()?) } else { .None }
+    let db: Option<MimeDb> = if env is .Some(e) { .Some(load_mime_db(e)?) } else { .None }
+    let installed: Option<Map<str, DesktopEntry>> = if env is .Some(e) { .Some(linux_entries(e)?) } else { .None }
+
+    let apps = can_open_file(env, db, installed, of_each[0])?
+    let def_app = default_for_file(env, db, installed, of_each[0])?
+    for i in 1..of_each.len() {
+        let also = can_open_file(env, db, installed, of_each[i])?
+        let kept: Vec<App> = []
+        for a in apps {
+            let match_found = false
+            for other in also { if other.path == a.path { match_found = true; break } }
+            if match_found { kept.push(a.clone()) }
+        }
+        apps = move kept
+        let next_def = default_for_file(env, db, installed, of_each[i])?
+        let same_def = match (def_app, next_def) {
+            (.Some(a), .Some(b)) => a.path == b.path
+            (.None, .None) => true
+            _ => false
+        }
+        if !same_def { def_app = .None }
+    }
+    apps.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    let deduped: Vec<App> = []
+    for a in apps {
+        if deduped.is_empty() || deduped[deduped.len() - 1].path != a.path {
+            deduped.push(a.clone())
+        }
+    }
+    let default_at: Option<u64> = if def_app is .Some(d) {
+        let idx: Option<u64> = .None
+        for i in 0..deduped.len() { if deduped[i].path == d.path { idx = .Some(i); break } }
+        idx
+    } else { .None }
+    if default_at is .Some(at) && at > 0 {
+        let chosen = deduped[at].clone()
+        let j = at
+        while j > 0 {
+            deduped[j] = deduped[j - 1].clone()
+            j -= 1
+        }
+        deduped[0] = move chosen
+    }
+    Offered { apps: move deduped, has_default: default_at.is_some() }
+}
+
+priv fn resolve_existing_paths(paths: Vec<str>) -> Vec<str> needs { Core } fails { Failure } {
+    let abs_res = linux_absolute(paths)?
+    let abs: Vec<str> = []
+    for r in abs_res {
+        match r {
+            .Ok(p) => abs.push(p.clone())
+            .Err(e) => fail .Said(e.clone())
+        }
+    }
+    let stats = linux_stat(abs)?
+    for i in 0..abs.len() {
+        if stats[i] is .Err(e) { fail .Said("${abs[i]}: $e") }
+    }
+    abs
+}
+
+priv fn resolve_handler_icons(apps: Vec<App>, home: str) -> Vec<Option<str>> needs { Core } fails { Failure } {
+    if !(std.os.target() is .Linux) {
+        let none: Vec<Option<str>> = []
+        for _ in apps { none.push(.None) }
+        return none
+    }
+    let desktop_paths: Vec<str> = []
+    for a in apps { desktop_paths.push(a.path.clone()) }
+    let contents = texts(desktop_paths)?
+    let icon_names: Vec<Option<str>> = []
+    for i in 0..apps.len() {
+        let icon: Option<str> = if unix_extension(apps[i].path) == .Some("desktop") && contents[i] is .Some(t) {
+            parse_desktop_icon(t)
+        } else { .None }
+        icon_names.push(move icon)
+    }
+    let dirs: Vec<str> = [
+        unix_join(home, ".local/share/icons/hicolor/32x32/apps")
+        unix_join(home, ".local/share/icons/hicolor/48x48/apps")
+        "/usr/share/icons/hicolor/32x32/apps"
+        "/usr/share/icons/hicolor/48x48/apps"
+        "/usr/share/icons/hicolor/24x24/apps"
+        "/usr/share/icons/hicolor/16x16/apps"
+        "/usr/share/pixmaps"
+    ]
+    let candidates: Vec<str> = []
+    let ranges: Vec<(u64, u64)> = []
+    for icon in icon_names {
+        let start = candidates.len()
+        if icon is .Some(name) {
+            if name.starts_with("/") {
+                candidates.push(name.clone())
+            } else {
+                for d in dirs { candidates.push(unix_join(d, "$name.png")) }
+            }
+        }
+        ranges.push((start, candidates.len()))
+    }
+    let stats = if candidates.is_empty() { [] } else { linux_stat(candidates)? }
+    let out: Vec<Option<str>> = []
+    for (start, end) in ranges {
+        let picked: Option<str> = .None
+        for j in start..end {
+            if stats[j] is .Ok(m) && m.is_file { picked = .Some(candidates[j].clone()); break }
+        }
+        out.push(move picked)
+    }
+    out
+}
+
+/// Lists the apps that can open `files` for the Open With menu and palette.
+pub fn list_handlers(files: Vec<str>) -> monodrive.Handlers needs { Core } fails { Failure } {
+    if files.is_empty() { fail .Said("Choose a file.") }
+    let _ = resolve_existing_paths(files)?
+    let offered = offered_apps(files)?
+    let home = if std.os.target() is .Linux {
+        let vals = linux_env_vars(["HOME"])?
+        vals[0].clone() ?? "~"
+    } else { "" }
+    let icons = resolve_handler_icons(offered.apps, home)?
+    let handlers: Vec<monodrive.Handler> = []
+    for i in 0..offered.apps.len() {
+        handlers.push(monodrive.Handler {
+            name: offered.apps[i].name.clone()
+            path: offered.apps[i].path.clone()
+            icon: icons[i].clone()
+        })
+    }
+    let first = files[0]
+    let kind = if unix_extension(first) is .Some(ext) && ext != "" {
+        ".$ext files"
+    } else {
+        "files like “${unix_file_name(first) ?? ""}”"
+    }
+    monodrive.Handlers { apps: move handlers, has_default: offered.has_default, kind: move kind }
+}
+
+priv fn check_handler_app(file: str, app: str) needs { Core } fails { Failure } {
+    if app.starts_with("/") {
+        for a in can_open_file(.None, .None, .None, file)? {
+            if a.path == app { return }
+        }
+    }
+    fail .Said("This application is no longer available.")
+}
+
+/// Opens `files` with `app`, if they're here and it's still offered.
+pub fn open_with_handler(files: Vec<str>, app: str) needs { Core } fails { Failure } {
+    if files.is_empty() { fail .Said("Choose a file.") }
+    let _ = resolve_existing_paths(files)?
+    linux_refuse_placeholders(files)?
+    check_handler_app(files[0], app)?
+    if std.os.target() is .Linux {
+        linux_open_with(files, app)?
+    } else {
+        let _ = Core.ask(.Linux { ask: .MacOpenWith { files: files.clone(), app: app.clone() } })?
+    }
+}
+
+/// Makes `app` the default handler for files like `like`.
+pub fn set_default_handler(app: str, like: str) needs { Core } fails { Failure } {
+    let _ = resolve_existing_paths([like.clone()])?
+    check_handler_app(like, app)?
+    if std.os.target() is .Linux {
+        linux_make_default_in(read_linux_env()?, app, like)?
+    } else {
+        let _ = Core.ask(.Linux { ask: .MacMakeDefault { app: app.clone(), like: like.clone() } })?
+    }
+}

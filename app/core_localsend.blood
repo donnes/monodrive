@@ -229,7 +229,6 @@ pub enum LocalSendAsk {
     MakeDirs { path: str }
     Quarantine { path: str }
     RenameNew { from: str, to: str }
-    TrashTemp { path: str }
     ReadClipboardPicture
     StartServer { server_id: u64, me: LsWireSelf, port: u16, pin: Option<str> = .None, discover: bool }
     StopServer { server_id: u64 }
@@ -302,7 +301,9 @@ pub fn ls_rename_new(from: str, to: str) -> LsExclusiveWrite needs { Core } fail
     ls(.RenameNew { from: from.clone(), to: to.clone() })?
 }
 pub fn ls_trash_temp(path: str) needs { Core } fails { Failure } {
-    let _: bool = ls(.TrashTemp { path: path.clone() })?
+    let looked: Vec<monodrive.owner.Looked> = read(.Owner { ask: .Look { paths: [path.clone()] } })?
+    let .Ok(there) = looked[0].found else { return }
+    let _ = try Core.ask(.Owner { ask: .Shift { from: path.clone(), to: .None, stamp: there.stamp, from_trash: false } })
 }
 
 /// Reads the picture on the clipboard as `(extension, bytes)`, or `None`.

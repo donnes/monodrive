@@ -6,7 +6,6 @@ pub enum McpAsk {
     Open { paths: McpPaths }
     Local { paths: Vec<str>, tool: str }
     /// Hands over the change this request holds.
-    TakeHeld { skip_problems: bool }
     NewToken
     WatchJournal
     WaitJournal { wait_ms: u64 }
@@ -14,7 +13,6 @@ pub enum McpAsk {
     Find { name: str, limit: u64 }
     SearchIndex { query: str, limit: u64 }
     Misread { line: str }
-    Eject { path: str, origin: Origin }
 }
 
 /// Where a session keeps things, and what to run as the operation owner.
@@ -75,9 +73,6 @@ pub fn local_paths(paths: Vec<str>, tool: str) -> Tried<Vec<str>> needs { Core }
     mcp(.Local { paths: paths.clone(), tool: tool.clone() })?
 }
 
-/// The change this request holds, handed over for the session to keep.
-pub fn take_held(skip_problems: bool) -> monodrive.owner.Request needs { Core } fails { Failure } { mcp(.TakeHeld { skip_problems })? }
-
 /// A name nobody can guess, for one plan.
 pub fn new_token() -> str needs { Core } fails { Failure } { mcp(.NewToken)? }
 
@@ -105,7 +100,3 @@ pub fn session_search_index(query: str, limit: u64) -> IndexResult needs { Core 
 /// Why `line` isn't JSON.
 pub fn misread(line: str) -> Option<str> needs { Core } fails { Failure } { mcp(.Misread { line: line.clone() })? }
 
-/// Ejects the volume mounted at `path` for whoever asked, and says so.
-pub fn eject_volume(path: str, origin: Origin) -> str needs { Core } fails { Failure } {
-    mcp(.Eject { path: path.clone(), origin: origin.clone() })?
-}

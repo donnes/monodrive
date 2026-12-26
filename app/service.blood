@@ -490,7 +490,9 @@ enum Task {
     Confirm { token: u64, folders: Vec<str>, skip_problems: bool = false }
     Dismiss { token: u64 }
     Start { folder: str, chooser: bool }
-    Pick { picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str> }
+    LinuxSync
+    DecodePicker { raw: core.RawPortalAsk }
+    Pick { picker: u64, filter: u64, paths: Vec<str>, name: Option<str>, replace: Option<str>, dialog: Option<Picker> = .None }
     CancelPicker { picker: u64 }
     Observe { folders: Vec<str> }
     Sidebar
@@ -557,6 +559,7 @@ enum Event {
     Resolved { path: str, kind: OpenKind, tab: bool }
     OpenWindow { target: OpenTarget }
     HandedOff
+    PortalAsk { raw: core.RawPortalAsk }
     Picker { dialog: Picker }
     PickerClosed { picker: u64 }
     Overwrite { paths: Vec<str> }

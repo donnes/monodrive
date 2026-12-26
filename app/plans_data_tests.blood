@@ -83,3 +83,16 @@ test "Empty Trash says how many items go and how many of them are hidden" {
     assert empty_trash_message(core.Trashed { items: 1, hidden: 0 }) == "1 item will be erased for good."
     assert empty_trash_message(core.Trashed { items: 1200, hidden: 2 }) == "1200 items, including 2 hidden, will be erased for good."
 }
+
+test "a review settles on folders it offered, and only a batch can leave out problems" {
+    let group = owner.Group { folder: "/f/Images", reason: "r", items: [] }
+    let change: owner.Request = .Organize { groups: [group.clone(), owner.Group { folder: "/f/Audio", ..group.clone() }] }
+    assert (try core.settle(mut change, [], false)) is .Err(.Said(why)) && why.contains("at least one folder")
+    assert (try core.settle(mut change, ["/f/Other"], false)) is .Err(.Said(why)) && why.contains("only folders from this review")
+    core.settle(mut change, ["/f/Audio"], false)?
+    assert change is .Organize { groups } && groups.len() == 1 && groups[0].folder == "/f/Audio"
+    let batch: owner.Request = .RenameMany { paths: ["/f/a"], rule: .Names { names: ["b"] }, preview: .None, skip_problems: false }
+    assert (try core.settle(mut batch, ["/f/Audio"], false)) is .Err(.Said(why)) && why.contains("no folder choices")
+    core.settle(mut batch, [], true)?
+    assert batch is .RenameMany { skip_problems: true, .. }
+}

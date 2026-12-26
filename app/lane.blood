@@ -1,7 +1,7 @@
 namespace monodrive
 
 /// The lanes' threads, LocalSend's actor + event pump, and the window's.
-const THREADS: u64 = 22
+const THREADS: u64 = 24
 
 /// Where requests go. Blood answers them away from the window's thread: a lane
 /// takes one at a time, in order, so what waits on the same thing shares a
@@ -42,10 +42,14 @@ linear struct Lanes {
     edit_renders: std.sync.Sink<Request>
     /// Live media player control.
     media: std.sync.Sink<Request>
+    /// File icons on Linux, keeping the icon theme and MIME tables warm.
+    icons: std.sync.Sink<Request>
+    /// Grid thumbnails and preview pictures on Linux.
+    pictures: std.sync.Sink<Request>
 }
 
 fn Lanes.close(move lanes: Lanes) {
-    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, sizes, updates, launcher, localsend, edits, edit_renders, media } = move lanes
+    let Lanes { desk: _, analysis, scans, names, plans, folders, shares, places, searches, servers, clouds, saves, changes, previews, sizes, updates, launcher, localsend, edits, edit_renders, media, icons, pictures } = move lanes
     std.sync.Sink.release(move analysis)
     std.sync.Sink.release(move scans)
     std.sync.Sink.release(move names)
@@ -66,6 +70,8 @@ fn Lanes.close(move lanes: Lanes) {
     std.sync.Sink.release(move edits)
     std.sync.Sink.release(move edit_renders)
     std.sync.Sink.release(move media)
+    std.sync.Sink.release(move icons)
+    std.sync.Sink.release(move pictures)
 }
 
 /// False when nothing took `request`.
@@ -75,6 +81,7 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
         | .Register { .. } | .ForgetRepo { .. } =>
             queue(lanes.desk, lanes.analysis, request)
         .Notify { task: .CheckStorage } => queue(lanes.desk, lanes.analysis, request)
+        .Notify { .. } => queue(lanes.desk, lanes.launcher, request)
         .Pages { task: .ScanDuplicates { .. } } => queue(lanes.desk, lanes.scans, request)
         .Suggest { .. } | .Pages { task: .SuggestBatch { .. } } => queue(lanes.desk, lanes.names, request)
         .Pages { task: .ReviewDuplicates { .. } | .ProposeOrganize { .. } | .PreviewBatch { .. } | .ArchivePage { .. } | .EmptyTrashCard } =>
@@ -83,7 +90,7 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
             core.Calls.stop(lanes.desk, token)
             true
         }
-        .Start { .. } | .Pick { .. } | .CancelPicker { .. }
+        .Start { .. } | .LinuxSync | .DecodePicker { .. } | .Pick { .. } | .CancelPicker { .. }
         | .Pin { .. } | .PinAt { .. } | .EditSidebar { .. } | .SearchHistory { .. } | .SaveSearch { .. } | .ForgetSearch { .. }
         | .ClearRecents | .AddRemote { .. } | .Settings { .. } | .Remember { .. } | .Usage { .. } | .Agents | .ConfigureAgent { .. }
         | .SettingsOp { op: .Meta { .. } | .ApplyPlacement { .. } | .ReadOmarchy }
@@ -119,6 +126,8 @@ fn Lanes.send(lanes: Lanes, request: Request) -> bool needs { Native, core.Calls
         .LocalSend { task } =>
             lanes.localsend.try_send(.Task { reply_id: request.id, task: task.clone() }) is .Ok(_)
         .MeasureFolder { .. } | .ForgetSizes => queue(lanes.desk, lanes.sizes, request)
+        .Icon { .. } => if std.os.target() is .Linux { queue(lanes.desk, lanes.icons, request) } else { submit(request) }
+        .Picture { .. } => if std.os.target() is .Linux { queue(lanes.desk, lanes.pictures, request) } else { submit(request) }
         _ => submit(request)
     }
 }
@@ -226,6 +235,57 @@ priv fn answer_localsend_launcher(task: LocalSendTask, to_localsend: std.sync.Si
     }
 }
 
+fn work_icons_lane(desk: u64, requests: std.sync.Channel<Request>) needs { core.Calls } {
+    let cache: Option<core.LinuxIconCache> = .None
+    loop {
+        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
+        let id = request.id
+        provide { core.Native(desk, id) } {
+            let _ = try {
+                if request.task is .Icon { art, pixels } {
+                    let loaded = if cache is .Some(c) { c } else {
+                        let c = core.load_linux_icon_cache(core.read_linux_env()?, true)?
+                        cache = .Some(c.clone())
+                        move c
+                    }
+                    let files = core.resolve_icon_art(art, loaded)?
+                    core.render_icon_files(files, pixels)?
+                }
+            }
+            core.Calls.end(desk, id)
+        }
+    }
+}
+
+fn work_pictures_lane(desk: u64, requests: std.sync.Channel<Request>) needs { core.Calls } {
+    let env_cache: Option<core.LinuxEnv> = .None
+    let db_cache: Option<core.MimeDb> = .None
+    let seq = 0u64
+    loop {
+        let request = try { requests.recv()? } catch { std.sync.ChannelClosed => return }
+        let id = request.id
+        provide { core.Native(desk, id) } {
+            let _ = try {
+                if request.task is .Picture { path, edge } {
+                    let env = if env_cache is .Some(e) { e } else {
+                        let e = core.read_linux_env()?
+                        env_cache = .Some(e.clone())
+                        move e
+                    }
+                    let db = if db_cache is .Some(d) { d } else {
+                        let d = core.load_mime_db(env)?
+                        db_cache = .Some(d.clone())
+                        move d
+                    }
+                    seq += 1
+                    core.linux_window_picture(path, edge, env, db, seq)?
+                }
+            }
+            core.Calls.end(desk, id)
+        }
+    }
+}
+
 /// What a lane last says to `request`, answered on this thread.
 fn lane_reply(desk: u64, request: Request) -> Reply needs { core.Calls, std.sys.Clock } {
     core.Calls.begin(desk, request.id)
@@ -260,8 +320,9 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core
     try {
         match task {
             .Start { folder, chooser } => start_desktop(folder, chooser, say)?
-            .Pick { picker, filter, paths, name, replace } => pick_files(picker, filter, paths, name, replace)?
-            .CancelPicker { picker } => cancel_picker(picker)?
+            .Pick { picker, filter, paths, name, replace, dialog } =>
+                if dialog is .Some(asked) { core.answer_portal_picker(asked, filter, paths, name, replace)? } else { .PickerClosed { picker } }
+            .CancelPicker { picker } => { core.portal_reply(picker, 1, [], [], .None)?; .PickerClosed { picker } }
             .Observe { folders } => { core.observe_folders(folders)?; .Done }
             .Device { paths } => device_of(paths)?
             .Resolve { path, tab } => resolve_path(path, tab)?
@@ -390,6 +451,13 @@ fn answer_with(memory: std.sync.Mutex<LaneMemory>, task: Task, mut remotes: core
             .Suggest { path, sentence_case } => .Suggested { name: core.suggest_name(path, name_style(sentence_case))? }
             .Details { path, mode } => .Details { details: read_details(path, mode)? }
             .Edit { task: edit_task } => answer_edit(edit_task)
+            .LinuxSync => { core.linux_startup_sync()?; .Done }
+            .DecodePicker { raw } => {
+                if core.decode_portal_ask(core.read_linux_env()?, raw)? is .Some(dialog) { .Picker { dialog: move dialog } } else {
+                    core.portal_reply(raw.id, 2, [], [], .None)?
+                    .Done
+                }
+            }
             .Share { task: share_task } => answer_share(share_task)?
             _ => .Failed { error: "The desktop service is unavailable." }
         }

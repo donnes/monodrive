@@ -9,9 +9,6 @@ pub enum SettingsAsk {
     BuildInfo
     SupportDir
     ApplyAppIcon { icon: Option<str> = .None, startup: bool }
-    HasApp { bundle_id: str }
-    TakesWindowRules
-    FloatWindows { class: str, float: bool }
     ImportBackground { source: str, dir: str }
     NewUsageId
     InstalledApp
@@ -24,7 +21,6 @@ pub enum SettingsAsk {
     SetGateHeld { held: bool }
     StartIndex
     IndexStatus
-    Omarchy
 }
 
 @derive(std.Json)
@@ -278,18 +274,6 @@ pub fn read_session(support: str) -> Option<str> needs { Core } fails { Failure 
     texts([std.path.join(support, "blood-windows.json")])?[0].clone()
 }
 
-pub fn has_app(bundle_id: str) -> bool needs { Core } fails { Failure } {
-    read(.Settings { ask: .HasApp { bundle_id: bundle_id.clone() } })?
-}
-
-pub fn takes_window_rules() -> bool needs { Core } fails { Failure } {
-    read(.Settings { ask: .TakesWindowRules })?
-}
-
-pub fn float_windows(class: str, float: bool) needs { Core } fails { Failure } {
-    let _: bool = read(.Settings { ask: .FloatWindows { class: class.clone(), float } })?
-}
-
 pub fn import_background(source: str, dir: str) -> str needs { Core } fails { Failure } {
     read(.Settings { ask: .ImportBackground { source: source.clone(), dir: dir.clone() } })?
 }
@@ -306,20 +290,27 @@ pub fn new_usage_id() -> str needs { Core } fails { Failure } {
 }
 
 pub fn installed_app() -> Option<str> needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { return linux_installed_app()? }
     read(.Settings { ask: .InstalledApp })?
 }
 
 pub fn install_downloaded(file: str, published: str, version: str, app: str) -> Option<str> needs { Core } fails { Failure } {
+    if std.os.target() is .Linux {
+        linux_put_in_place(file, published, version, build_info()?.arch, app)?
+        return .Some(app.clone())
+    }
     read(.Settings { ask: .InstallUpdate {
         file: file.clone(), published: published.clone(), version: version.clone(), app: app.clone()
     } })?
 }
 
 pub fn relaunch(path: Option<str> = .None) needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { linux_relaunch(path)?; return }
     let _: bool = read(.Settings { ask: .Relaunch { path: path.clone() } })?
 }
 
 pub fn open_url(url: str) needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { linux_open_url(url)?; return }
     let _: bool = read(.Settings { ask: .OpenUrl { url: url.clone() } })?
 }
 
@@ -360,8 +351,4 @@ pub fn index_status() -> Option<IndexStatus> needs { Core } fails { Failure } {
 pub fn app_exe() -> str needs { Core } fails { Failure } {
     let exe = build_info()?.exe
     if exe != "" { exe } else { "Monodrive" }
-}
-
-pub fn omarchy() -> OmarchyInfo needs { Core } fails { Failure } {
-    read(.Settings { ask: .Omarchy })?
 }

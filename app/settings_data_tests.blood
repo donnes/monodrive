@@ -206,6 +206,9 @@ layer FakeUpdatesCore(installed: bool, fail_msg: Option<str>, step: std.sync.Mut
                 version: "0.2.1-blood.2", dev: false, usage_available: false, arch: "x86_64", exe: "/Applications/Monodrive.app/Contents/MacOS/monodrive"
             }))
             .Settings { ask: .InstalledApp } => std.bytes.of_str(if installed { std.json.encode(Option.Some("/Applications/Monodrive.app")) } else { "null" })
+            .Linux { ask: .RawCurrentExe } => std.bytes.of_str(std.json.encode(core.OsTry.Ok("/opt/bin/monodrive")))
+            .Linux { ask: .Env { keys } } => std.bytes.of_str(std.json.encode(keys.map { _ => Option.None<str> }))
+            .Linux { ask: .Writable { .. } } => std.bytes.of_str(if installed { "true" } else { "false" })
             .Proc { ask: .Start { .. } } => {
                 if fail_msg is .Some(err) { fail .Said(err.clone()) }
                 step.with { mut n => n = 0 }
@@ -349,9 +352,36 @@ test "concurrent settings saves merge cleanly without losing keys, and agent CLI
 layer FakeSettingsEnvCore: core.Core {
     fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
         match ask {
-            .Settings { ask: .HasApp { bundle_id } } => {
-                let present = bundle_id == "kitty.desktop" || bundle_id == "com.googlecode.iterm2"
-                std.bytes.of_str(if present { "true" } else { "false" })
+            .Linux { ask: .Env { keys } } => {
+                let out: Vec<Option<str>> = []
+                for k in keys {
+                    if k == "XDG_DATA_DIRS" { out.push(.Some("/fake/share")) }
+                    else { out.push(.None) }
+                }
+                std.bytes.of_str(std.json.encode(out))
+            }
+            .Linux { ask: .WalkFiles { roots, .. } } => {
+                let out: Vec<Vec<str>> = []
+                for r in roots {
+                    if r == "/fake/share/applications" { out.push(["/fake/share/applications/kitty.desktop"]) }
+                    else { out.push([]) }
+                }
+                std.bytes.of_str(std.json.encode(out))
+            }
+            .Disk { ask: .Texts { paths } } => {
+                let out: Vec<Option<str>> = []
+                for p in paths {
+                    if p == "/fake/share/applications/kitty.desktop" {
+                        out.push(.Some("[Desktop Entry]\nType=Application\nName=Kitty\n"))
+                    } else { out.push(.None) }
+                }
+                std.bytes.of_str(std.json.encode(out))
+            }
+            .Linux { ask: .MacWithBundleId { id } } => {
+                let found: Option<core.App> = if id == "com.googlecode.iterm2" {
+                    .Some(core.App { name: "iTerm", bundle_id: .Some(id.clone()), path: "/Applications/iTerm.app" })
+                } else { .None }
+                std.bytes.of_str(std.json.encode(found))
             }
             .Settings { ask: .FullDiskAccess } => std.bytes.of_str("true")
             .Settings { ask: .GateHeld } => std.bytes.of_str("true")

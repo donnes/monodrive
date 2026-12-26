@@ -21,6 +21,10 @@ run() {
         echo "The Blood app builds the Rust that Blood replaced: monodrive-core's rules feature is on." >&2
         exit 1
       fi
+      if [[ $(uname -s) == Linux ]] && grep -aqE 'monodrive_core(4apps8platform|7volumes8platform10rules_impl|8hyprland|7omarchy6colors|10thumbnails8platform8generate|7updates8platform7install|4disk8platform(5trash|9user_dirs|13find_in_trash|14volume_trashes|14forget_trashed)|3ops5trash(7trashes|11trash_items))' target/debug/libmonodrive_desktop.a; then
+        echo "The Blood app links Linux desktop Rust that Blood replaced." >&2
+        exit 1
+      fi
       target/blood/monodrive --version ;;
     *)
       echo "usage: scripts/check [design|format|clippy|test|blood]..." >&2

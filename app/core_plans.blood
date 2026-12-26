@@ -1,31 +1,68 @@
 namespace monodrive.core
 
+/// Rust keeps a reviewed change as it is until it's confirmed or its request is
+/// dismissed.
 @derive(std.Json)
 pub enum PlansAsk {
-    Rename { paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<monodrive.owner.Planned> }
-    EmptyTrash
-    HoldRemoval { repo: str, path: str, confirmed: Risk, with_folder: bool }
-    Confirm { token: u64, folders: Vec<str>, skip_problems: bool }
+    Hold { change: str }
+    /// What's held for the request `token`, or for this one.
+    TakeHeld { token: Option<u64> }
+    /// What's in the Trash at home and on these volumes, on macOS.
+    TrashItems { volumes: Vec<Volume> }
 }
 
-@derive(std.Json, Copy)
+@derive(Copy)
 pub struct Trashed { items: u64, hidden: u64 }
 
-/// Core holds a batch rename for a `Confirm` with this request's id, which only
-/// runs if it works out as in `preview`.
-pub fn hold_rename(paths: Vec<str>, rule: monodrive.owner.Rule, preview: Vec<monodrive.owner.Planned>) needs { Core } fails { Failure } {
-    let _: Option<bool> = read(.Plans { ask: .Rename { paths: paths.clone(), rule: rule.clone(), preview: preview.clone() } })?
+/// Holds `change` under this request's id, for a `Confirm` that carries out only
+/// that.
+pub fn hold(change: monodrive.owner.Request) needs { Core } fails { Failure } {
+    let _: Option<bool> = read(.Plans { ask: .Hold { change: std.json.encode(change) } })?
 }
 
-/// Counts what Empty Trash would erase, which core holds as `hold_rename` does.
-pub fn count_trash() -> Trashed needs { Core } fails { Failure } { read(.Plans { ask: .EmptyTrash })? }
-
-/// Holds a reviewed worktree removal under this request's id for `Confirm`.
-pub fn hold_removal(repo: str, path: str, confirmed: Risk, with_folder: bool) needs { Core } fails { Failure } {
-    let _: bool = read(.Plans { ask: .HoldRemoval { repo: repo.clone(), path: path.clone(), confirmed: confirmed.clone(), with_folder } })?
+/// Takes the change held for the request `token`, or for this one.
+pub fn take_held(token: Option<u64> = .None) -> Option<monodrive.owner.Request> needs { Core } fails { Failure } {
+    let held: Option<str> = read(.Plans { ask: .TakeHeld { token } })?
+    if held is .Some(change) { .Some(decoded(std.bytes.of_str(change).view_of())?) } else { .None }
 }
 
-/// Settles and submits the reviewed operation held under `token`.
+/// Counts what Empty Trash would erase, and holds exactly that.
+pub fn count_trash() -> Trashed needs { Core } fails { Failure } {
+    let items = if std.os.target() is .Linux { linux_trash_now(read_linux_env()?, volumes()?, linux_uid()?)? } else {
+        let there: Vec<monodrive.owner.TrashItem> = read(.Plans { ask: .TrashItems { volumes: volumes()? } })?
+        there
+    }
+    let counted = trashed(items)
+    hold(.EmptyTrash { items: move items })?
+    counted
+}
+
+fn trashed(items: Vec<monodrive.owner.TrashItem>) -> Trashed {
+    let hidden = 0u64
+    for item in items { if monodrive.path_name(item.path).starts_with(".") { hidden += 1 } }
+    Trashed { items: items.len(), hidden }
+}
+
+/// Applies what the user settled on in the review: the folders to organize, and
+/// whether a batch rename leaves out what can't be renamed.
+fn settle(mut change: monodrive.owner.Request, folders: Vec<str>, skip_problems: bool) fails { Failure } {
+    if change is .Organize { groups } {
+        if folders.is_empty() { fail .Said("Select at least one folder to organize.") }
+        for folder in folders { if !groups.any({ group => group.folder == folder }) { fail .Said("Choose only folders from this review.") } }
+        let chosen: Vec<monodrive.owner.Group> = []
+        for group in groups { if folders.contains(group.folder) { chosen.push(group.clone()) } }
+        change = .Organize { groups: move chosen }
+        return
+    }
+    if !folders.is_empty() { fail .Said("This review has no folder choices.") }
+    if change is .RenameMany { paths, rule, preview, .. } {
+        change = .RenameMany { paths: paths.clone(), rule: rule.clone(), preview: preview.clone(), skip_problems }
+    }
+}
+
+/// Settles and submits the change held for the request `token`.
 pub fn confirm_review(token: u64, folders: Vec<str>, skip_problems: bool) -> monodrive.owner.Outcome needs { Core } fails { Failure } {
-    read(.Plans { ask: .Confirm { token, folders: folders.clone(), skip_problems } })?
+    let change = take_held(.Some(token))? ?? { fail .Said("This review has expired.") }
+    settle(mut change, folders, skip_problems)?
+    submit_change(change)?
 }

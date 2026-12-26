@@ -1,0 +1,80 @@
+namespace monodrive.core
+
+/// The installed Linux binary that can update itself: not a dev build, not an
+/// AppImage, and in a writable folder.
+pub fn linux_installed_app_in(dev: bool, appimage: Option<str>, exe: Option<str>) -> Option<str> needs { Core } fails { Failure } {
+    if dev || appimage.is_some() { return .None }
+    let .Some(exe_path) = exe else { return .None }
+    let .Some(parent) = unix_parent(exe_path) else { return .None }
+    if linux_writable(parent)? { .Some(exe_path.clone()) } else { .None }
+}
+
+pub fn linux_installed_app() -> Option<str> needs { Core } fails { Failure } {
+    let info = build_info()?
+    let image = linux_appimage()?
+    let exe: Option<str> = match linux_raw_current_exe()? {
+        .Ok(p) => .Some(p.clone())
+        .Err(_) => .None
+    }
+    linux_installed_app_in(info.dev, image, exe)?
+}
+
+priv fn first_word(text: str) -> str {
+    let pos = 0u64
+    let n = text.len()
+    while pos < n {
+        let dec = std.text.decode_char(text, pos)
+        if dec.len == 0 || !is_unicode_whitespace(dec.c) { break }
+        pos += dec.len
+    }
+    let start = pos
+    while pos < n {
+        let dec = std.text.decode_char(text, pos)
+        if dec.len == 0 || is_unicode_whitespace(dec.c) { break }
+        pos += dec.len
+    }
+    text[start..pos].clone()
+}
+
+priv fn run_update_tool(program: str, args: Vec<str>) -> str needs { Core } fails { Failure } {
+    let out = linux_run(program, args, .None, false)?
+    if out.ok { return move out.stdout }
+    if out.error is .Some(err) { fail .Said(err.clone()) }
+    fail .Said(out.stderr.trim().clone())
+}
+
+/// Renames the binary in `tarball` over `app`, once the tarball matches the
+/// `published` checksum line and its binary reports `version`.
+pub fn linux_put_in_place(tarball: str, published: str, version: str, arch: str, app: str) needs { Core } fails { Failure } {
+    let computed = run_update_tool("sha256sum", [tarball.clone()])?
+    let expected = first_word(published)
+    if expected == "" || expected != first_word(computed) {
+        fail .Said("The download doesn't match its published checksum.")
+    }
+    let work = unix_parent(tarball) ?? { fail .Said("The download has no folder.") }
+    let _ = run_update_tool("tar", ["-xzf", tarball.clone(), "-C", work.clone()])?
+    let ver = parse_semver(version) ?? { fail .Said("invalid version: $version") }
+    let folder = release_asset_name(ver, .Linux, arch)
+    let dir_name = if (try std.text.strip_suffix(folder, ".tar.gz")) is .Ok(d) { d.clone() } else { folder }
+    let binary = unix_join(unix_join(work, dir_name), "monodrive")
+    let reported = run_update_tool(binary.clone(), ["--version"])?
+    let trimmed = reported.trim().clone()
+    if trimmed != "Monodrive $version" {
+        fail .Said("The download reports \"$trimmed\", expected $version.")
+    }
+    let app_dir = unix_parent(app) ?? ""
+    let staged = if app_dir == "" { ".monodrive-$version" } else { unix_join(app_dir, ".monodrive-$version") }
+    linux_copy_file(binary, staged)?
+    try {
+        linux_rename_replace(staged, app)?
+    } catch {
+        Failure.Said(err) => {
+            let _ = try { linux_remove_file(staged)? }
+            fail .Said(err)
+        }
+        Failure.Cancelled => {
+            let _ = try { linux_remove_file(staged)? }
+            fail .Cancelled
+        }
+    }
+}

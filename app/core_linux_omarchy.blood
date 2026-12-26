@@ -1,0 +1,185 @@
+namespace monodrive.core
+
+/// Path to one of Hyprland's IPC sockets, when `$XDG_RUNTIME_DIR` and
+/// `$HYPRLAND_INSTANCE_SIGNATURE` are set.
+pub fn hyprland_socket_in(runtime_dir: Option<str>, instance: Option<str>, name: str) -> Option<str> {
+    let rt = runtime_dir ?? { return .None }
+    let inst = instance ?? { return .None }
+    .Some(unix_join(unix_join(unix_join(rt, "hypr"), inst), name))
+}
+
+/// Sends `message` to Hyprland's `.socket.sock` and returns its reply.
+pub fn hyprland_request_in(runtime_dir: Option<str>, instance: Option<str>, message: str) -> OsTry<str> needs { Core } fails { Failure } {
+    let .Some(path) = hyprland_socket_in(runtime_dir, instance, ".socket.sock") else {
+        return .Err("Not running in Hyprland")
+    }
+    linux_read(.HyprSocket { path: move path, message: message.clone() })?
+}
+
+priv fn hyprland_request(message: str) -> OsTry<str> needs { Core } fails { Failure } {
+    let vars = linux_env_vars(["XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE"])?
+    hyprland_request_in(vars[0].clone(), vars[1].clone(), message)?
+}
+
+/// Formats the Lua `hl.window_rule(...)` IPC command for floating/unfloating `class`.
+pub fn hyprland_float_command(class: str, float: bool) -> str {
+    let name = "$class-placement"
+    if float {
+        "eval hl.window_rule({ name = \"$name\", match = { class = \"^($class)$$\" }, float = true, center = true })"
+    } else {
+        "eval hl.window_rule({ name = \"$name\", enabled = false })"
+    }
+}
+
+/// Whether Monodrive runs inside a Hyprland that accepts Lua window rules over IPC.
+pub fn takes_window_rules() -> bool needs { Core } fails { Failure } {
+    if !(std.os.target() is .Linux) { return false }
+    hyprland_request("eval assert(hl.window_rule)")? is .Ok(reply) && reply == "ok"
+}
+
+/// Asks Hyprland to float/center windows of `class`, or withdraws the rule.
+pub fn float_windows(class: str, float: bool) needs { Core } fails { Failure } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = hyprland_request(hyprland_float_command(class, float))?
+}
+
+/// Parses `#rrggbb` or `#rrggbbaa` (dropping alpha) into `0xrrggbb`.
+pub fn parse_omarchy_color(text: str) -> Option<u32> {
+    let hex = if text.starts_with("#") { text[1..].clone() } else { text.clone() }
+    if hex.len() != 6 && hex.len() != 8 { return .None }
+    let acc = 0u32
+    for i in 0..6u64 {
+        let b = hex.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
+            else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_u32() }
+            else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_u32() }
+            else { return .None }
+        acc = (acc << 4) | d
+    }
+    .Some(acc)
+}
+
+priv fn parse_toml_string_val(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.len() < 2 { return .None }
+    let q = s.byte(0)
+    if q != '"' && q != '\'' { return .None }
+    let out = std.text.Builder.new()
+    let i = 1u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == q {
+            let tail = s[i + 1..].trim()
+            if tail == "" || tail.starts_with("#") { return .Some(out.finish()) }
+            return .None
+        }
+        if q == '"' && b == '\\' && i + 1 < n {
+            i += 1
+            let esc = s.byte(i)
+            if esc == '"' || esc == '\\' { out.push_byte(esc) }
+            else if esc == 'n' { out.push_byte('\n') }
+            else if esc == 't' { out.push_byte('\t') }
+            else if esc == 'r' { out.push_byte('\r') }
+            else { return .None }
+            i += 1
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    .None
+}
+
+/// Parses Omarchy's generated `colors.toml` into `OmarchyColors`.
+pub fn parse_omarchy_colors(text: str) -> Option<OmarchyColors> {
+    let mode: Option<OmarchyMode> = .None
+    let background: Option<u32> = .None
+    let foreground: Option<u32> = .None
+    let accent: Option<u32> = .None
+    let selection: Option<u32> = .None
+    let muted: Option<u32> = .None
+    let red: Option<u32> = .None
+    let orange: Option<u32> = .None
+    let yellow: Option<u32> = .None
+    let green: Option<u32> = .None
+    let cyan: Option<u32> = .None
+    let blue: Option<u32> = .None
+    let magenta: Option<u32> = .None
+    let bright_red: Option<u32> = .None
+    let bright_blue: Option<u32> = .None
+    let bright_magenta: Option<u32> = .None
+
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("[") { return .None }
+        let eq = line.find("=") ?? { return .None }
+        let key = line[..eq].trim()
+        let val = parse_toml_string_val(line[eq + 1..].clone()) ?? { return .None }
+        if key == "mode" {
+            if val == "light" { mode = .Some(.Light) }
+            else if val == "dark" { mode = .Some(.Dark) }
+            else { return .None }
+        } else if key == "background" { background = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "foreground" { foreground = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "accent" { accent = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "selection" { selection = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "muted" { muted = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "red" { red = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "orange" { orange = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "yellow" { yellow = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "green" { green = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "cyan" { cyan = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "blue" { blue = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "magenta" { magenta = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "bright_red" { bright_red = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "bright_blue" { bright_blue = .Some(parse_omarchy_color(val) ?? { return .None }) }
+        else if key == "bright_magenta" { bright_magenta = .Some(parse_omarchy_color(val) ?? { return .None }) }
+    }
+    .Some(OmarchyColors {
+        mode
+        background: background ?? { return .None }
+        foreground: foreground ?? { return .None }
+        accent: accent ?? { return .None }
+        selection, muted, red, orange, yellow, green, cyan, blue, magenta, bright_red, bright_blue, bright_magenta
+    })
+}
+
+/// Reads Omarchy's applied theme colors from `home`.
+pub fn omarchy_colors_in(home: str) -> Option<OmarchyColors> needs { Core } fails { Failure } {
+    let paths: Vec<str> = [
+        unix_join(home, ".local/state/omarchy/current/theme/colors.toml")
+        unix_join(home, ".config/omarchy/current/theme/colors.toml")
+    ]
+    for raw in texts(paths)? {
+        if raw is .Some(text) {
+            if parse_omarchy_colors(text) is .Some(colors) { return .Some(move colors) }
+        }
+    }
+    .None
+}
+
+pub fn omarchy_colors() -> Option<OmarchyColors> needs { Core } fails { Failure } {
+    if !(std.os.target() is .Linux) { return .None }
+    let home = linux_env_vars(["HOME"])?[0].clone() ?? { return .None }
+    omarchy_colors_in(home)?
+}
+
+@derive(std.Json)
+priv struct HyprRounding { int: u32 }
+
+pub fn omarchy_corners() -> Option<u32> needs { Core } fails { Failure } {
+    if !(std.os.target() is .Linux) { return .None }
+    let .Ok(reply) = hyprland_request("j/getoption decoration:rounding")? else { return .None }
+    if (try std.json.decode<HyprRounding>(reply)) is .Ok(r) { .Some(r.int) } else { .None }
+}
+
+pub fn omarchy_font() -> Option<str> needs { Core } fails { Failure } {
+    if !(std.os.target() is .Linux) { return .None }
+    let out = linux_run("fc-match", ["monospace", "-f", "%{family}"], .None, false)?
+    if !out.ok { return .None }
+    let comma = out.stdout.find(",") ?? out.stdout.len()
+    let family = out.stdout[..comma].trim()
+    if family != "" { .Some(move family) } else { .None }
+}

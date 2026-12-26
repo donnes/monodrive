@@ -10,8 +10,6 @@ pub enum SpaceAsk {
     /// Hashes each file, `whole` or at its start, middle and end, for `left`
     /// milliseconds at most.
     Hash { files: Vec<HashFile>, whole: bool, left: Option<u64> }
-    /// Holds a change under this request's id for a `Confirm`.
-    Hold { request: monodrive.owner.Request }
 }
 
 /// A file to hash, only while it's as it was met.
@@ -32,6 +30,3 @@ priv struct Hashed { hash: str = "", found: Option<monodrive.owner.Found> = .Non
 priv struct HashedFiles { files: Vec<Option<Hashed>>, stopped: Option<Stop> }
 
 priv fn space<T: std.Json>(move ask: SpaceAsk) -> T needs { Core } fails { Failure } { read(.Space { ask: move ask })? }
-
-/// Holds `request` for a `Confirm` with this request's id.
-pub fn hold(move request: monodrive.owner.Request) needs { Core } fails { Failure } { let _ = Core.ask(.Space { ask: .Hold { request: move request } })? }

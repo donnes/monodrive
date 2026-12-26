@@ -22,20 +22,20 @@ use unicode_normalization::UnicodeNormalization;
 #[cfg_attr(windows, path = "disk/windows.rs")]
 mod platform;
 pub use platform::barrier;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, all(target_os = "linux", feature = "rules")))]
 pub use platform::forget_trashed;
 #[cfg(windows)]
 pub use platform::in_recycle_bin;
 #[cfg(unix)]
 pub(crate) use platform::peer_uid;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "rules"))]
 pub(crate) use platform::percent_encode;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::swap;
 #[cfg(windows)]
 pub(crate) use platform::trashed_name;
 pub use platform::unshared;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "rules"))]
 pub use platform::user_dirs;
 pub use platform::{Watch, copy, free, home_trash, ignores_case};
 #[cfg(all(test, target_os = "macos"))]
@@ -46,6 +46,58 @@ pub(crate) use platform::{clones, set_xattr, xattr};
 #[cfg(unix)]
 pub fn watch_folder(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
     Watch::start(folder, OsStr::new(""), changed)
+}
+
+/// `(total, free)` bytes on the filesystem holding `path`, via `statvfs`.
+#[cfg(unix)]
+pub fn capacity(path: &Path) -> Option<(u64, u64)> {
+    let cpath = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: an all-zero statvfs is valid, and the call writes only into it.
+    let mut fs: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(cpath.as_ptr(), &mut fs) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let total = (fs.f_blocks as u64).saturating_mul(fs.f_frsize as u64);
+    #[allow(clippy::unnecessary_cast)]
+    let free = (fs.f_bavail as u64).saturating_mul(fs.f_frsize as u64);
+    Some((total, free))
+}
+
+/// Current real user ID (`getuid`).
+#[cfg(unix)]
+pub fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions.
+    unsafe { libc::getuid() }
+}
+
+/// Whether `path` is writable by this user (`access(..., W_OK)`).
+#[cfg(unix)]
+pub fn writable(path: &Path) -> bool {
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: access only reads the NUL-terminated path.
+    unsafe { libc::access(cpath.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Local wall-clock time as `(year, month, day, hour, minute, second)`.
+#[cfg(unix)]
+pub fn local_time() -> (i32, u32, u32, u32, u32, u32) {
+    // SAFETY: time and localtime_r write only into what they're given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        libc::localtime_r(&now, &mut tm);
+    }
+    (
+        tm.tm_year + 1900,
+        (tm.tm_mon + 1) as u32,
+        tm.tm_mday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+        tm.tm_sec as u32,
+    )
 }
 
 /// Which item a path holds. Renames, including into the Trash, keep it.
@@ -250,6 +302,7 @@ fn mix_parts(inode: u64, size: u64, seconds: u64, nanoseconds: u64) -> u64 {
 
 /// Moves `path` to its volume's Trash and returns where it landed. Fails
 /// rather than deleting when the volume has no Trash.
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(landed) = test_trash(path) {
@@ -260,7 +313,8 @@ pub fn trash(path: &Path) -> Result<PathBuf, String> {
 
 /// The Trashes at the top of the volume mounted at `top` that hold the
 /// user's items, as the platform names them.
-pub(crate) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
+pub fn volume_trashes(top: &Path) -> Vec<PathBuf> {
     #[cfg(test)]
     if let Some(trash) = test_trashes(&top.join("item")).find(|trash| trash.starts_with(top)) {
         return vec![trash];
@@ -269,6 +323,7 @@ pub(crate) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether `dir` is a Trash `volume_trashes` names at the top of its volume.
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn in_volume_trash(dir: &Path) -> bool {
     dir.ancestors()
         .skip(1)
@@ -279,6 +334,7 @@ pub fn in_volume_trash(dir: &Path) -> bool {
 /// Looks through the Trash of the volume `original` was on for the item
 /// `id`, passing over what `taken` says another item already is: after a
 /// crash, the only record of where it went. Hard links share an `id`.
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn find_in_trash(
     id: FileId,
     original: &Path,
@@ -330,9 +386,25 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     Err(error)
 }
 
+/// Renames `from` to `to` without replacing, updating `stamp` without walking
+/// a folder's contents again.
+pub fn shift_rename(from: &Path, to: &Path, stamp: Stamp) -> io::Result<Stamp> {
+    let before = stamp
+        .holds_items()
+        .then(|| std::fs::symlink_metadata(from).ok())
+        .flatten();
+    rename_new(from, to)?;
+    let now = before.and_then(|before| Some((before, std::fs::symlink_metadata(to).ok()?)));
+    Ok(match now {
+        Some((before, now)) => stamp.moved(&before, &now),
+        None => self::stamp(to).map_or(stamp, |(_, now)| now),
+    })
+}
+
 /// Moves the item at `from`, stamped `stamp`, to the new path `to`, or to its
 /// volume's Trash without one. Returns where it went and its stamp there.
 /// `from_trash` says it leaves the Trash, which stops listing it.
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub fn shift(
     from: &Path,
     to: Option<&Path>,
@@ -757,12 +829,19 @@ pub const O_NONBLOCK: i32 = libc::O_NONBLOCK;
 /// Waits for the child `pid` to exit without reaping it, so its pid can't
 /// be reused before `stop` or `wait` reaps it.
 #[cfg(unix)]
-pub fn exited(pid: libc::id_t) {
+pub fn exited(pid: u32) {
     loop {
         // SAFETY: `info` is a valid siginfo_t for waitid to fill.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         // SAFETY: waits on our own child; WNOWAIT leaves it to be reaped.
-        let r = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
         if r == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             return;
         }

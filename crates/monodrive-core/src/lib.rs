@@ -8,7 +8,7 @@ pub mod cloud;
 pub mod disk;
 pub mod edits;
 pub mod entries;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "rules"))]
 pub mod hyprland;
 pub mod index;
 pub mod info;
@@ -34,6 +34,8 @@ pub mod servers;
 pub mod sizes;
 pub mod storage;
 pub mod thumbnails;
+// Blood updates the app on Linux itself.
+#[cfg(any(not(target_os = "linux"), feature = "rules"))]
 pub mod updates;
 pub mod usage;
 pub mod user_commands;

@@ -1,8 +1,11 @@
-use crate::{bridge::media, details, drag, file_icons, onboarding, platform, settings, sharing};
-use monodrive_core::{
-    ops,
-    reveal::{self, Asker},
-};
+#[cfg(target_os = "linux")]
+use crate::chooser;
+#[cfg(target_os = "macos")]
+use crate::file_icons;
+use crate::{bridge::media, details, drag, onboarding, settings};
+#[cfg(target_os = "macos")]
+use crate::{file_icons, sharing};
+use monodrive_core::reveal::{self, Asker};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -44,7 +47,7 @@ impl OpenTarget {
 #[derive(Clone)]
 pub(crate) struct Sender {
     deliver: Arc<dyn Fn(u64, Event) + Send + Sync>,
-    reviews: Arc<Mutex<HashMap<u64, Pending>>>,
+    reviews: Arc<Mutex<HashMap<u64, String>>>,
 }
 
 impl Sender {
@@ -59,23 +62,19 @@ impl Sender {
         (self.deliver)(id, event)
     }
 
-    pub(crate) fn hold(&self, id: u64, request: Pending) {
+    pub(crate) fn hold(&self, id: u64, change: String) {
         self.reviews
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id, request);
+            .insert(id, change);
     }
 
-    pub(crate) fn take(&self, id: u64) -> Option<Pending> {
+    pub(crate) fn take(&self, id: u64) -> Option<String> {
         self.reviews
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id)
     }
-}
-
-pub(crate) enum Pending {
-    Operation(ops::Request),
 }
 
 #[derive(Serialize)]
@@ -85,11 +84,27 @@ pub(crate) enum PagesEvent {
 
 #[derive(Deserialize)]
 pub(crate) enum Task {
-    Dismiss { token: u64 },
-    Picture { path: PathBuf, edge: u32 },
-    Icon { art: file_icons::Art, pixels: u32 },
-    PdfPage { path: PathBuf, page: u32, edge: u32 },
-    SettingsOp { op: settings::PictureTask },
+    Dismiss {
+        token: u64,
+    },
+    #[cfg(target_os = "macos")]
+    Picture {
+        path: PathBuf,
+        edge: u32,
+    },
+    #[cfg(target_os = "macos")]
+    Icon {
+        art: file_icons::Art,
+        pixels: u32,
+    },
+    PdfPage {
+        path: PathBuf,
+        page: u32,
+        edge: u32,
+    },
+    SettingsOp {
+        op: settings::PictureTask,
+    },
 }
 
 #[derive(Serialize)]
@@ -116,8 +131,8 @@ pub(crate) enum Event {
         target: OpenTarget,
     },
     #[cfg(target_os = "linux")]
-    Picker {
-        dialog: platform::Dialog,
+    PortalAsk {
+        raw: Box<chooser::RawPortalAsk>,
     },
     #[cfg(target_os = "linux")]
     PickerClosed {
@@ -132,6 +147,7 @@ pub(crate) enum Event {
     },
     PlacesChanged,
     JournalChanged,
+    #[cfg(target_os = "macos")]
     Share {
         event: sharing::Event,
     },
@@ -145,11 +161,13 @@ pub(crate) enum Event {
 pub(crate) fn draw(task: Task) -> Result<Event, String> {
     Ok(match task {
         Task::Dismiss { .. } => Event::Done,
+        #[cfg(target_os = "macos")]
         Task::Picture { path, edge } => Event::Picture(details::image(&path, edge)),
         // The window counts pages from 0.
         Task::PdfPage { path, page, edge } => {
             Event::Picture(details::pdf_page(&path, page + 1, edge))
         }
+        #[cfg(target_os = "macos")]
         Task::Icon { art, pixels } => Event::Picture(file_icons::render(&art, pixels)),
         Task::SettingsOp { op } => settings::run_picture(op),
     })

@@ -461,7 +461,16 @@ impl Inbox {
             Err(why) => Err(why),
         };
         if outcome.is_err() && temp.symlink_metadata().is_ok() {
+            #[cfg(any(not(target_os = "linux"), feature = "rules"))]
             let _ = disk::trash(temp);
+            #[cfg(all(target_os = "linux", not(feature = "rules")))]
+            {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a failed LocalSend partial upload temp file, never a user file"
+                )]
+                let _ = std::fs::remove_file(temp);
+            }
         }
         if let Ok(mut state) = self.state.lock()
             && let Some(transfer) = state.transfers.get_mut(id)

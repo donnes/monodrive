@@ -1,0 +1,273 @@
+namespace monodrive.core
+
+/// Percent-encodes a path as a `file://` URI path (keeping `/` and RFC 3986
+/// unreserved chars, uppercase hex).
+pub fn percent_encode_path(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let b = std.text.Builder.new()
+    for i in 0..path.len() {
+        let ch = path.byte(i)
+        let safe = (ch >= 'a' && ch <= 'z')
+            || (ch >= 'A' && ch <= 'Z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '/' || ch == '-' || ch == '_' || ch == '.' || ch == '~'
+        if safe {
+            b.push_byte(ch)
+        } else {
+            b.push_byte('%')
+            b.push_byte(hex.byte((ch >> 4).to_u64()))
+            b.push_byte(hex.byte((ch & 15u8).to_u64()))
+        }
+    }
+    b.finish()
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
+    else { .None }
+}
+
+/// Decodes a `file://` URI into an absolute Unix path, or `None` if invalid.
+pub fn path_of_file_uri(uri: str) -> Option<str> {
+    let rest = if uri.starts_with("file:///") {
+        uri[7..].clone()
+    } else if uri.starts_with("file://localhost/") {
+        uri[16..].clone()
+    } else {
+        return .None
+    }
+    let bytes: Vec<u8> = []
+    let i = 0u64
+    let n = rest.len()
+    while i < n {
+        if rest.byte(i) == '%' && i + 2 < n {
+            if hex_nibble(rest.byte(i + 1)) is .Some(hi) && hex_nibble(rest.byte(i + 2)) is .Some(lo) {
+                bytes.push((hi << 4) | lo)
+                i += 3
+                continue
+            }
+        }
+        bytes.push(rest.byte(i))
+        i += 1
+    }
+    let path = std.text.from_utf8_slice(bytes.view_of()) ?? { return .None }
+    if path.starts_with("/") { .Some(move path) } else { .None }
+}
+
+/// Converts an absolute Unix path to a `file://` URI.
+pub fn file_uri_of(abs: str) -> str fails { Failure } {
+    if !abs.starts_with("/") { fail .Said("$abs: not an absolute file path") }
+    "file://${percent_encode_path(abs)}"
+}
+
+/// Resolves `path` to an absolute path and verifies it exists (following symlinks).
+pub fn linux_existing_path(path: str) -> str needs { Core } fails { Failure } {
+    let abs = match linux_absolute([path.clone()])?[0] {
+        .Ok(p) => p.clone()
+        .Err(e) => fail .Said(e.clone())
+    }
+    if linux_stat([abs.clone()])?[0] is .Err(e) { fail .Said("$abs: $e") }
+    abs
+}
+
+/// Resolves `path` to an absolute path and verifies the entry itself exists (`lstat`).
+pub fn linux_existing_entry(path: str) -> str needs { Core } fails { Failure } {
+    let abs = match linux_absolute([path.clone()])?[0] {
+        .Ok(p) => p.clone()
+        .Err(e) => fail .Said(e.clone())
+    }
+    if linux_lstat([abs.clone()])?[0] is .Err(e) { fail .Said("$abs: $e") }
+    abs
+}
+
+/// Resolves `path` to an absolute path and verifies it is an existing directory.
+pub fn linux_existing_dir(path: str) -> str needs { Core } fails { Failure } {
+    let abs = match linux_absolute([path.clone()])?[0] {
+        .Ok(p) => p.clone()
+        .Err(e) => fail .Said(e.clone())
+    }
+    match linux_stat([abs.clone()])?[0] {
+        .Ok(m) if m.is_dir => abs
+        .Ok(_) => fail .Said("$abs: not a folder")
+        .Err(e) => fail .Said("$abs: $e")
+    }
+}
+
+/// Opens a URL with `xdg-open`, falling back to `gio open`.
+pub fn linux_open_url(url: str) needs { Core } fails { Failure } {
+    let out = linux_run("xdg-open", [url.clone()], .None, true)?
+    if out.ok { return }
+    if out.not_found {
+        let gio = linux_run("gio", ["open", url.clone()], .None, true)?
+        if gio.ok { return }
+        fail .Said("$url: couldn't run xdg-open or gio: ${gio.error ?? ""}")
+    }
+    fail .Said("$url: couldn't run xdg-open: ${out.error ?? ""}")
+}
+
+/// Opens `path` with the desktop's default handler (`xdg-open`, fallback `gio open`).
+pub fn linux_open_path(path: str) needs { Core } fails { Failure } {
+    let abs = linux_existing_path(path)?
+    let out = linux_run("xdg-open", [abs.clone()], .None, true)?
+    if out.ok { return }
+    if out.not_found {
+        let gio = linux_run("gio", ["open", abs.clone()], .None, true)?
+        if gio.ok { return }
+        fail .Said("$abs: couldn't run xdg-open or gio: ${gio.error ?? ""}")
+    }
+    fail .Said("$abs: couldn't run xdg-open: ${out.error ?? ""}")
+}
+
+/// Command-line arguments for launching `program` at `folder`.
+pub fn linux_terminal_args(program: str, folder: str) -> Vec<str> {
+    let base = unix_file_name(program) ?? ""
+    match base {
+        "ghostty" | "foot" => ["--working-directory=$folder"]
+        "alacritty" => ["--working-directory", folder.clone()]
+        "kitty" => ["--directory", folder.clone()]
+        "wezterm" => ["start", "--cwd", folder.clone()]
+        _ => []
+    }
+}
+
+/// Opens a terminal window at `folder`.
+pub fn linux_open_terminal(folder: str, chosen: Option<str>) needs { Core } fails { Failure } {
+    let abs = linux_existing_dir(folder)?
+    if chosen is .Some(id) && id != "" && id != "system" {
+        let out = linux_run(id, linux_terminal_args(id, abs), .Some(abs.clone()), true)?
+        if !out.ok { fail .Said("$id couldn't start: ${out.error ?? ""}") }
+        return
+    }
+    let term_env = linux_env_vars(["TERMINAL"])?[0].clone()
+    let candidates: Vec<str> = ["xdg-terminal-exec"]
+    if term_env is .Some(t) && t != "" { candidates.push(move t) }
+    for fb in ["ghostty", "alacritty", "kitty", "foot", "wezterm", "x-terminal-emulator"] {
+        candidates.push(fb.clone())
+    }
+    for program in candidates {
+        let out = linux_run(program, linux_terminal_args(program, abs), .Some(abs.clone()), true)?
+        if out.ok { return }
+        if out.not_found { continue }
+        fail .Said("$program couldn't start: ${out.error ?? ""}")
+    }
+    fail .Said("No terminal emulator found (tried xdg-terminal-exec and common terminals).")
+}
+
+/// Reveals `path` via `org.freedesktop.FileManager1.ShowItems`, falling back to
+/// opening its parent folder.
+pub fn linux_reveal(path: str) needs { Core } fails { Failure } {
+    let abs = linux_existing_entry(path)?
+    let uri = file_uri_of(abs)?
+    let vars = linux_env_vars(["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"])?
+    let token = vars[0].clone() ?? vars[1].clone() ?? ""
+    let shown: bool = linux_read(.DbusShowItems { uris: [move uri], token })?
+    if shown { return }
+    let folder = std.path.parent(abs) ?? abs.clone()
+    linux_open_path(folder)?
+}
+
+/// The `.AppImage` path if `exe` runs inside `appdir`, matching `monodrive_core::appimage_for`.
+pub fn appimage_for(exe: str, appdir: Option<str>, appimage: Option<str>) -> Option<str> needs { Core } fails { Failure } {
+    let ad = appdir ?? { return .None }
+    let ai = appimage ?? { return .None }
+    if !ad.starts_with("/") || !ai.starts_with("/") || ad == "/" { return .None }
+    if within(exe, ad) { return .Some(ai.clone()) }
+    if canonical([ad.clone()])?[0] is .Ok { path: real } && real != "/" && within(exe, real) {
+        return .Some(ai.clone())
+    }
+    .None
+}
+
+/// The `.AppImage` this process was launched from, if any.
+pub fn linux_appimage() -> Option<str> needs { Core } fails { Failure } {
+    let exe: OsTry<str> = linux_read(.RawCurrentExe)?
+    let .Ok(exe_path) = exe else { return .None }
+    let vars = linux_env_vars(["APPDIR", "APPIMAGE"])?
+    appimage_for(exe_path, vars[0].clone(), vars[1].clone())?
+}
+
+/// Executable path to re-invoke this copy of Monodrive (`.AppImage` if running from one).
+pub fn linux_current_exe() -> str needs { Core } fails { Failure } {
+    if linux_appimage()? is .Some(ai) { return move ai }
+    match linux_read<OsTry<str>>(.RawCurrentExe)? {
+        .Ok(p) => move p
+        .Err(e) => fail .Said(move e)
+    }
+}
+
+/// Launches `target` (or the current executable) once this process exits.
+pub fn linux_relaunch(target: Option<str>) needs { Core } fails { Failure } {
+    let exe = if target is .Some(t) { t.clone() } else { linux_current_exe()? }
+    let pid: u64 = linux_read(.Pid)?
+    let script = "while kill -0 \"$$1\" 2>/dev/null; do sleep 0.1; done; exec \"$$2\""
+    let out = linux_run("/bin/sh", ["-c", script, "monodrive-relaunch", "$pid", exe], .None, true)?
+    if !out.ok { fail .Said("couldn't relaunch Monodrive: ${out.error ?? ""}") }
+}
+
+/// Parses `gtk-enable-animations` from GTK 3 `settings.ini`.
+pub fn parse_reduce_motion(ini: str) -> bool {
+    for line in ini.lines() {
+        if line.starts_with("gtk-enable-animations") {
+            let rest = line[21..].trim_start()
+            if rest.starts_with("=") {
+                let v = rest[1..].trim()
+                if v == "0" || v == "false" || v == "False" { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Whether GTK asks for reduced motion.
+pub fn linux_reduce_motion() -> bool needs { Core } fails { Failure } {
+    let home = linux_env_vars(["HOME"])?[0].clone() ?? { return false }
+    let raw = texts([unix_join(home, ".config/gtk-3.0/settings.ini")])?[0].clone()
+    if raw is .Some(ini) { parse_reduce_motion(ini) } else { false }
+}
+
+/// Opens a file or folder chooser via XDG Desktop Portal, falling back to
+/// `zenity` or `kdialog`.
+pub fn linux_choose_paths(files: bool, directories: bool, multiple: bool, prompt: str) -> Option<Vec<str>> needs { Core } fails { Failure } {
+    let dir_only = directories && !files
+    let title = if dir_only { "Choose Folder" } else { "Choose Files" }
+    let portal: OsTry<Option<Vec<str>>> = linux_read(.DbusPortalOpenFile {
+        directory: dir_only, multiple, prompt: prompt.clone(), title
+    })?
+    if portal is .Ok(maybe_uris) {
+        let .Some(uris) = maybe_uris else { return .None }
+        let out: Vec<str> = []
+        for u in uris {
+            if path_of_file_uri(u) is .Some(p) { out.push(move p) }
+        }
+        return .Some(move out)
+    }
+    // Fallback 1: zenity
+    let zargs: Vec<str> = ["--file-selection", "--separator=\n", "--ok-label", prompt.clone()]
+    if dir_only { zargs.push("--directory") }
+    if multiple { zargs.push("--multiple") }
+    let z = linux_run("zenity", zargs, .None, false)?
+    if z.error.is_none() {
+        if !z.ok { return .None }
+        let out: Vec<str> = []
+        for line in z.stdout.lines() { if line != "" { out.push(line.clone()) } }
+        return .Some(move out)
+    }
+    // Fallback 2: kdialog
+    let kargs: Vec<str> = []
+    if dir_only {
+        kargs.push("--getexistingdirectory")
+    } else {
+        kargs.push("--getopenfilename")
+        if multiple { kargs.push("--multiple"); kargs.push("--separate-output") }
+    }
+    let k = linux_run("kdialog", kargs, .None, false)?
+    if k.error.is_none() {
+        if !k.ok { return .None }
+        let out: Vec<str> = []
+        for line in k.stdout.lines() { if line != "" { out.push(line.clone()) } }
+        return .Some(move out)
+    }
+    fail .Said("No file chooser is available on this desktop.")
+}

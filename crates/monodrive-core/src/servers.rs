@@ -5,6 +5,7 @@
 
 #[cfg(feature = "rules")]
 use crate::places::Store;
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 use crate::volumes::{Volume, VolumeId};
 #[cfg(feature = "rules")]
 use serde::Serialize;
@@ -123,6 +124,7 @@ pub fn server(typed: &str) -> Result<Server, String> {
 
 /// The mounted volume that's the share at `address`. macOS's remount address
 /// may add the account, and shares and hosts ignore case.
+#[cfg(any(feature = "rules", not(target_os = "linux")))]
 pub fn mounted<'a>(address: &str, volumes: &'a [Volume]) -> Option<&'a Volume> {
     let plain = |address: &str| {
         let rest = address.strip_prefix("smb://").unwrap_or(address);

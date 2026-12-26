@@ -294,7 +294,8 @@ fn run_unpin(args: UnpinArgs) -> ToolReply needs { core.Core } fails { ToolError
 
 fn run_eject(session: McpSession, args: EjectArgs) -> ToolReply needs { core.Core } fails { ToolError, core.Failure } {
     let path = OwnTool.Eject.local([args.path.clone()])?[0].clone()
-    let done = core.eject_volume(path, session.origin())?
+    session.check_may("eject volumes")?
+    let done = core.eject_volume(path)?
     ToolReply.new("$done\n", DoneSaid { name: path })
 }
 
@@ -338,7 +339,8 @@ fn run_disconnect(mut session: McpSession, args: DisconnectArgs) -> ToolReply ne
     let .Some(volume) = core.mounted_share(address, volumes) else {
         fail ToolError.new(.NotFound, "$address isn't connected.")
     }
-    let done = core.eject_volume(volume.mount, session.origin())?
+    session.check_may("eject volumes")?
+    let done = core.eject_volume(volume.mount)?
     ToolReply.new("$done\n", DoneSaid { name: address })
 }
 

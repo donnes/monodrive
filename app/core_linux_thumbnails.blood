@@ -1,0 +1,196 @@
+namespace monodrive.core
+
+/// How big a thumbnailer draws: past this a PDF page takes seconds.
+pub const THUMBNAILER_SIDE: u64 = 2048
+
+@derive(Eq)
+pub struct ThumbnailPlan {
+    program: str
+    args: Vec<str>
+    out_path: str
+    side: u64
+}
+
+/// Directories searched for freedesktop.org `.thumbnailer` definitions.
+pub fn thumbnailer_dirs(env: LinuxEnv) -> Vec<str> {
+    let out: Vec<str> = []
+    if env.xdg_data_home is .Some(d) {
+        out.push(unix_join(d, "thumbnailers"))
+    } else if env.home is .Some(h) {
+        out.push(unix_join(unix_join(h, ".local/share"), "thumbnailers"))
+    }
+    let system = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
+    for part in system.split(":") {
+        out.push(unix_join(part, "thumbnailers"))
+    }
+    move out
+}
+
+priv fn thumbnailer_key_value(text: str, key: str) -> Option<str> {
+    for line in text.lines() {
+        if (try std.text.strip_prefix(line, key)) is .Ok(rest) {
+            if (try std.text.strip_prefix(rest, "=")) is .Ok(val) {
+                return .Some(val.trim().clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Parses a `.thumbnailer` file for `mime`, returning `(Exec, TryExec)` when it matches.
+pub fn parse_thumbnailer_for(text: str, mime: str) -> Option<Pair<str, Option<str>>> {
+    let listed = thumbnailer_key_value(text, "MimeType")?
+    let handles = false
+    for part in listed.split(";") {
+        if part == mime { handles = true; break }
+    }
+    if !handles { return .None }
+    let exec = thumbnailer_key_value(text, "Exec")?
+    let try_exec = thumbnailer_key_value(text, "TryExec")
+    .Some(Pair { a: move exec, b: move try_exec })
+}
+
+/// Whether `program` is installed and executable (matching `thumbnails/linux.rs::installed`).
+pub fn thumbnailer_installed_in(env: LinuxEnv, program: str) -> bool needs { Core } fails { Failure } {
+    if program.contains("/") {
+        return linux_executable([program.clone()])?[0]
+    }
+    let .Some(path_env) = env.path else { return false }
+    let candidates: Vec<str> = []
+    for dir in path_env.split(":") {
+        candidates.push(if dir == "" { program.clone() } else { unix_join(dir, program) })
+    }
+    if candidates.is_empty() { return false }
+    let flags = linux_executable(candidates)?
+    for ok in flags { if ok { return true } }
+    false
+}
+
+/// The `Exec` line of the first installed `.thumbnailer` that lists `mime`.
+pub fn find_thumbnailer_in(env: LinuxEnv, mime: str) -> Option<str> needs { Core } fails { Failure } {
+    let dirs = thumbnailer_dirs(env)
+    let walked = linux_walk_files(dirs, ["thumbnailer"], .Some(0), [], false)?
+    let files: Vec<str> = []
+    for list in walked {
+        for p in list { files.push(p.clone()) }
+    }
+    if files.is_empty() { return .None }
+    let contents = texts(files)?
+    for maybe in contents {
+        let .Some(text) = maybe else { continue }
+        let .Some(entry) = parse_thumbnailer_for(text, mime) else { continue }
+        let ok = match entry.b {
+            .Some(prog) => thumbnailer_installed_in(env, prog)?
+            .None => true
+        }
+        if ok { return .Some(entry.a.clone()) }
+    }
+    .None
+}
+
+/// Ensures a mode-0700 private directory owned by `uid` for thumbnailer output.
+pub fn private_thumbnail_dir_in(env: LinuxEnv, temp_dir: str, uid: u64) -> str needs { Core } fails { Failure } {
+    let base = env.xdg_runtime_dir.clone() ?? temp_dir.clone()
+    let dir = unix_join(base, "monodrive-thumbnails-$uid")
+    match linux_mkdir_mode(dir, false, .Some(448u64))? {
+        .Ok(_) => {}
+        .Err(e) => fail .Said("$dir: $e")
+    }
+    let meta = match linux_lstat([dir.clone()])?[0] {
+        .Ok(m) => m
+        .Err(e) => fail .Said("$dir: $e")
+    }
+    if meta.is_dir && meta.uid == uid && (meta.mode & 63u64) == 0 {
+        move dir
+    } else {
+        fail .Said("$dir: isn't a private folder of yours")
+    }
+}
+
+/// Splits `exec` on ASCII/Unicode whitespace and expands `%i`, `%u`, `%o`, `%s`.
+pub fn expand_thumbnailer_exec(exec: str, abs_path: str, out_path: str, side: u64) -> Option<Pair<str, Vec<str>>> {
+    let uri = "file://${percent_encode_path(abs_path)}"
+    let side_text = "$side"
+    let words: Vec<str> = []
+    let pos = 0u64
+    let n = exec.len()
+    while pos < n {
+        while pos < n {
+            let dec = std.text.decode_char(exec, pos)
+            if dec.len == 0 || !is_unicode_whitespace(dec.c) { break }
+            pos += dec.len
+        }
+        let start = pos
+        while pos < n {
+            let dec = std.text.decode_char(exec, pos)
+            if dec.len == 0 || is_unicode_whitespace(dec.c) { break }
+            pos += dec.len
+        }
+        if pos > start {
+            let raw = exec[start..pos].clone()
+            let word = if raw == "%i" { abs_path.clone() }
+                else if raw == "%u" { uri.clone() }
+                else if raw == "%o" { out_path.clone() }
+                else if raw == "%s" { side_text.clone() }
+                else { move raw }
+            words.push(move word)
+        }
+    }
+    if words.is_empty() { return .None }
+    let program = words[0].clone()
+    let args: Vec<str> = []
+    for i in 1..words.len() { args.push(words[i].clone()) }
+    .Some(Pair { a: move program, b: move args })
+}
+
+/// Plans a freedesktop.org thumbnailer invocation for `path` at `side` px.
+pub fn linux_thumbnail_plan_in(env: LinuxEnv, db: MimeDb, path: str, side: u64, seq: u64) -> ThumbnailPlan needs { Core } fails { Failure } {
+    let clamped = std.num.min(side, THUMBNAILER_SIDE)
+    let mime = db.mime_by_name(path) ?? { fail .Said("no thumbnail of $path: its type isn't known") }
+    let exec = find_thumbnailer_in(env, mime)? ?? { fail .Said("no thumbnailer for $path ($mime)") }
+    let dir = private_thumbnail_dir_in(env, linux_temp_dir()?, linux_uid()?)?
+    let pid = linux_pid()?
+    let out = unix_join(dir, "thumbnail-$pid-$seq.png")
+    let abs = match linux_absolute([path.clone()])?[0] {
+        .Ok(a) => a.clone()
+        .Err(e) => fail .Said(e.clone())
+    }
+    let cmd = expand_thumbnailer_exec(exec, abs, out, clamped) ?? { fail .Said("an empty thumbnailer command") }
+    ThumbnailPlan { program: cmd.a, args: cmd.b, out_path: move out, side: clamped }
+}
+
+/// Generates a JPEG thumbnail of `path` on Linux: direct image decode first,
+/// then freedesktop.org `.thumbnailer`.
+pub fn linux_thumbnail_jpeg(path: str, side: u64) -> Vec<u8> needs { Core } fails { Failure } {
+    let direct: Option<Vec<u8>> = try {
+        .Some(Core.ask(.Linux { ask: .DecodeJpeg { path: path.clone(), side } })?)
+    } catch {
+        Failure.Said(_) => .None
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+    if direct is .Some(bytes) { return move bytes }
+    let env = read_linux_env()?
+    let db = load_mime_db(env)?
+    let plan = linux_thumbnail_plan_in(env, db, path, side, linux_next_seq()?)?
+    Core.ask(.Linux { ask: .RunThumbnailer {
+        program: plan.program, args: plan.args, out_path: plan.out_path, side: plan.side, jpeg: true, source: path.clone()
+    } })?
+}
+
+/// Draws a window grid/preview picture for `path` on Linux, posting the RGBA
+/// frame directly on the bridge reply channel.
+pub fn linux_window_picture(path: str, edge: u64, env: LinuxEnv, db: MimeDb, seq: u64) needs { Core } fails { Failure } {
+    let need_thumb: Option<u64> = linux_read(.TryWindowPicture { path: path.clone(), edge })?
+    let .Some(clamped) = need_thumb else { return }
+    try {
+        let plan = linux_thumbnail_plan_in(env, db, path, clamped, seq)?
+        let _ = Core.ask(.Linux { ask: .RunThumbnailer {
+            program: plan.program, args: plan.args, out_path: plan.out_path, side: plan.side, jpeg: false, source: path.clone()
+        } })?
+    } catch {
+        Failure.Said(_) => {
+            let _ = Core.ask(.Linux { ask: .PostEmptyPicture })?
+        }
+        Failure.Cancelled => fail Failure.Cancelled
+    }
+}

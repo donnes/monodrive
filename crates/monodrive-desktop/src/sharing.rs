@@ -1,17 +1,18 @@
 //! Sharing files through the platform: macOS's share menu, AirDrop's window,
-//! who this Mac sends as and who can find it, plus the native file/folder
-//! chooser used by LocalSend and AirDrop.
+//! and native file chooser. Linux chooser logic lives in Blood (`app/core_linux_platform.blood`).
 
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-
-#[cfg_attr(target_os = "macos", path = "sharing/macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "sharing/linux.rs")]
+#[cfg(target_os = "macos")]
+#[path = "sharing/macos.rs"]
 mod platform;
 
+#[cfg(target_os = "macos")]
 pub(crate) use platform::{choose_paths, open_airdrop_settings, read_airdrop, send_airdrop, share};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+use serde::Serialize;
+use std::path::PathBuf;
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) enum Discoverable {
     NoOne,
     ContactsOnly,
@@ -20,5 +21,9 @@ pub(crate) enum Discoverable {
 
 #[derive(Serialize)]
 pub(crate) enum Event {
+    #[cfg(target_os = "macos")]
+    PickLocalSend { paths: Vec<PathBuf> },
+    #[cfg(not(target_os = "macos"))]
+    #[expect(dead_code)]
     PickLocalSend { paths: Vec<PathBuf> },
 }

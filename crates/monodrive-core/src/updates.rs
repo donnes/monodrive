@@ -14,6 +14,16 @@ pub use platform::install;
 pub use platform::install_downloaded;
 #[cfg(windows)]
 pub use platform::install_self;
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub fn put_in_place_for_test(
+    tarball: &Path,
+    published: &str,
+    version: &str,
+    app: &Path,
+) -> Result<(), String> {
+    let version = Version::parse(version).map_err(|e| e.to_string())?;
+    platform::put_in_place(tarball, published, &version, app)
+}
 pub use platform::{installed_app, restart_into};
 #[cfg(feature = "rules")]
 use semver::Version;

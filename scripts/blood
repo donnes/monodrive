@@ -75,13 +75,20 @@ case "$verb" in
     cargo build --locked -p monodrive-desktop --target-dir "$root/target" ${flags[@]+"${flags[@]}"} ;;
 esac
 if [[ $verb == test ]]; then
-  # The Rust MCP server, search language and operation owner, which Blood's
-  # are compared with.
-  cargo build --locked -p monodrive-core --example mcp_over --example search_over --example owner_over --example localsend_over --features test-support --target-dir "$root/target" ${flags[@]+"${flags[@]}"}
+  # The Rust MCP server, search language, operation owner and Linux desktop
+  # integration, which Blood's are compared with.
+  examples=(--example mcp_over --example search_over --example owner_over --example localsend_over)
+  if [[ $host == linux-* ]]; then
+    examples+=(--example linux_over)
+  fi
+  cargo build --locked -p monodrive-core "${examples[@]}" --features test-support --target-dir "$root/target" ${flags[@]+"${flags[@]}"}
   export MONODRIVE_MCP_OVER=$MONODRIVE_LIB/examples/mcp_over
   export MONODRIVE_SEARCH_OVER=$MONODRIVE_LIB/examples/search_over
   export MONODRIVE_OWNER_OVER=$MONODRIVE_LIB/examples/owner_over
   export MONODRIVE_LOCALSEND_OVER=$MONODRIVE_LIB/examples/localsend_over
+  if [[ $host == linux-* ]]; then
+    export MONODRIVE_LINUX_OVER=$MONODRIVE_LIB/examples/linux_over
+  fi
   scripts/blood-tools/test-ssh "$build/test-ssh"
   export MONODRIVE_SSH_CONFIG=$build/test-ssh/config
 fi

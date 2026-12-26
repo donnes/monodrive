@@ -3,8 +3,12 @@
 //! payloads/POSTs and onboarding rules live in Blood.
 
 use super::{Answer, Run, absolute, json};
-use crate::{platform, settings};
-use monodrive_core::{apps, support_dir, updates, usage};
+#[cfg(target_os = "macos")]
+use crate::platform;
+use crate::settings;
+#[cfg(target_os = "macos")]
+use monodrive_core::updates;
+use monodrive_core::{support_dir, usage};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -16,29 +20,25 @@ pub(super) enum Ask {
         icon: Option<String>,
         startup: bool,
     },
-    HasApp {
-        bundle_id: String,
-    },
-    TakesWindowRules,
-    FloatWindows {
-        class: String,
-        float: bool,
-    },
     ImportBackground {
         source: PathBuf,
         dir: PathBuf,
     },
     NewUsageId,
+    #[cfg(target_os = "macos")]
     InstalledApp,
+    #[cfg(target_os = "macos")]
     InstallUpdate {
         file: PathBuf,
         published: String,
         version: String,
         app: PathBuf,
     },
+    #[cfg(target_os = "macos")]
     Relaunch {
         path: Option<PathBuf>,
     },
+    #[cfg(target_os = "macos")]
     OpenUrl {
         url: String,
     },
@@ -50,7 +50,6 @@ pub(super) enum Ask {
     },
     StartIndex,
     IndexStatus,
-    Omarchy,
 }
 
 #[derive(Serialize)]
@@ -63,16 +62,6 @@ struct BuildInfo {
     os_version: String,
     arch: &'static str,
     exe: String,
-}
-
-#[derive(Serialize)]
-struct OmarchyInfo {
-    #[cfg(target_os = "linux")]
-    colors: Option<monodrive_core::omarchy::Colors>,
-    #[cfg(not(target_os = "linux"))]
-    colors: Option<()>,
-    corners: Option<u32>,
-    font: Option<String>,
 }
 
 impl Ask {
@@ -120,34 +109,16 @@ impl Ask {
                 let _ = (icon, startup);
                 json(&true)
             }
-            Self::HasApp { bundle_id } => json(&apps::with_bundle_id(&bundle_id).is_some()),
-            Self::TakesWindowRules => {
-                #[cfg(target_os = "linux")]
-                {
-                    json(&monodrive_core::hyprland::takes_window_rules())
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    json(&false)
-                }
-            }
-            Self::FloatWindows { class, float } => {
-                #[cfg(target_os = "linux")]
-                if let Err(error) = monodrive_core::hyprland::float_windows(&class, float) {
-                    eprintln!("monodrive: Hyprland didn't take the window rule: {error}");
-                }
-                #[cfg(not(target_os = "linux"))]
-                let _ = (class, float);
-                json(&true)
-            }
             Self::ImportBackground { source, dir } => {
                 let path = settings::import_image(absolute(&source)?, absolute(&dir)?)?;
                 json(&path.to_string_lossy().into_owned())
             }
             Self::NewUsageId => json(&usage::new_id()),
+            #[cfg(target_os = "macos")]
             Self::InstalledApp => {
                 json(&updates::installed_app().map(|p| p.to_string_lossy().into_owned()))
             }
+            #[cfg(target_os = "macos")]
             Self::InstallUpdate {
                 file,
                 published,
@@ -158,10 +129,12 @@ impl Ask {
                 updates::install_downloaded(&file, &published, &version, &app)?;
                 json(&restart.map(|p| p.to_string_lossy().into_owned()))
             }
+            #[cfg(target_os = "macos")]
             Self::Relaunch { path } => {
                 platform::relaunch(path.as_deref())?;
                 json(&true)
             }
+            #[cfg(target_os = "macos")]
             Self::OpenUrl { url } => {
                 platform::open_url(&url)?;
                 json(&true)
@@ -178,24 +151,6 @@ impl Ask {
                 json(&true)
             }
             Self::IndexStatus => json(&run.desk.gate.status()),
-            Self::Omarchy => {
-                #[cfg(target_os = "linux")]
-                {
-                    json(&OmarchyInfo {
-                        colors: monodrive_core::omarchy::colors(),
-                        corners: monodrive_core::omarchy::corners(),
-                        font: monodrive_core::omarchy::font(),
-                    })
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    json(&OmarchyInfo {
-                        colors: None,
-                        corners: None,
-                        font: None,
-                    })
-                }
-            }
         }
     }
 }

@@ -1,9 +1,14 @@
 //! Linux's side of `disk`: the freedesktop.org Trash, `renameat2`, copies
 //! through `FICLONE` and `copy_file_range`, `flock` and inotify.
 
-use super::{Lock, Meter, c_path, id, numbered_name};
+#[cfg(feature = "rules")]
+use super::numbered_name;
+use super::{Lock, Meter, c_path, id};
+#[cfg(feature = "rules")]
 use std::collections::HashMap;
-use std::ffi::{CString, OsStr, OsString};
+#[cfg(feature = "rules")]
+use std::ffi::OsString;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -13,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 /// `~/.config/user-dirs.dirs`, as `xdg-user-dirs` writes it.
+#[cfg(feature = "rules")]
 pub fn user_dirs(home: &Path) -> HashMap<String, PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -41,6 +47,7 @@ pub fn user_dirs(home: &Path) -> HashMap<String, PathBuf> {
 /// Moves `path` into the Trash the freedesktop.org Trash specification gives
 /// its filesystem, writing the `.trashinfo` file managers read for Put Back
 /// first, as the specification asks.
+#[cfg(feature = "rules")]
 pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
     let fail = |e: io::Error| format!("{}: {e}", path.display());
     let path = std::path::absolute(path).map_err(fail)?;
@@ -115,6 +122,7 @@ pub(super) fn trash(path: &Path) -> Result<PathBuf, String> {
 
 /// Refuses a Trash folder that's a link or someone else's, which would
 /// hand what's trashed to whoever made it.
+#[cfg(feature = "rules")]
 fn owned_folder(dir: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // SAFETY: getuid has no preconditions.
@@ -129,6 +137,7 @@ fn owned_folder(dir: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "rules")]
 struct TrashDir {
     root: PathBuf,
     /// The top of the filesystem a Trash there records paths under, or
@@ -154,6 +163,7 @@ pub fn home_trash() -> Option<PathBuf> {
 /// The Trashes at the top of a filesystem mounted at `top` that hold the
 /// user's items: the shared `.Trash/<uid>` and `.Trash-<uid>`, each its
 /// `files`.
+#[cfg(feature = "rules")]
 pub(super) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
     // SAFETY: getuid has no preconditions.
     let uid = unsafe { libc::getuid() }.to_string();
@@ -169,6 +179,7 @@ pub(super) fn volume_trashes(top: &Path) -> Vec<PathBuf> {
 
 /// The `.trashinfo` the specification keeps beside an item in a Trash's
 /// `files`, for an item at `landed`.
+#[cfg(feature = "rules")]
 fn trash_info(landed: &Path) -> Option<PathBuf> {
     let files = landed.parent()?;
     let mut name = landed.file_name()?.to_os_string();
@@ -179,12 +190,14 @@ fn trash_info(landed: &Path) -> Option<PathBuf> {
 
 /// Removes the `.trashinfo` of an item that left the Trash at `landed`:
 /// erased, put back or undone.
+#[cfg(feature = "rules")]
 pub fn forget_trashed(landed: &Path) {
     if let Some(info) = trash_info(landed) {
         remove_record(&info);
     }
 }
 
+#[cfg(feature = "rules")]
 #[expect(
     clippy::disallowed_methods,
     reason = "a .trashinfo record, never the user's file"
@@ -197,6 +210,7 @@ fn remove_record(info: &Path) {
 
 /// The Trash for an item on the filesystem `dev`: the home Trash when it's
 /// on the same one, else one at the top of the item's filesystem.
+#[cfg(feature = "rules")]
 fn trash_for(path: &Path, dev: u64) -> Option<TrashDir> {
     let home = home_trash_root()?;
     let home_dev = home
@@ -227,6 +241,7 @@ fn trash_for(path: &Path, dev: u64) -> Option<TrashDir> {
 }
 
 /// The highest folder above `path` still on the filesystem `dev`.
+#[cfg(feature = "rules")]
 fn mount_top(path: &Path, dev: u64) -> Option<PathBuf> {
     path.ancestors()
         .skip(1)
@@ -237,6 +252,7 @@ fn mount_top(path: &Path, dev: u64) -> Option<PathBuf> {
 
 /// Percent-encodes a path as the Trash specification's `Path` key and
 /// `file:` URIs ask, keeping the slashes.
+#[cfg(feature = "rules")]
 pub(crate) fn percent_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -250,6 +266,7 @@ pub(crate) fn percent_encode(bytes: &[u8]) -> String {
 }
 
 /// Now in local time, as the specification's `DeletionDate` asks.
+#[cfg(feature = "rules")]
 fn deletion_date() -> String {
     // SAFETY: time and localtime_r write only into what they're given.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -268,6 +285,7 @@ fn deletion_date() -> String {
     )
 }
 
+#[cfg(feature = "rules")]
 pub(super) fn find_in_trash(
     id: super::FileId,
     original: &Path,

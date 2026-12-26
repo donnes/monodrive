@@ -359,6 +359,7 @@ impl Session {
 
     #[cfg(feature = "rules")]
     /// Ejects the volume mounted at `mount` for this session's agent.
+    #[cfg(feature = "rules")]
     pub fn eject(&mut self, mount: &Path) -> Result<String, ToolError> {
         let origin = self.origin();
         Ok(self.ops.eject(mount, &origin)?)

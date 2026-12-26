@@ -18,6 +18,7 @@ test "a lane answers in order beside the window, tells every window what they al
             saves: requests.sink(), changes: waiting.sink(), previews: waiting.sink(), sizes: waiting.sink(), updates: requests.sink(), launcher: waiting.sink()
             localsend: ls_ch.sink()
             edits: waiting.sink(), edit_renders: waiting.sink(), media: waiting.sink()
+            icons: waiting.sink(), pictures: waiting.sink()
         }
         let memory = std.sync.Mutex.new(LaneMemory {})
         defer { let _ = std.sync.Mutex.into_inner(move memory) }
@@ -26,7 +27,7 @@ test "a lane answers in order beside the window, tells every window what they al
             for id in 7u64..10 {
                 assert lanes.send(Request { id, task: .Pages { task: .WorktreeStatus { path: "$dir/$id" } } })
             }
-            assert lanes.send(Request { id: 10, task: .Picture { path: dir.clone(), edge: 0 } })
+            assert lanes.send(Request { id: 10, task: .PdfPage { path: dir.clone(), page: 0, edge: 0 } })
             assert lanes.send(Request { id: 11, task: .Onboarding { task: .IndexStatus } })
             assert lanes.send(Request { id: 12, task: .Updates { task: .Check { channel: "stable" } } })
             assert lanes.send(Request { id: 13, task: .Disconnect { source: "box" } })
@@ -77,6 +78,7 @@ test "a folder is listed while a search, a server, a share and the sidebar are s
             saves: stuck.sink(), changes: stuck.sink(), previews: stuck.sink(), sizes: stuck.sink(), updates: stuck.sink(), launcher: stuck.sink()
             localsend: ls_ch.sink()
             edits: stuck.sink(), edit_renders: stuck.sink(), media: stuck.sink()
+            icons: stuck.sink(), pictures: stuck.sink()
         }
         let b = browser(1, dir, dir, Settings {})
         b.side.locations = [SidePlace { id: "nas", kind: .Drive, name: "NAS", own: "NAS", path: "/net/nas", network: true }]

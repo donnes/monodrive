@@ -1,0 +1,352 @@
+namespace monodrive.core
+
+/// Cached freedesktop.org icon theme index (`icon_name -> file_path`).
+pub struct IconThemes {
+    icons: Map<str, str>
+}
+
+/// Persistent per-lane cache for Linux icon lookups (loaded once per app run).
+pub struct LinuxIconCache {
+    themes: IconThemes
+    mime: MimeDb
+    specials: Vec<Pair<str, str>>
+}
+
+pub fn desktop_fallback_names() -> Vec<str> {
+    [
+        "application-x-desktop"
+        "application-x-executable"
+        "application-x-generic"
+        "text-x-generic"
+    ]
+}
+
+/// Strips a `.png`, `.svg`, or `.xpm` suffix (case-insensitive) if stem is non-empty.
+pub fn strip_image_extension(name: str) -> Option<str> {
+    let dot = rfind_byte(name, '.') ?? { return .None }
+    if dot == 0 { return .None }
+    let ext = std.text.lower(name[dot + 1..].clone())
+    if ext == "png" || ext == "svg" || ext == "xpm" {
+        .Some(name[..dot].clone())
+    } else {
+        .None
+    }
+}
+
+/// Extracts `[Icons] Theme=...` from a `kdeglobals` file.
+pub fn kde_icon_theme(text: str) -> Option<str> {
+    let in_icons = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            in_icons = line == "[Icons]"
+            continue
+        }
+        if in_icons && line.starts_with("Theme=") {
+            let val = line[6..].trim()
+            if val != "" { return .Some(move val) }
+        }
+    }
+    .None
+}
+
+/// Extracts `gtk-icon-theme-name=...` from a GTK 3 `settings.ini`.
+pub fn gtk_icon_theme(text: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with("gtk-icon-theme-name") {
+            let rest = line[19..].trim_start()
+            if rest.starts_with("=") {
+                return .Some(rest[1..].trim())
+            }
+        }
+    }
+    .None
+}
+
+/// Picks the active icon theme given `$XDG_CURRENT_DESKTOP` and GNOME/KDE/GTK values.
+pub fn pick_icon_theme(
+    current_desktop: Option<str>,
+    gnome: Option<str>,
+    kde: Option<str>,
+    gtk: Option<str>,
+) -> str {
+    let kde_first = false
+    if current_desktop is .Some(d) {
+        for part in d.split(":") { if part == "KDE" { kde_first = true; break } }
+    }
+    let order: Vec<Option<str>> = if kde_first {
+        [kde.clone(), gnome.clone(), gtk.clone()]
+    } else {
+        [gnome.clone(), kde.clone(), gtk.clone()]
+    }
+    for cand in order {
+        if cand is .Some(t) && t != "" { return t.clone() }
+    }
+    "Adwaita"
+}
+
+/// Icon theme search roots: `~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`.
+pub fn icon_bases(env: LinuxEnv) -> Vec<str> {
+    let bases: Vec<str> = []
+    if env.home is .Some(h) { bases.push(unix_join(h, ".icons")) }
+    let data_home: Option<str> = if env.xdg_data_home is .Some(d) {
+        .Some(d.clone())
+    } else if env.home is .Some(h) {
+        .Some(unix_join(h, ".local/share"))
+    } else { .None }
+    if data_home is .Some(dh) { bases.push(unix_join(dh, "icons")) }
+    let data_dirs = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
+    for part in data_dirs.split(":") { bases.push(unix_join(part, "icons")) }
+    bases
+}
+
+/// Unthemed pixmap search roots.
+pub fn pixmap_dirs(env: LinuxEnv) -> Vec<str> {
+    let dirs: Vec<str> = []
+    let data_home: Option<str> = if env.xdg_data_home is .Some(d) {
+        .Some(d.clone())
+    } else if env.home is .Some(h) {
+        .Some(unix_join(h, ".local/share"))
+    } else { .None }
+    if data_home is .Some(dh) { dirs.push(unix_join(dh, "pixmaps")) }
+    let data_dirs = if env.xdg_data_dirs is .Some(s) && s != "" { s.clone() } else { "/usr/local/share:/usr/share" }
+    for part in data_dirs.split(":") { dirs.push(unix_join(part, "pixmaps")) }
+    if !dirs.contains("/usr/share/pixmaps") { dirs.push("/usr/share/pixmaps") }
+    dirs
+}
+
+/// Parses `Inherits=...` from an `index.theme` file.
+pub fn parse_theme_inherits(text: str) -> Vec<str> {
+    for line in text.lines() {
+        if line.starts_with("Inherits=") {
+            let out: Vec<str> = []
+            let rest = line[9..].clone()
+            for part in rest.split(",") { out.push(part.trim()) }
+            return out
+        }
+    }
+    []
+}
+
+/// Pixel size hinted by an icon's parent or grandparent folder name (e.g. `48x48`, `32@2x`).
+pub fn icon_folder_size(path: str) -> u64 {
+    let cur = path.clone()
+    for _ in 0..2 {
+        let .Ok(parent) = try std.path.parent(cur) else { break }
+        cur = parent
+        if unix_file_name(cur) is .Some(name) {
+            let cut = name.len()
+            for i in 0..name.len() {
+                let b = name.byte(i)
+                if b == 'x' || b == '@' { cut = i; break }
+            }
+            let parsed: Option<u64> = try std.text.parse_u64(name[..cut].clone())
+            if parsed is .Some(sz) { return sz }
+        }
+    }
+    1u64
+}
+
+priv const SVG_RANK: u64 = 4_294_967_295u64
+
+/// Adds `path` to `found` if it is a non-symbolic `.svg`/`.png` with higher rank.
+priv fn consider_icon_file(path: str, mut found: Map<str, Pair<u64, str>>) {
+    let name = unix_file_name(path) ?? { return }
+    let dot = rfind_byte(name, '.') ?? { return }
+    if dot == 0 { return }
+    let stem = name[..dot].clone()
+    let ext = name[dot + 1..].clone()
+    if stem.ends_with("-symbolic") { return }
+    let rank = if ext == "svg" { SVG_RANK } else if ext == "png" { icon_folder_size(path) } else { return }
+    let better = match found.lookup(stem) {
+        .Some(kept) => rank > kept.a
+        .None => true
+    }
+    if better { found.insert(move stem, Pair { a: rank, b: path.clone() }) }
+}
+
+/// Resolves the chosen icon theme name from gsettings, KDE config, and GTK config.
+pub fn chosen_icon_theme(env: LinuxEnv, allow_gsettings: bool) -> str needs { Core } fails { Failure } {
+    let gnome: Option<str> = if allow_gsettings {
+        let out = linux_run("gsettings", ["get", "org.gnome.desktop.interface", "icon-theme"], .None, false)?
+        if out.ok {
+            let raw = out.stdout.trim()
+            let s = 0u64
+            let e = raw.len()
+            while s < e && raw.byte(s) == '\'' { s += 1 }
+            while e > s && raw.byte(e - 1) == '\'' { e -= 1 }
+            .Some(raw[s..e].clone())
+        } else { .None }
+    } else { .None }
+
+    let kde_paths: Vec<str> = []
+    let gtk_path: Option<str> = .None
+    if env.home is .Some(home) {
+        let cfg_home = if env.xdg_config_home is .Some(d) { d.clone() } else { unix_join(home, ".config") }
+        kde_paths.push(unix_join(cfg_home, "kdeglobals"))
+        let cfg_dirs = if env.xdg_config_dirs is .Some(s) && s != "" { s.clone() } else { "/etc/xdg" }
+        for d in cfg_dirs.split(":") { kde_paths.push(unix_join(d, "kdeglobals")) }
+        gtk_path = .Some(unix_join(home, ".config/gtk-3.0/settings.ini"))
+    }
+    let ask_paths: Vec<str> = kde_paths.clone()
+    if gtk_path is .Some(gp) { ask_paths.push(gp.clone()) }
+    let read = if ask_paths.is_empty() { [] } else { texts(ask_paths)? }
+    let kde: Option<str> = .None
+    for i in 0..kde_paths.len() {
+        if read[i] is .Some(text) {
+            if kde_icon_theme(text) is .Some(t) { kde = .Some(move t); break }
+        }
+    }
+    let gtk: Option<str> = if gtk_path.is_some() && read[kde_paths.len()] is .Some(text) {
+        gtk_icon_theme(text)
+    } else { .None }
+    pick_icon_theme(env.xdg_current_desktop, gnome, kde, gtk)
+}
+
+/// Builds the full `IconThemes` table for `chosen` across `bases` and `pixmaps`.
+pub fn load_icon_themes_in(bases: Vec<str>, pixmaps: Vec<str>, chosen: str) -> IconThemes needs { Core } fails { Failure } {
+    let order: Vec<str> = []
+    let queue: Vec<str> = [chosen.clone()]
+    while !queue.is_empty() {
+        let theme = queue.pop() ?? break
+        if order.contains(theme) { continue }
+        let idx_paths: Vec<str> = []
+        for b in bases { idx_paths.push(unix_join(unix_join(b, theme), "index.theme")) }
+        let idx_texts = texts(idx_paths)?
+        let inherits: Vec<str> = []
+        for raw in idx_texts {
+            if raw is .Some(t) { inherits = parse_theme_inherits(t); break }
+        }
+        order.push(move theme)
+        let i = inherits.len()
+        while i > 0 {
+            i -= 1
+            queue.push(inherits[i].clone())
+        }
+    }
+    for fb in ["Adwaita", "hicolor"] {
+        if !order.contains(fb) { order.push(fb.clone()) }
+    }
+
+    // Walk all (theme x base) roots in ONE batched bridge call!
+    let theme_roots: Vec<str> = []
+    for theme in order {
+        for base in bases { theme_roots.push(unix_join(base, theme)) }
+    }
+    let walked_themes = linux_walk_files(theme_roots, ["svg", "png"], .Some(3), ["symbolic"], true)?
+
+    // Walk all unthemed dirs (bases + pixmaps) in ONE batched bridge call!
+    let unthemed_roots: Vec<str> = bases.clone()
+    for p in pixmaps { unthemed_roots.push(p.clone()) }
+    let walked_unthemed = linux_walk_files(unthemed_roots, ["svg", "png"], .Some(0), [], true)?
+
+    let icons: Map<str, str> = Map.new()
+    let nb = bases.len()
+    for t in 0..order.len() {
+        let found: Map<str, Pair<u64, str>> = Map.new()
+        for b in 0..nb {
+            for path in walked_themes[t * nb + b] {
+                consider_icon_file(path, mut found)
+            }
+        }
+        found.for_each { name, pair =>
+            if !icons.contains(name) { icons.insert(name.clone(), pair.b.clone()) }
+        }
+    }
+
+    let unthemed: Map<str, Pair<u64, str>> = Map.new()
+    for list in walked_unthemed {
+        for path in list { consider_icon_file(path, mut unthemed) }
+    }
+    unthemed.for_each { name, pair =>
+        if !icons.contains(name) { icons.insert(name.clone(), pair.b.clone()) }
+    }
+    IconThemes { icons: move icons }
+}
+
+/// Resolves an icon name (or absolute image file path) against `themes`.
+pub fn IconThemes.find_named(themes: IconThemes, name: str) -> Option<str> {
+    if themes.icons.lookup(name) is .Some(found) { return .Some(move found) }
+    if strip_image_extension(name) is .Some(stem) {
+        return themes.icons.lookup(stem)
+    }
+    .None
+}
+
+/// Resolves an icon name, checking `is_file` on disk when `name` is an absolute path.
+pub fn IconThemes.find(themes: IconThemes, name: str) -> Option<str> needs { Core } fails { Failure } {
+    if name.starts_with("/") {
+        let st = linux_stat([name.clone()])?[0]
+        return if st is .Ok(m) && m.is_file { .Some(name.clone()) } else { .None }
+    }
+    themes.find_named(name)
+}
+
+/// Builds the list of special user folders and their themed icon names.
+pub fn linux_special_folders(env: LinuxEnv) -> Vec<Pair<str, str>> needs { Core } fails { Failure } {
+    let .Some(home) = env.home else { return [] }
+    let dirs = linux_user_dirs_in(env, home)?
+    let by_key: Map<str, str> = Map.new()
+    for pair in dirs { by_key.insert(pair.a.clone(), pair.b.clone()) }
+    [
+        Pair { a: home.clone(), b: "user-home" }
+        Pair { a: by_key.lookup("DESKTOP") ?? unix_join(home, "Desktop"), b: "user-desktop" }
+        Pair { a: by_key.lookup("DOCUMENTS") ?? unix_join(home, "Documents"), b: "folder-documents" }
+        Pair { a: by_key.lookup("DOWNLOAD") ?? unix_join(home, "Downloads"), b: "folder-download" }
+        Pair { a: by_key.lookup("MUSIC") ?? unix_join(home, "Music"), b: "folder-music" }
+        Pair { a: by_key.lookup("PICTURES") ?? unix_join(home, "Pictures"), b: "folder-pictures" }
+        Pair { a: by_key.lookup("VIDEOS") ?? unix_join(home, "Videos"), b: "folder-videos" }
+        Pair { a: by_key.lookup("TEMPLATES") ?? unix_join(home, "Templates"), b: "folder-templates" }
+        Pair { a: by_key.lookup("PUBLICSHARE") ?? unix_join(home, "Public"), b: "folder-publicshare" }
+    ]
+}
+
+/// Loads all caches needed by the Linux icon lane once.
+pub fn load_linux_icon_cache(env: LinuxEnv, allow_gsettings: bool) -> LinuxIconCache needs { Core } fails { Failure } {
+    let chosen = chosen_icon_theme(env, allow_gsettings)?
+    let themes = load_icon_themes_in(icon_bases(env), pixmap_dirs(env), chosen)?
+    let mime = load_mime_db(env)?
+    let specials = linux_special_folders(env)?
+    LinuxIconCache { themes: move themes, mime: move mime, specials: move specials }
+}
+
+/// Icon names for a concrete filesystem path (folder, `.desktop` file, or regular file).
+pub fn path_icon_names_with(path: str, mime: MimeDb, specials: Vec<Pair<str, str>>) -> Vec<str> needs { Core } fails { Failure } {
+    let st = linux_stat([path.clone()])?[0]
+    let .Ok(meta) = st else { return ["text-x-generic"] }
+    if !meta.is_dir {
+        if meta.is_file && unix_extension(path) == .Some("desktop") {
+            let names: Vec<str> = []
+            if linux_desktop_icon(path)? is .Some(icon) { names.push(move icon) }
+            for fb in desktop_fallback_names() { names.push(fb.clone()) }
+            return names
+        }
+        return mime.icon_names(path)
+    }
+    let names: Vec<str> = []
+    for sp in specials {
+        if sp.a == path { names.push(sp.b.clone()); break }
+    }
+    names.push("folder")
+    names
+}
+
+/// Candidate image files (in fallback order) for an `IconArt` request.
+pub fn resolve_icon_art(art: monodrive.IconArt, cache: LinuxIconCache) -> Vec<str> needs { Core } fails { Failure } {
+    let names: Vec<str> = match art {
+        .Type { ext } if ext == "desktop" => desktop_fallback_names()
+        .Type { ext } => cache.mime.icon_names("file.$ext")
+        .Folder => ["folder"]
+        .Path { path } => path_icon_names_with(path, cache.mime, cache.specials)?
+    }
+    let files: Vec<str> = []
+    for name in names {
+        if cache.themes.find(name)? is .Some(file) { files.push(move file) }
+    }
+    files
+}
+
+/// Renders the first decodable icon file in `paths` and posts it as `Event::Picture`.
+pub fn render_icon_files(paths: Vec<str>, pixels: u64) needs { Core } fails { Failure } {
+    let _ = Core.ask(.Linux { ask: .RenderIconFiles { paths: paths.clone(), pixels } })?
+}

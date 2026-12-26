@@ -215,6 +215,7 @@ fn App.apply(mut app: App, move reply: Reply) {
                 if !app.waiting {
                     let _ = app.windows[0].send(.Usage { task: .Launch })
                 }
+                if std.os.target() is .Linux && !app.waiting { let _ = app.windows[0].send(.LinuxSync) }
             }
             .Onboarding { event: .Launch { due, granted, app_path, bare, .. } } => {
                 app.onboarding.granted = granted
@@ -231,6 +232,9 @@ fn App.apply(mut app: App, move reply: Reply) {
             }
             .OmarchyChanged => {
                 if !app.windows.is_empty() { let _ = app.windows[0].send(.SettingsOp { op: .ReadOmarchy }) }
+            }
+            .PortalAsk { raw } => {
+                if !app.windows.is_empty() { let _ = app.windows[0].send(.DecodePicker { raw: move raw }) }
             }
             .Picker { dialog } => {
                 let path = dialog.folder.clone().unwrap_or(app.windows[0].home.clone())
@@ -1002,12 +1006,15 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     let for_edits = std.sync.Channel.unbounded<Request>()
     let for_edit_renders = std.sync.Channel.unbounded<Request>()
     let for_media = std.sync.Channel.unbounded<Request>()
+    let for_icons = std.sync.Channel.unbounded<Request>()
+    let for_pictures = std.sync.Channel.unbounded<Request>()
     let lanes = Lanes {
         desk, analysis: for_analysis.sink(), scans: for_scans.sink(), names: for_names.sink(), plans: for_plans.sink(), folders: for_folders.sink()
         shares: for_shares.sink(), places: for_places.sink(), searches: for_searches.sink(), servers: for_servers.sink(), clouds: for_clouds.sink()
         saves: for_saves.sink(), changes: for_changes.sink(), previews: for_previews.sink(), sizes: for_sizes.sink(), updates: for_updates.sink(), launcher: for_launcher.sink()
         localsend: for_localsend.sink()
         edits: for_edits.sink(), edit_renders: for_edit_renders.sink(), media: for_media.sink()
+        icons: for_icons.sink(), pictures: for_pictures.sink()
     }
     let memory = std.sync.Mutex.new(LaneMemory {})
     scope {
@@ -1032,6 +1039,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         let edits = fork { work_lane(desk, memory, for_edits, replies) }
         let edit_renders = fork { work_lane(desk, memory, for_edit_renders, replies) }
         let media = fork { work_media_lane(desk, for_media, replies) }
+        let icons = fork { work_icons_lane(desk, for_icons) }
+        let pictures = fork { work_pictures_lane(desk, for_pictures) }
         let status = show_windows(folder, chooser, mut desktop, lanes, replies)
         let _ = lanes.localsend.try_send(.Shutdown)
         lanes.close()
@@ -1059,6 +1068,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
         launcher.join_ok()
         edits.join_ok()
         edit_renders.join_ok()
+        icons.join_ok()
+        pictures.join_ok()
     }
     let _ = std.sync.Mutex.into_inner(move memory)
     std.sync.Channel.release(move for_analysis)
@@ -1081,6 +1092,8 @@ fn run_window(move folder: str, chooser: bool) -> u8 needs { Native, core.Calls,
     std.sync.Channel.release(move for_edits)
     std.sync.Channel.release(move for_edit_renders)
     std.sync.Channel.release(move for_media)
+    std.sync.Channel.release(move for_icons)
+    std.sync.Channel.release(move for_pictures)
     std.sync.Channel.release(move replies)
     0
 }

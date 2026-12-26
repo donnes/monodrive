@@ -4,7 +4,7 @@ namespace monodrive.owner
 /// of to confirm.
 fn preview_batch(paths: Vec<str>, rule: Rule) -> Vec<NameRow> needs { monodrive.core.Core } fails { monodrive.core.Failure } {
     let rows = try { name_plan(paths, rule)? } catch { Refused { why } => fail monodrive.core.Failure.Said(why) }
-    monodrive.core.hold_rename(paths, rule, fingerprint(rows))?
+    monodrive.core.hold(.RenameMany { paths: paths.clone(), rule: rule.clone(), preview: .Some(fingerprint(rows)), skip_problems: false })?
     rows
 }
 

@@ -2,6 +2,7 @@
 //! Finder's from `NSWorkspace` on macOS, the desktop's icon theme on Linux.
 
 use crate::details::Picture;
+#[cfg(target_os = "macos")]
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -12,6 +13,7 @@ mod platform;
 /// Largest rasterized icon side in device pixels (160 pt at 3x is 480 px).
 const MAX_ICON_EDGE: u32 = 1_024;
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) enum Art {
     /// Every file with this lowercase extension; empty for none.
@@ -22,9 +24,18 @@ pub(crate) enum Art {
     Folder,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn render(art: &Art, pixels: u32) -> Option<Picture> {
     let pixels = pixels.clamp(1, MAX_ICON_EDGE);
     platform::draw_art(art, pixels)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn draw_files(paths: &[PathBuf], pixels: u32) -> Option<Picture> {
+    let pixels = pixels.clamp(1, MAX_ICON_EDGE);
+    paths
+        .iter()
+        .find_map(|file| platform::draw_file(file, pixels))
 }
 
 /// Converts premultiplied RGBA8 pixels in place into straight-alpha sRGB RGBA8

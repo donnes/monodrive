@@ -792,7 +792,7 @@ pub fn worktree_removal(repo: str, path: str) -> Removal needs { Core } fails { 
     let p1 = parent_dir(removal.registration)
     let p2 = parent_dir(p1)
     let common = if p1 != removal.registration && p2 != p1 && p2.starts_with("/") { p2 } else { repo.clone() }
-    hold_removal(common, removal.worktree.path.clone(), removal.risk.clone(), removal.folder.is_some())?
+    hold(.RemoveWorktree { repo: common.clone(), path: removal.worktree.path.clone(), confirmed: removal.risk.clone(), with_folder: removal.folder.is_some() })?
     removal
 }
 

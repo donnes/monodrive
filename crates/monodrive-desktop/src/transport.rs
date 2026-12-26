@@ -72,6 +72,7 @@ impl Queue {
 
 struct Desktop {
     pictures: Queue,
+    #[cfg(target_os = "macos")]
     icons: Queue,
     replies: mpsc::Receiver<Vec<u8>>,
     pending: Option<Vec<u8>>,
@@ -99,8 +100,9 @@ impl Desktop {
             window.clone(),
         ));
         Ok(Self {
-            pictures: Queue::open("pictures", sender.clone())?,
-            icons: Queue::open("icons", sender)?,
+            #[cfg(target_os = "macos")]
+            icons: Queue::open("icons", sender.clone())?,
+            pictures: Queue::open("pictures", sender)?,
             replies,
             pending: None,
             window,
@@ -117,6 +119,7 @@ impl Desktop {
             return true;
         }
         let queue = match &request.task {
+            #[cfg(target_os = "macos")]
             Task::Icon { .. } => &self.icons,
             _ => &self.pictures,
         };

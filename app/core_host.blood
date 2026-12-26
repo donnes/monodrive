@@ -19,19 +19,12 @@ pub enum HostAsk {
     IsPackage { path: str }
     MeasureFolder { path: str }
     ForgetSizes
-    Handlers { paths: Vec<str> }
     Open { path: str }
-    OpenWith { paths: Vec<str>, app: str }
-    SetDefault { path: str, app: str }
     Reveal { path: str }
     Terminal { path: str, terminal: Option<str> }
     Finder { task: monodrive.FinderTask }
     Feedback { task: monodrive.FeedbackTask }
     QuickLook { task: monodrive.QuickLookTask }
-    PickerPending { picker: u64 }
-    SaveFilesTargets { picker: u64, folder: str }
-    AnswerPicker { picker: u64, paths: Vec<str>, filter: u64 }
-    CancelPicker { picker: u64 }
 }
 
 pub fn seed_dev_support() -> str needs { Core } fails { Failure } {
@@ -51,6 +44,7 @@ pub fn start_watches() needs { Core } fails { Failure } {
 }
 
 pub fn reduce_motion() -> bool needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { return linux_reduce_motion()? }
     read(.Host { ask: .ReduceMotion })?
 }
 
@@ -78,31 +72,23 @@ pub fn forget_sizes() needs { Core } fails { Failure } {
     let _: bool = read(.Host { ask: .ForgetSizes })?
 }
 
-pub fn list_handlers(paths: Vec<str>) -> monodrive.Handlers needs { Core } fails { Failure } {
-    read(.Host { ask: .Handlers { paths: paths.clone() } })?
-}
-
 pub fn host_open(path: str) needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { linux_refuse_placeholders([path.clone()])?; linux_open_path(path)?; return }
     let _: bool = read(.Host { ask: .Open { path: path.clone() } })?
 }
 
-pub fn open_with_app(paths: Vec<str>, app: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Host { ask: .OpenWith { paths: paths.clone(), app: app.clone() } })?
-}
-
-pub fn set_default_app(path: str, app: str) needs { Core } fails { Failure } {
-    let _: bool = read(.Host { ask: .SetDefault { path: path.clone(), app: app.clone() } })?
-}
-
 pub fn reveal_path(path: str) needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { linux_reveal(path)?; return }
     let _: bool = read(.Host { ask: .Reveal { path: path.clone() } })?
 }
 
 pub fn open_terminal(path: str, terminal: Option<str>) needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { linux_open_terminal(path, terminal)?; return }
     let _: bool = read(.Host { ask: .Terminal { path: path.clone(), terminal: terminal.clone() } })?
 }
 
 pub fn run_finder(task: monodrive.FinderTask) -> monodrive.FinderStatus needs { Core } fails { Failure } {
+    if std.os.target() is .Linux { return match task { .Status => linux_finder_status()?, .Set { on } => linux_finder_set(on)? } }
     read(.Host { ask: .Finder { task } })?
 }
 
@@ -112,20 +98,4 @@ pub fn run_feedback(task: monodrive.FeedbackTask) needs { Core } fails { Failure
 
 pub fn run_quick_look(task: monodrive.QuickLookTask) needs { Core } fails { Failure } {
     let _: bool = read(.Host { ask: .QuickLook { task: task.clone() } })?
-}
-
-pub fn picker_pending(picker: u64) -> bool needs { Core } fails { Failure } {
-    read(.Host { ask: .PickerPending { picker } })?
-}
-
-pub fn save_files_targets(picker: u64, folder: str) -> Option<Vec<str>> needs { Core } fails { Failure } {
-    read(.Host { ask: .SaveFilesTargets { picker, folder: folder.clone() } })?
-}
-
-pub fn answer_picker(picker: u64, paths: Vec<str>, filter: u64) needs { Core } fails { Failure } {
-    let _: bool = read(.Host { ask: .AnswerPicker { picker, paths: paths.clone(), filter } })?
-}
-
-pub fn cancel_picker(picker: u64) needs { Core } fails { Failure } {
-    let _: bool = read(.Host { ask: .CancelPicker { picker } })?
 }

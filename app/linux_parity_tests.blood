@@ -1,0 +1,656 @@
+namespace monodrive
+
+priv fn run_linux_over(envs: Vec<str>, args: Vec<str>) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let bin = std.sys.Env.var("MONODRIVE_LINUX_OVER") ?? "linux_over"
+    let cmd = std.sys.command(bin)
+    cmd.env = .Some(envs.clone())
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let out = std.sys.Process.run(cmd)?
+    std.json.Value.parse(out.stdout.trim())?
+}
+
+priv fn parity_sh(dir: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sh = std.sys.command("sh")
+    for arg in ["-ec", "cd \"$$0\"; $script", dir.clone()] { std.sys.arg(mut sh, arg) }
+    std.sys.Process.run(sh)?.stdout
+}
+
+priv fn parity_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+priv fn app_to_json(a: core.App) -> str {
+    std.json.encode(a)
+}
+
+priv fn apps_to_json(list: Vec<core.App>) -> str {
+    std.json.encode(list)
+}
+
+/// Core with LinuxEnv overridden to a test's made-up temp tree. Also isolates
+/// any subprocess invoked through `.Linux { ask: .Run }` with that env so no
+/// test can ever touch the user's real HOME or ~/.config.
+priv layer EnvCore(desk: u64, run: u64, env: core.LinuxEnv, extra: Vec<core.Pair<str, Option<str>>>): core.Core needs { core.Calls } {
+    fn ask(ask: core.Ask) -> Vec<u8> fails { core.Failure } {
+        if ask is .Linux { ask: .Env { keys } } {
+            let out: Vec<Option<str>> = []
+            for k in keys {
+                let matched: Option<Option<str>> = .None
+                for p in extra { if p.a == k { matched = .Some(p.b.clone()); break } }
+                if matched is .Some(v) { out.push(v); continue }
+                let val: Option<str> = match k {
+                    "HOME" => env.home.clone()
+                    "XDG_DATA_HOME" => env.xdg_data_home.clone()
+                    "XDG_DATA_DIRS" => env.xdg_data_dirs.clone()
+                    "XDG_CONFIG_HOME" => env.xdg_config_home.clone()
+                    "XDG_CONFIG_DIRS" => env.xdg_config_dirs.clone()
+                    "XDG_CURRENT_DESKTOP" => env.xdg_current_desktop.clone()
+                    "XDG_RUNTIME_DIR" => env.xdg_runtime_dir.clone()
+                    "PATH" => env.path.clone()
+                    _ => .None
+                }
+                out.push(move val)
+            }
+            return std.bytes.of_str(std.json.encode(out))
+        }
+        if ask is .Linux { ask: .Run { program, args, cwd, detach } } {
+            let env_args: Vec<str> = ["-i"]
+            if env.home is .Some(v) { env_args.push("HOME=$v") }
+            if env.xdg_data_home is .Some(v) { env_args.push("XDG_DATA_HOME=$v") }
+            if env.xdg_data_dirs is .Some(v) { env_args.push("XDG_DATA_DIRS=$v") }
+            if env.xdg_config_home is .Some(v) { env_args.push("XDG_CONFIG_HOME=$v") }
+            if env.xdg_config_dirs is .Some(v) { env_args.push("XDG_CONFIG_DIRS=$v") }
+            if env.xdg_current_desktop is .Some(v) { env_args.push("XDG_CURRENT_DESKTOP=$v") }
+            if env.xdg_runtime_dir is .Some(v) { env_args.push("XDG_RUNTIME_DIR=$v") }
+            env_args.push("PATH=${env.path ?? "/usr/bin:/bin"}")
+            for p in extra { if p.b is .Some(v) { env_args.push("${p.a}=$v") } }
+            env_args.push(program.clone())
+            for a in args { env_args.push(a.clone()) }
+            return core.native(desk, run, .Linux { ask: .Run { program: "/usr/bin/env", args: move env_args, cwd: cwd.clone(), detach } })?
+        }
+        core.native(desk, run, ask)?
+    }
+}
+
+test "Blood and Rust agree on Linux apps, MIME globs, mimeapps.list, user-dirs and desktop entries over odd inputs" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-linux-apps-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let home = "$root/home"
+        let usr = "$root/usr/share"
+        let local = "$root/local/share"
+        let cfg = "$root/config"
+        let etc_xdg = "$root/etc/xdg"
+        let files_dir = "$root/files"
+        for d in [home.clone(), "$usr/mime", "$usr/applications", "$local/mime", "$local/applications", cfg.clone(), etc_xdg.clone(), files_dir.clone()] {
+            std.sys.Fs.make_dir_all(d)?
+        }
+
+        // Made-up shared MIME database with weights, case sensitivity, subclasses, generic icons & XML descriptions.
+        parity_write("$usr/mime/globs2",
+            "# comment\n50:text/plain:*.txt\n50:text/markdown:*.md\n60:text/x-readme:README*:cs\n50:application/x-compressed-tar:*.tar.gz\n50:application/gzip:*.gz\n50:image/png:*.png\n50:text/x-csrc:*.c\n50:text/x-c++src:*.C:cs\n")?
+        parity_write("$usr/mime/subclasses",
+            "text/markdown text/plain\ntext/x-readme text/plain\ntext/x-csrc text/plain\n")?
+        parity_write("$usr/mime/generic-icons",
+            "text/plain:text-x-generic\nimage/png:image-x-generic\n")?
+        parity_write("$usr/mime/text/plain.xml",
+            "<?xml version=\"1.0\"?>\n<mime-type type=\"text/plain\">\n  <comment>Plain text document</comment>\n  <comment xml:lang=\"fr\">Document texte</comment>\n</mime-type>\n")?
+        parity_write("$usr/mime/image/png.xml",
+            "<?xml version=\"1.0\"?>\n<mime-type type=\"image/png\">\n  <comment>PNG &amp; bitmap &lt;image&gt;</comment>\n</mime-type>\n")?
+
+        // Desktop entries: normal, Hidden=true override, NoDisplay=true, StartupWMClass, non-UTF-8 bytes, chmod 000 unreadable.
+        parity_write("$usr/applications/editor.desktop",
+            "[Desktop Entry]\nType=Application\nName=Code Editor\nIcon=code-editor\nExec=/usr/bin/editor %F\nMimeType=text/plain;text/markdown;\nStartupWMClass=CodeEditor\n")?
+        parity_write("$usr/applications/viewer.desktop",
+            "[Desktop Entry]\nType=Application\nName=Pic Viewer 🚀\nIcon=/opt/pic.png\nExec=/usr/bin/viewer %u\nMimeType=image/png;\n")?
+        parity_write("$usr/applications/shadowed.desktop",
+            "[Desktop Entry]\nType=Application\nName=Shadowed App\nExec=/usr/bin/shadow %f\nMimeType=text/plain;\n")?
+        parity_write("$local/applications/shadowed.desktop",
+            "[Desktop Entry]\nType=Application\nHidden=true\n")?
+        parity_write("$usr/applications/hidden-menu.desktop",
+            "[Desktop Entry]\nType=Application\nName=Helper\nNoDisplay=true\nExec=/usr/bin/helper %f\nMimeType=text/plain;\n")?
+        parity_write("$local/applications/sub/nested.desktop",
+            "[Desktop Entry]\nType=Application\nName=Nested Notes\nExec=/usr/bin/nested %f\nMimeType=text/markdown;\n")?
+        // Non-UTF-8 and unreadable desktop files must be ignored cleanly by both Rust and Blood.
+        let _ = parity_sh(root, "printf '[Desktop Entry]\\nType=Application\\nName=Bad\\xff\\xfe\\nMimeType=text/plain;\\n' > local/share/applications/nonutf8.desktop; cp usr/share/applications/editor.desktop local/share/applications/locked.desktop; chmod 000 local/share/applications/locked.desktop")?
+        defer { let _: Option<str> = try parity_sh(root, "chmod 644 local/share/applications/locked.desktop") }
+
+        // Desktop-specific mimeapps.list + user-dirs.dirs with spaces, quotes, emoji & junk.
+        parity_write("$cfg/gnome-mimeapps.list",
+            "[Default Applications]\ntext/markdown=sub-nested.desktop;\n[Removed Associations]\ntext/plain=hidden-menu.desktop;\n")?
+        parity_write("$cfg/mimeapps.list",
+            "[Default Applications]\ntext/plain=editor.desktop;\nimage/png=viewer.desktop;\n")?
+        parity_write("$cfg/user-dirs.dirs",
+            "# comment\nXDG_DESKTOP_DIR=\"$$HOME/Desktop\"\nXDG_DOCUMENTS_DIR=\"$$HOME/My Docs 🚀\"\nXDG_DOWNLOAD_DIR=\"$$HOME\"\nXDG_MUSIC_DIR=\"relative/ignored\"\nXDG_PICTURES_DIR=\"/mnt/pics\"\nBAD_LINE\n")?
+
+        // Sample files including spaces, emoji, quotes, double extensions, case sensitivity, directories.
+        let f_txt = "$files_dir/hello world 🚀.txt"
+        let f_md = "$files_dir/notes.md"
+        let f_readme = "$files_dir/README.txt"
+        let f_targz = "$files_dir/archive.tar.gz"
+        let f_png = "$files_dir/pic \"1\".png"
+        let f_c_lo = "$files_dir/prog.c"
+        let f_c_hi = "$files_dir/prog.C"
+        let f_unknown = "$files_dir/noext"
+        let f_dir = "$files_dir/sub folder"
+        let test_files: Vec<str> = [f_txt.clone(), f_md.clone(), f_readme.clone(), f_targz.clone(), f_png.clone(), f_c_lo.clone(), f_c_hi.clone(), f_unknown.clone(), f_dir.clone()]
+        for p in test_files { if p != f_dir { parity_write(p, "x")? } }
+        std.sys.Fs.make_dir_all(f_dir)?
+        let bundle_ids: Vec<str> = ["editor.desktop", "shadowed.desktop", "sub-nested.desktop", "missing.desktop"]
+        let wm_classes: Vec<str> = ["codeeditor", "CodeEditor", "nope"]
+        let desktop_files: Vec<str> = ["$usr/applications/editor.desktop", "$usr/applications/viewer.desktop", "$local/applications/locked.desktop"]
+        let mimes: Vec<str> = ["text/plain", "text/markdown", "application/x-compressed-tar", "unknown/type"]
+        let globs: Vec<core.Pair<str, str>> = [
+            core.Pair { a: "*.txt", b: "NOTES.TXT" }
+            core.Pair { a: "*.tar.gz", b: "a.tar.gz" }
+            core.Pair { a: "README*", b: "README.md" }
+            core.Pair { a: "a?c[0-9]", b: "axc7" }
+            core.Pair { a: "a?c[!0-9]", b: "axc7" }
+            core.Pair { a: "*.png", b: "pic.jpg" }
+        ]
+        let offered_sets: Vec<Vec<str>> = [[f_txt.clone(), f_md.clone()], [f_txt.clone(), f_png.clone()], []]
+
+        let query_path = "$root/query.json"
+        let q_json = "{\"home\":${std.json.encode(home)},\"files\":${std.json.encode(test_files)},\"bundle_ids\":${std.json.encode(bundle_ids)},\"wm_classes\":${std.json.encode(wm_classes)},\"desktop_files\":${std.json.encode(desktop_files)},\"mimes\":${std.json.encode(mimes)},\"globs\":${std.json.encode(globs)},\"offered_sets\":${std.json.encode(offered_sets)}}"
+        parity_write(query_path, q_json)?
+
+        let envs: Vec<str> = [
+            "HOME=$home"
+            "XDG_DATA_HOME=$local"
+            "XDG_DATA_DIRS=$usr"
+            "XDG_CONFIG_HOME=$cfg"
+            "XDG_CONFIG_DIRS=$etc_xdg"
+            "XDG_CURRENT_DESKTOP=GNOME:Unity"
+            "PATH=/usr/bin:/bin"
+        ]
+        let rust = run_linux_over(envs, ["apps", query_path])?
+
+        let env = core.LinuxEnv {
+            home: .Some(home.clone())
+            xdg_data_home: .Some(local.clone())
+            xdg_data_dirs: .Some(usr.clone())
+            xdg_config_home: .Some(cfg.clone())
+            xdg_config_dirs: .Some(etc_xdg.clone())
+            xdg_current_desktop: .Some("GNOME:Unity")
+            path: .Some("/usr/bin:/bin")
+        }
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { EnvCore(desk, 1, env, []) } {
+            let db = core.load_mime_db(env)?
+
+            let file_rows: Vec<str> = []
+            for p in test_files {
+                let can = core.linux_can_open_in(env, p)?
+                let def = core.linux_default_for_in(env, p)?
+                let icons = db.icon_names(p)
+                let is_dir = p == f_dir
+                let kind = if !is_dir {
+                    if db.mime_by_name(p) is .Some(m) { core.linux_describe_mime(env, m)? ?? "" } else { "" }
+                } else { "" }
+                file_rows.push("{\"path\":${std.json.encode(p)},\"can_open\":${apps_to_json(can)},\"default\":${std.json.encode(def)},\"icon_names\":${std.json.encode(icons)},\"kind_name\":${std.json.encode(kind)}}")
+            }
+            let by_id: Vec<str> = []
+            for id in bundle_ids {
+                let a = core.linux_with_bundle_id_in(env, id)?
+                by_id.push("{\"id\":${std.json.encode(id)},\"app\":${std.json.encode(a)}}")
+            }
+            let by_wm: Vec<str> = []
+            for wm in wm_classes {
+                let a = core.linux_with_wm_class_in(env, wm)?
+                by_wm.push("{\"wm\":${std.json.encode(wm)},\"app\":${std.json.encode(a)}}")
+            }
+            let d_icons: Vec<str> = []
+            for dp in desktop_files {
+                let ic = core.linux_desktop_icon(dp)?
+                d_icons.push("{\"path\":${std.json.encode(dp)},\"icon\":${std.json.encode(ic)}}")
+            }
+            let g_rows: Vec<str> = []
+            for m in mimes {
+                g_rows.push("{\"mime\":${std.json.encode(m)},\"globs\":${std.json.encode(db.globs_for(m))}}")
+            }
+            let n_matches: Vec<bool> = []
+            for p in globs { n_matches.push(core.linux_name_matches(p.a, p.b)) }
+            let off_rows: Vec<str> = []
+            for set in offered_sets {
+                let o = core.offered_apps(set)?
+                off_rows.push("{\"has_default\":${if o.has_default { "true" } else { "false" }},\"apps\":${apps_to_json(o.apps)}}")
+            }
+            let udirs = core.linux_user_dirs_in(env, home)?
+            udirs.sort_by { a, b => a.a.cmp(b.a) }
+
+            let blood_str = "{\"files\":[${std.text.join(file_rows, ",")}],\"by_id\":[${std.text.join(by_id, ",")}],\"by_wm\":[${std.text.join(by_wm, ",")}],\"desktop_icons\":[${std.text.join(d_icons, ",")}],\"globs_for\":[${std.text.join(g_rows, ",")}],\"name_matches\":${std.json.encode(n_matches)},\"offered\":[${std.text.join(off_rows, ",")}],\"user_dirs\":${std.json.encode(udirs)}}"
+            let blood = std.json.Value.parse(blood_str)?
+            let diff = difference(rust, blood, "apps")
+            assert diff == .None
+
+            // Parity check for make_default writing mimeapps.list byte-for-byte.
+            let cfg_r = "$root/cfg_rust"
+            let cfg_b = "$root/cfg_blood"
+            std.sys.Fs.make_dir_all(cfg_r)?
+            std.sys.Fs.make_dir_all(cfg_b)?
+            let initial_ma = "[Default Applications]\ntext/plain=old.desktop;\nimage/png=viewer.desktop;\n\n[Added Associations]\ntext/plain=other.desktop;\n"
+            parity_write("$cfg_r/mimeapps.list", initial_ma)?
+            parity_write("$cfg_b/mimeapps.list", initial_ma)?
+            let envs_r: Vec<str> = [
+                "HOME=$home", "XDG_DATA_HOME=$local", "XDG_DATA_DIRS=$usr",
+                "XDG_CONFIG_HOME=$cfg_r", "XDG_CONFIG_DIRS=$etc_xdg", "PATH=/usr/bin:/bin",
+            ]
+            let r_md = run_linux_over(envs_r, ["make-default", "$usr/applications/editor.desktop", f_txt.clone()])?
+            let env_b = core.LinuxEnv { xdg_config_home: .Some(cfg_b.clone()), xdg_current_desktop: .None, ..env.clone() }
+            provide { EnvCore(desk, 1, env_b, []) } {
+                core.linux_make_default_in(env_b, "$usr/applications/editor.desktop", f_txt)?
+            }
+            let b_ma = std.sys.Fs.read_text("$cfg_b/mimeapps.list")?
+            assert r_md.get_view("ok") is .Some(v) && v.as_bool() == .Some(true)
+            assert r_md.get_view("mimeapps") is .Some(v) && v.as_str() == .Some(b_ma)
+        }
+    }
+}
+
+test "Blood and Rust agree on Linux mountinfo, GVfs, udisks reasons, and made-up sysfs/dev volumes" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-linux-vols-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let home = "$root/home/alice"
+        let mountinfo = "$root/mountinfo"
+        std.sys.Fs.make_dir_all(home)?
+        parity_write(mountinfo, std.text.join([
+            "20 1 0:19 / /proc rw,nosuid - proc proc rw"
+            "21 1 259:2 / / rw,relatime - ext4 /dev/nvme0n1p2 rw"
+            "22 21 8:1 / /media/alice/My\\040Drive\\0111 ro,relatime - vfat /dev/sda1 ro"
+            "23 21 0:42 / /mnt/nas rw - cifs //user:secret@nas.local/media rw"
+            "24 21 259:2 /home /home/alice/Bind rw - btrfs /dev/nvme0n1p2 rw"
+            "25 21 0:50 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw"
+            "26 21 8:17 / /home/alice/Extra rw - ext4 /dev/sdb1 rw"
+            "27 21 0:55 / /tmp rw - tmpfs tmpfs rw"
+        ], "\n"))?
+
+        let gvfs_names: Vec<str> = [
+            "smb-share:server=nas.local,share=media",
+            "smb-share:server=nas.local,share=docs,user=alice",
+            "sftp:host=box.lan,user=me",
+            "dav:host=cloud.example,ssl=true",
+            "mtp:host=Phone",
+            "plain-folder",
+        ]
+        let stderrs: Vec<str> = [
+            "Error creating textual authentication agent: Error opening current controlling terminal\nError unmounting /dev/sda1: GDBus.Error:org.freedesktop.UDisks2.Error.DeviceBusy: Target is busy\n",
+            "umount: /mnt/x: target is busy.\n",
+            "",
+        ]
+        let rust = run_linux_over(["PATH=/usr/bin:/bin"], [
+            "volumes", mountinfo.clone(), home.clone(), std.json.encode(gvfs_names), std.json.encode(stderrs),
+        ])?
+
+        let parsed = core.parse_mountinfo(std.sys.Fs.read_text(mountinfo)?)
+        let m_rows: Vec<str> = []
+        for m in parsed {
+            let real = core.is_real_mount(m)
+            let shown = core.is_shown_mount(m, .Some(home.clone()))
+            m_rows.push("{\"path\":${std.json.encode(m.path)},\"number\":${std.json.encode(m.number)},\"kind\":${std.json.encode(m.kind)},\"source\":${std.json.encode(m.source)},\"read_only\":${if m.read_only { "true" } else { "false" }},\"real\":${if real { "true" } else { "false" }},\"shown\":${if shown { "true" } else { "false" }}}")
+        }
+        let g_out: Vec<Option<str>> = []
+        for n in gvfs_names { g_out.push(core.gvfs_address(n)) }
+        let r_out: Vec<str> = []
+        for s in stderrs { r_out.push(core.udisks_reason(s)) }
+        let blood = std.json.Value.parse("{\"mounts\":[${std.text.join(m_rows, ",")}],\"gvfs\":${std.json.encode(g_out)},\"reasons\":${std.json.encode(r_out)}}")?
+        assert difference(rust, blood, "volumes") == .None
+
+        // Also test full Blood linux_mounted_in against made-up /sys, /dev, and GVfs runtime dir.
+        let fake_sys = "$root/sys"
+        let fake_dev = "$root/dev"
+        let runtime = "$root/run"
+        let mnt_usb = "$home/usb"
+        for d in ["$fake_sys/class/block/sda1", "$fake_sys/class/block/sda", "$fake_sys/dev/block", "$fake_dev/disk/by-uuid", "$fake_dev/disk/by-label", "$runtime/gvfs/smb-share:server=nas.local,share=media", mnt_usb.clone()] {
+            std.sys.Fs.make_dir_all(d)?
+        }
+        parity_write("$fake_dev/sda1", "")?
+        parity_write("$fake_sys/class/block/sda/removable", "1\n")?
+        parity_write("$fake_sys/class/block/sda/dev", "8:0\n")?
+        let _ = parity_sh(root, "ln -s ../../sda1 dev/disk/by-uuid/UUID-USB-1; ln -s ../../sda1 'dev/disk/by-label/USB\\x20Stick'; ln -s ../../class/block/sda1 sys/dev/block/8:1")?
+        let mi2 = "$root/mountinfo2"
+        parity_write(mi2,
+            "21 1 259:2 / / rw - ext4 /dev/nvme0n1p2 rw\n22 21 8:1 / $mnt_usb ro - vfat /dev/sda1 ro\n")?
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        let env = core.LinuxEnv { home: .Some(home.clone()), xdg_runtime_dir: .Some(runtime.clone()) }
+        provide { core.Native(desk, 1) } {
+            let vols = core.linux_mounted_in(env, mi2, fake_sys, fake_dev, false)?
+            let usb: Option<core.Volume> = .None
+            let share: Option<core.Volume> = .None
+            for v in vols {
+                if v.mount == mnt_usb { usb = .Some(v.clone()) }
+                if v.network { share = .Some(v.clone()) }
+            }
+            assert usb is .Some(u) && u.name == "USB Stick" && u.read_only && u.id.contains("UUID-USB-1")
+            assert share is .Some(s) && s.name == "media" && s.id.contains("smb://nas.local/media") && core.ejects(s)
+        }
+    }
+}
+
+test "Blood and Rust agree on Omarchy theme files, Hyprland IPC socket, thumbnails and update staging" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-linux-desk-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let home = "$root/home"
+        let cfg = "$home/.config"
+        let runtime = "$root/run"
+        let theme = "$cfg/omarchy/current/theme"
+        for d in [home.clone(), theme.clone(), "$cfg/hypr", "$cfg/fontconfig", "$runtime/hypr/sig123"] {
+            std.sys.Fs.make_dir_all(d)?
+        }
+
+        // Omarchy theme + Hyprland looknfeel + fontconfig.
+        parity_write("$theme/colors.toml",
+            "background = \"#1a1b26\"\nforeground = \"#c0caf5\"\naccent = \"#7aa2f7\"\nselection_background = \"#283457\"\ncolor1 = \"#f7768e\"\ncolor2 = \"#9ece6a\"\ncolor3 = \"#e0af68\"\ncolor4 = \"#7aa2f7\"\ncolor5 = \"#bb9af7\"\ncolor6 = \"#7dcfff\"\ncolor8 = \"#565f89\"\ncolor9 = \"#ff7a93\"\ncolor12 = \"#7da6ff\"\ncolor13 = \"#bb9af7\"\n")?
+        parity_write("$theme/light.mode", "")?
+        parity_write("$cfg/hypr/looknfeel.conf",
+            "decoration {\n  # rounding = 99\n  rounding = 12\n}\n")?
+        parity_write("$cfg/fontconfig/fonts.conf",
+            "<fontconfig><alias><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias></fontconfig>\n")?
+
+        let envs: Vec<str> = [
+            "HOME=$home"
+            "XDG_CONFIG_HOME=$cfg"
+            "XDG_RUNTIME_DIR=$runtime"
+            "HYPRLAND_INSTANCE_SIGNATURE=sig123"
+            "PATH=/usr/bin:/bin"
+        ]
+        let rust_om = run_linux_over(envs, ["omarchy"])?
+        let env = core.LinuxEnv {
+            home: .Some(home.clone())
+            xdg_config_home: .Some(cfg.clone())
+            xdg_runtime_dir: .Some(runtime.clone())
+            path: .Some("/usr/bin:/bin")
+        }
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { EnvCore(desk, 1, env, [core.Pair { a: "HYPRLAND_INSTANCE_SIGNATURE", b: .Some("sig123") }]) } {
+            let b_colors = core.omarchy_colors()?
+            let b_corners = core.omarchy_corners()?
+            let b_font = core.omarchy_font()?
+            let blood_om = std.json.Value.parse("{\"colors\":${std.json.encode(b_colors)},\"corners\":${std.json.encode(b_corners)},\"font\":${std.json.encode(b_font)}}")?
+            assert difference(rust_om, blood_om, "omarchy") == .None
+
+            // Also verify missing / empty / corrupt theme files degrade cleanly to None in both.
+            parity_write("$theme/colors.toml", "not valid toml\n")?
+            let rust_bad = run_linux_over(envs, ["omarchy"])?
+            let b_bad = core.omarchy_colors()?
+            assert rust_bad.get_view("colors") is .Some(v) && v.is_null() && b_bad.is_none()
+
+            // Hyprland IPC parity when socket is absent (safe fallback).
+            let rust_hypr = run_linux_over(envs, ["hyprland", "monodrive", "true"])?
+            let b_takes = core.takes_window_rules()?
+            assert rust_hypr.get_view("takes") is .Some(v) && v.as_bool() == .Some(b_takes) && !b_takes
+            assert core.hyprland_float_command("monodrive", true) == "eval hl.window_rule({ name = \"monodrive-placement\", match = { class = \"^(monodrive)$$\" }, float = true, center = true })"
+            assert core.hyprland_float_command("monodrive", false) == "eval hl.window_rule({ name = \"monodrive-placement\", enabled = false })"
+
+            // Thumbnailer parity: made-up .thumbnailer + fake script in temp PATH producing a real PNG.
+            let t_data = "$root/thumb_data"
+            let t_bin = "$root/thumb_bin"
+            std.sys.Fs.make_dir_all("$t_data/mime")?
+            std.sys.Fs.make_dir_all("$t_data/thumbnailers")?
+            std.sys.Fs.make_dir_all(t_bin)?
+            parity_write("$t_data/mime/globs2", "50:application/x-fake-doc:*.fakedoc\n")?
+            parity_write("$t_data/thumbnailers/missing.thumbnailer",
+                "[Thumbnailer Entry]\nTryExec=no-such-binary-xyz\nExec=no-such-binary-xyz %i %o %s\nMimeType=application/x-fake-doc;\n")?
+            parity_write("$t_data/thumbnailers/fake.thumbnailer",
+                "[Thumbnailer Entry]\nTryExec=$t_bin/fake-thumb\nExec=$t_bin/fake-thumb %i %o %s\nMimeType=application/x-fake-doc;\n")?
+            // Valid 1x1 PNG emitted by our fake thumbnailer script.
+            let _ = parity_sh(root, "printf '#!/bin/sh\\nprintf \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\" | base64 -d > \"$$2\"\\n' > thumb_bin/fake-thumb; chmod 755 thumb_bin/fake-thumb")?
+            let sample = "$root/doc.fakedoc"
+            parity_write(sample, "hello")?
+            let t_envs: Vec<str> = [
+                "HOME=$home", "XDG_DATA_HOME=$t_data", "XDG_DATA_DIRS=$t_data",
+                "XDG_RUNTIME_DIR=$runtime", "PATH=$t_bin:/usr/bin:/bin",
+            ]
+            let r_thumb = run_linux_over(t_envs, ["thumbnail", sample.clone(), "64"])?
+            assert r_thumb.get_view("ok") is .Some(v) && v.len() == 2
+            let t_env = core.LinuxEnv {
+                home: .Some(home.clone())
+                xdg_data_home: .Some(t_data.clone())
+                xdg_data_dirs: .Some(t_data.clone())
+                xdg_runtime_dir: .Some(runtime.clone())
+                path: .Some("$t_bin:/usr/bin:/bin")
+            }
+            provide { EnvCore(desk, 1, t_env, []) } {
+                let jpeg = core.linux_thumbnail_jpeg(sample, 64)?
+                assert jpeg.len() > 2 && jpeg[0] == 0xffu8 && jpeg[1] == 0xd8u8
+                // Unknown MIME type produces the exact same refusal text.
+                let unk = "$root/mystery.zzzzunknown"
+                parity_write(unk, "hello")?
+                let r_unk = run_linux_over(t_envs, ["thumbnail", unk.clone(), "64"])?
+                let b_unk_err = try { let _ = core.linux_thumbnail_jpeg(unk, 64)?; "" } catch { core.Failure.Said(e) => e, core.Failure.Cancelled => "cancelled" }
+                assert r_unk.get_view("err") is .Some(v) && v.as_str() == .Some(b_unk_err)
+            }
+
+            // Update put_in_place parity: bad checksum, bad version, and good tarball replacement.
+            let info = core.build_info()?
+            let ver = "0.2.0"
+            let folder_name = "Monodrive-$ver-${info.arch}-linux"
+            let stage_build = "$root/upd_build/$folder_name"
+            std.sys.Fs.make_dir_all(stage_build)?
+            std.sys.Fs.make_dir_all("$root/upd_r")?
+            std.sys.Fs.make_dir_all("$root/upd_b")?
+            let _ = parity_sh(root, "printf '#!/bin/sh\\necho \"Monodrive 0.2.0\"\\n' > 'upd_build/$folder_name/monodrive'; chmod 755 'upd_build/$folder_name/monodrive'; tar -czf upd_r/Monodrive.tar.gz -C upd_build '$folder_name'; cp upd_r/Monodrive.tar.gz upd_b/Monodrive.tar.gz")?
+            let good_sum = parity_sh(root, "sha256sum upd_r/Monodrive.tar.gz")?.trim().clone()
+            let bad_sum = "0000000000000000000000000000000000000000000000000000000000000000  Monodrive.tar.gz"
+            let app_r = "$root/upd_r/app"
+            let app_b = "$root/upd_b/app"
+            parity_write(app_r, "old")?
+            parity_write(app_b, "old")?
+
+            let r_bad = run_linux_over(envs, ["update-install", "$root/upd_r/Monodrive.tar.gz", bad_sum.clone(), ver.clone(), app_r.clone()])?
+            let b_bad = try { core.linux_put_in_place("$root/upd_b/Monodrive.tar.gz", bad_sum, ver, info.arch, app_b)?; "" } catch { core.Failure.Said(e) => e, core.Failure.Cancelled => "cancelled" }
+            assert r_bad.get_view("err") is .Some(v) && v.as_str() == .Some(b_bad)
+            assert std.sys.Fs.read_text(app_b)? == "old"
+
+            let r_ok = run_linux_over(envs, ["update-install", "$root/upd_r/Monodrive.tar.gz", good_sum.clone(), ver.clone(), app_r.clone()])?
+            core.linux_put_in_place("$root/upd_b/Monodrive.tar.gz", good_sum, ver, info.arch, app_b)?
+            assert r_ok.get_view("ok") is .Some(v) && v.as_bool() == .Some(true)
+            assert std.sys.Fs.read_text(app_b)? == std.sys.Fs.read_text(app_r)?
+        }
+    }
+}
+
+priv fn strip_deletion_date(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if line.starts_with("DeletionDate=") {
+            assert line.len() == "DeletionDate=2026-01-01T00:00:00".len()
+            out.push("DeletionDate=<DATE>")
+        } else {
+            out.push(line.clone())
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+test "Blood and Rust agree on Linux Trash safety, .trashinfo, collisions, volume trashes and listing" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-linux-trash-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let r_data = "$root/r_data"
+        let b_data = "$root/b_data"
+        let r_src = "$root/r_src"
+        let b_src = "$root/b_src"
+        for d in [r_data.clone(), b_data.clone(), r_src.clone(), b_src.clone()] { std.sys.Fs.make_dir_all(d)? }
+
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        let uid = provide { core.Native(desk, 1) } { core.linux_uid()? }
+
+        // 1. Trashing files with spaces, quotes, emoji & collisions: compare landed name, .trashinfo, find_in_trash, forget_trashed.
+        let tricky = "café 🚀 \"1\".txt"
+        parity_write("$r_src/$tricky", "v1")?
+        parity_write("$b_src/$tricky", "v1")?
+        let r_env: Vec<str> = ["HOME=$root/r_home", "XDG_DATA_HOME=$r_data", "PATH=/usr/bin:/bin"]
+        let b_env = core.LinuxEnv { home: .Some("$root/b_home"), xdg_data_home: .Some(b_data.clone()) }
+
+        let r1 = run_linux_over(r_env, ["trash", "$r_src/$tricky"])?
+        provide { EnvCore(desk, 1, b_env, []) } {
+            let meta1 = match core.linux_lstat(["$b_src/$tricky"])?[0] { .Ok(m) => m, .Err(e) => { assert false; return } }
+            let id1 = owner.FileId { dev: meta1.dev, ino: meta1.ino }
+            let landed1 = core.linux_trash_shift_in(b_env, uid, "$b_src/$tricky", owner.Stamp { entries: 0, size: 0, digest: 0 })?.a
+            assert core.unix_file_name(landed1) == .Some(tricky.clone())
+            assert r1.get_view("ok") is .Some(v) && v.as_bool() == .Some(true)
+            let r_info1 = if r1.get_view("trashinfo") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let b_info1 = std.sys.Fs.read_text("$b_data/Trash/info/$tricky.trashinfo")?
+            assert strip_deletion_date(r_info1).replace(r_src, "<SRC>") == strip_deletion_date(b_info1).replace(b_src, "<SRC>")
+            assert core.linux_find_in_trash_in(b_env, uid, id1, "$b_src/$tricky", [])? == .Some(landed1.clone())
+            assert core.linux_find_in_trash_in(b_env, uid, id1, "$b_src/$tricky", [landed1.clone()])? == .None
+
+            // Collision: trashing another file with the same name lands as "café 🚀 \"1\" 2.txt".
+            parity_write("$r_src/$tricky", "v2")?
+            parity_write("$b_src/$tricky", "v2")?
+            let r2 = run_linux_over(r_env, ["trash", "$r_src/$tricky"])?
+            let landed2 = core.linux_trash_shift_in(b_env, uid, "$b_src/$tricky", owner.Stamp { entries: 0, size: 0, digest: 0 })?.a
+            let expected2 = "café 🚀 \"1\" 2.txt"
+            assert core.unix_file_name(landed2) == .Some(expected2.clone())
+            let r_landed2 = if r2.get_view("landed") is .Some(v) { v.as_str() ?? "" } else { "" }
+            assert core.unix_file_name(r_landed2) == .Some(expected2.clone())
+
+            // Pre-existing orphan .trashinfo skips to "3" without overwriting.
+            parity_write("$b_data/Trash/info/café 🚀 \"1\" 3.txt.trashinfo", "keep")?
+            parity_write("$b_src/$tricky", "v3")?
+            let landed4 = core.linux_trash_shift_in(b_env, uid, "$b_src/$tricky", owner.Stamp { entries: 0, size: 0, digest: 0 })?.a
+            assert core.unix_file_name(landed4) == .Some("café 🚀 \"1\" 4.txt")
+            assert std.sys.Fs.read_text("$b_data/Trash/info/café 🚀 \"1\" 3.txt.trashinfo")? == "keep"
+
+            // forget_trashed removes ONLY the .trashinfo record, leaving the file in place.
+            core.linux_forget_trashed(landed1)
+            assert core.linux_lstat_one("$b_data/Trash/info/$tricky.trashinfo")? is .NotFound
+            assert core.linux_lstat_one(landed1)? is .Found { .. }
+
+            // Symlink-as-Trash refusal: original file MUST remain untouched!
+            let sym_data = "$root/sym_data"
+            let decoy = "$root/decoy"
+            std.sys.Fs.make_dir_all(sym_data)?
+            std.sys.Fs.make_dir_all(decoy)?
+            let _ = parity_sh(root, "ln -s '$decoy' '$sym_data/Trash'")?
+            parity_write("$b_src/precious.txt", "safe")?
+            let sym_env = core.LinuxEnv { xdg_data_home: .Some(sym_data.clone()) }
+            let sym_err = try {
+                let _ = core.linux_trash_shift_in(sym_env, uid, "$b_src/precious.txt", owner.Stamp { entries: 0, size: 0, digest: 0 })?
+                ""
+            } catch { core.Failure.Said(e) => e, core.Failure.Cancelled => "cancelled" }
+            assert sym_err.contains("isn't a Trash folder of yours, so nothing was moved.")
+            assert std.sys.Fs.read_text("$b_src/precious.txt")? == "safe"
+
+            // Volume trashes, in_volume_trash, trash_items (.DS_Store skipped, unreadable dir error), and count_trash.
+            let fake_top = "$root/fake_vol"
+            std.sys.Fs.make_dir_all("$fake_top/.Trash/$uid/files")?
+            std.sys.Fs.make_dir_all("$fake_top/.Trash-$uid/files")?
+            parity_write("$fake_top/.Trash-$uid/files/vol_item.txt", "v")?
+            parity_write("$b_data/Trash/files/.DS_Store", "ignore")?
+            parity_write("$b_data/Trash/files/.hidden.txt", "h")?
+            let r_list = run_linux_over(r_env, ["trash-list", "$b_data/Trash/files", fake_top.clone()])?
+            let b_vtrashes = core.linux_volume_trashes_in(fake_top, uid)?
+            let b_in_vol: Vec<bool> = []
+            for vt in b_vtrashes { b_in_vol.push(core.linux_in_volume_trash_in(vt, uid)?) }
+            let all_t: Vec<str> = ["$b_data/Trash/files"]
+            for vt in b_vtrashes { all_t.push(vt.clone()) }
+            let b_items = core.linux_trash_items(all_t)?
+            let b_item_paths: Vec<str> = []
+            for it in b_items { b_item_paths.push(it.path.clone()) }
+            let b_list = std.json.Value.parse("{\"volume_trashes\":${std.json.encode(b_vtrashes)},\"in_volume_trash\":${std.json.encode(b_in_vol)},\"items_ok\":${std.json.encode(b_item_paths)},\"items_err\":null}")?
+            assert difference(r_list, b_list, "trash-list") == .None
+
+            // Unreadable Trash dir returns an error.
+            let locked_t = "$root/locked_trash"
+            std.sys.Fs.make_dir_all(locked_t)?
+            let _ = parity_sh(root, "chmod 000 locked_trash")?
+            defer { let _: Option<str> = try parity_sh(root, "chmod 755 locked_trash") }
+            assert (try core.linux_trash_items([locked_t.clone()])) is .Err(_)
+        }
+    }
+}
+
+test "Blood Linux icon themes, portal/chooser, finder, notify and platform helpers handle edge cases" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, core.Calls } {
+        let tmp = std.r#test.TempDir.with_prefix("monodrive-linux-ui-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let home = "$root/home"
+        let cfg = "$root/config"
+        let local = "$root/local/share"
+        let usr = "$root/usr/share"
+        for d in [home.clone(), cfg.clone(), "$local/icons/cyclic/48x48/mimetypes", "$usr/icons/base/scalable/mimetypes", "$usr/icons/base/32x32/mimetypes", "$usr/icons/base/24x24/actions", "$usr/pixmaps"] {
+            std.sys.Fs.make_dir_all(d)?
+        }
+
+        // Icon theme inheritance cycle (cyclic -> base -> cyclic), -symbolic skipping, PNG size ranking vs SVG.
+        parity_write("$cfg/kdeglobals", "[Icons]\nTheme=cyclic\n")?
+        parity_write("$local/icons/cyclic/index.theme", "[Icon Theme]\nName=Cyclic\nInherits=base\n")?
+        parity_write("$usr/icons/base/index.theme", "[Icon Theme]\nName=Base\nInherits=cyclic,hicolor\n")?
+        parity_write("$usr/icons/base/scalable/mimetypes/text-plain.svg", "<svg/>")?
+        parity_write("$usr/icons/base/32x32/mimetypes/text-plain.png", "png")?
+        parity_write("$usr/icons/base/24x24/actions/doc-symbolic.svg", "<svg/>")?
+        parity_write("$usr/pixmaps/fallback-app.png", "png")?
+
+        let env = core.LinuxEnv {
+            home: .Some(home.clone())
+            xdg_config_home: .Some(cfg.clone())
+            xdg_data_home: .Some(local.clone())
+            xdg_data_dirs: .Some(usr.clone())
+            xdg_current_desktop: .Some("Hyprland")
+        }
+        let desk = core.Calls.open()
+        defer core.Calls.close(desk)
+        core.Calls.begin(desk, 1)
+        provide { EnvCore(desk, 1, env, []) } {
+            let chosen = core.chosen_icon_theme(env, false)?
+            assert chosen == "cyclic"
+            let themes = core.load_icon_themes_in(core.icon_bases(env), core.pixmap_dirs(env), chosen)?
+            let found_txt = themes.find("text-plain")?
+            assert found_txt is .Some(p) && p.ends_with("text-plain.svg")
+            assert themes.find("doc-symbolic")?.is_none()
+            assert themes.find("fallback-app")? == .Some("$usr/pixmaps/fallback-app.png")
+
+            // Portal config, portals_with_chooser, portals_leads, and decode_portal_ask.
+            assert core.portals_with_chooser("[preferred]\ndefault=gtk\n", true).contains("org.freedesktop.impl.portal.FileChooser=monodrive\n")
+            assert core.portals_with_chooser("[preferred]\norg.freedesktop.impl.portal.FileChooser=gtk\n", true).contains("org.freedesktop.impl.portal.FileChooser=monodrive;gtk")
+            assert !core.portals_with_chooser("[preferred]\ndefault=gtk\norg.freedesktop.impl.portal.FileChooser=monodrive;gtk\n", false).contains("monodrive")
+            assert core.portals_leads("[preferred]\norg.freedesktop.impl.portal.FileChooser=monodrive;gtk\n")
+            assert !core.portals_leads("[preferred]\norg.freedesktop.impl.portal.FileChooser=gtk;monodrive\n")
+            assert core.without_mnemonic("_Open &Save") == "Open &Save"
+            assert core.portal_version_in("xdg-desktop-portal 1.18.4\n") == .Some((1, 18, 4))
+
+            let decoded = core.decode_portal_ask(env, core.RawPortalAsk {
+                id: 9, kind: "save", parent_window: "wayland:tok", title: "Save Report"
+                accept_label: .Some("_Save")
+                current_name: .Some("report.pdf")
+                filters: [core.RawPortalFilter { name: "PDF", rules: [core.Pair { a: 0, b: "*.pdf" }] }]
+                current_filter: .None
+            })?
+            assert decoded is .Some(d) && d.id == 9 && d.save && d.accept == "Save" && d.name == "report.pdf" && d.filters.len() == 1
+
+            // Finder default check & platform helpers.
+            parity_write("$usr/applications/monodrive-blood.desktop", "[Desktop Entry]\nType=Application\nName=Monodrive Blood\nExec=/usr/bin/monodrive %U\nMimeType=inode/directory;\n")?
+            parity_write("$usr/applications/other.desktop", "[Desktop Entry]\nType=Application\nName=Files\nExec=/usr/bin/nautilus %U\nMimeType=inode/directory;\n")?
+            parity_write("$cfg/mimeapps.list", "[Default Applications]\ninode/directory=monodrive-blood.desktop;\n")?
+            assert core.linux_finder_is_default_in(env, false, .None)?
+            parity_write("$cfg/mimeapps.list", "[Default Applications]\ninode/directory=other.desktop;\n")?
+            assert !core.linux_finder_is_default_in(env, false, .None)?
+            assert core.percent_encode_path("/a b/c#1/🚀") == "/a%20b/c%231/%F0%9F%9A%80"
+            assert core.path_of_file_uri("file:///a%20b/c%231/%F0%9F%9A%80") == .Some("/a b/c#1/🚀")
+            assert core.parse_reduce_motion("[Settings]\ngtk-enable-animations = false\n")
+            assert !core.parse_reduce_motion("[Settings]\ngtk-enable-animations = true\n")
+        }
+    }
+}

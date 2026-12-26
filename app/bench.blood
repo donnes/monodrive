@@ -221,8 +221,12 @@ priv fn report_scroll(label: str, count: u64, stats: ScrollStats) needs { std.sy
     write_line("$label: count=$count  frames=${stats.frames} (rebuilds=${stats.rebuilds}, presented=${stats.presented})  elapsed=${fmt_us(stats.total_ns)} (${fmt_ms(stats.total_ns)})  per_frame=${fmt_us(avg_ns)}  median=${fmt_us(stats.median_ns)}  p95=${fmt_us(stats.p95_ns)}  p99=${fmt_us(stats.p99_ns)}  min=${fmt_us(stats.min_ns)}  max=${fmt_us(stats.max_ns)}  nodes=${stats.nodes}  quads=${stats.quads}  runs=${stats.runs}")
 }
 
-pub fn bench() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, core.Calls, std.tasks.Tasks } {
-    let cfg = parse_bench_args(std.os.args()).get() ?? {
+pub fn bench() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native, core.Calls, std.tasks.Tasks } {
+    let argv = std.os.args()
+    if argv.len() >= 2 && argv[0] == "--linux-icons" {
+        return bench_linux_icons(argv[1], if argv.len() >= 3 { argv[2] } else { "breeze" })
+    }
+    let cfg = parse_bench_args(argv).get() ?? {
         std.sys.Stdio.eprintln("usage: scripts/blood bench <absolute folder> [--rounds N] [--warmup N] [--frames N] [--step PX]")
         return 2
     }
@@ -286,6 +290,59 @@ priv fn bench_folder(cfg: BenchConfig, desk: u64, requests: std.sync.Channel<Req
     selection_cost(mut b, cfg.rounds)
     report_scroll("scroll.list", count, list_scroll)
     report_scroll("scroll.grid", count, grid_scroll)
+    0
+}
+
+priv fn bench_linux_icons(files_json: str, theme_name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, core.Calls } {
+    let text = try { std.sys.Fs.read_text(files_json)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return 1
+    }
+    let files = try { std.json.decode<Vec<str>>(text)? } catch { std.json.Bad { .. } => return 1 }
+    let desk = core.Calls.open()
+    defer core.Calls.close(desk)
+    core.Calls.begin(desk, 1)
+    provide { core.Native(desk, 1) } {
+        let _ = try {
+            let env = core.read_linux_env()?
+            let t_load = std.time.Timer.start()
+            let themes = core.load_icon_themes_in(["/usr/share/icons"], ["/usr/share/pixmaps"], theme_name)?
+            let db = core.load_mime_db(env)?
+            let theme_load_us = t_load.elapsed_ns() / 1000
+
+            let t0 = std.time.Timer.start()
+            let icon_hits = 0u64
+            for f in files {
+                let names = db.icon_names(f)
+                for n in names {
+                    if themes.find_named(n).is_some() { icon_hits += 1; break }
+                }
+            }
+            let icons_us = t0.elapsed_ns() / 1000
+
+            // App lookup (can_open + default_for) using both uncached (per-call) and cached entries/db.
+            let t1 = std.time.Timer.start()
+            let app_hits = 0u64
+            let installed = core.linux_entries(env)?
+            for f in files {
+                app_hits += core.linux_can_open_with(env, db, installed, f)?.len()
+                if core.linux_default_for_with(env, db, installed, f)?.is_some() { app_hits += 1 }
+            }
+            let apps_cached_us = t1.elapsed_ns() / 1000
+
+            let t2 = std.time.Timer.start()
+            let app_hits_cold = 0u64
+            for f in files {
+                app_hits_cold += core.linux_can_open_in(env, f)?.len()
+                if core.linux_default_for_in(env, f)?.is_some() { app_hits_cold += 1 }
+            }
+            let apps_cold_us = t2.elapsed_ns() / 1000
+
+            write_line("{\"count\":${files.len()},\"theme_load_us\":$theme_load_us,\"icon_hits\":$icon_hits,\"icons_us\":$icons_us,\"app_hits\":$app_hits,\"apps_cached_us\":$apps_cached_us,\"app_hits_cold\":$app_hits_cold,\"apps_cold_us\":$apps_cold_us}")
+        } catch {
+            core.Failure.Said(e) => { std.sys.Stdio.eprintln(e); return 1 }
+            core.Failure.Cancelled => return 1
+        }
+    }
     0
 }
 

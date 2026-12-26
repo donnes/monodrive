@@ -20,6 +20,7 @@ struct Picker {
     /// The patterns each of `filters` takes.
     globs: Vec<Vec<str>> = []
     filter: u64
+    meta: core.PortalMeta = core.PortalMeta {}
 }
 
 struct ChooserReplace {
@@ -260,7 +261,7 @@ fn Browser.pick(mut b: Browser, move replace: Option<str> = .None) {
             }
         }
         .Answer { paths } => {
-            let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: .None, replace: move replace })
+            let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: .None, replace: move replace, dialog: .Some(move d) })
             b.answering = id
         }
         .Check { paths, folder } => {
@@ -269,7 +270,7 @@ fn Browser.pick(mut b: Browser, move replace: Option<str> = .None) {
                 let expected = if name is .Some(n) { std.path.join(folder, n) } else { folder.clone() }
                 if target != expected { return }
             }
-            let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: move name, replace: move replace })
+            let id = b.send(.Pick { picker: d.id, filter: d.filter, paths: move paths, name: move name, replace: move replace, dialog: .Some(move d) })
             b.answering = id
         }
     }

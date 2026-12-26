@@ -96,7 +96,7 @@ fn replace(
 
 /// Renames the binary in `tarball` over `app`, once the tarball matches the
 /// `published` checksum line and its binary reports `version`.
-fn put_in_place(
+pub(crate) fn put_in_place(
     tarball: &Path,
     published: &str,
     version: &Version,

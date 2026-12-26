@@ -1,4 +1,5 @@
 use super::{Answer, Run, json};
+#[cfg(target_os = "macos")]
 use crate::platform;
 use monodrive_core::{
     archives,
@@ -6,9 +7,10 @@ use monodrive_core::{
     disk,
     entries::{self, Entry, Kind, Sort, groups::GroupBy},
     index::{Caps, LineMatch, Wanted},
-    ops, servers, sizes,
-    volumes::Volume,
+    servers, sizes,
 };
+#[cfg(not(target_os = "linux"))]
+use monodrive_core::{ops, volumes::Volume};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -25,12 +27,16 @@ pub(super) enum Ask {
         hidden: bool,
         sort: Sort,
         group: Option<GroupBy>,
-        /// What a file's name must match, or it's dimmed.
-        takes: Option<Vec<String>>,
     },
+    #[cfg(not(target_os = "linux"))]
     Trash {
         trash: PathBuf,
         volumes: Vec<Volume>,
+        sort: Sort,
+        group: Option<GroupBy>,
+    },
+    TrashPaths {
+        paths: Vec<PathBuf>,
         sort: Sort,
         group: Option<GroupBy>,
     },
@@ -57,13 +63,6 @@ pub(super) enum Ask {
         query: String,
         limit: usize,
         suggested: Vec<PathBuf>,
-    },
-    #[cfg(target_os = "linux")]
-    UserDirs {
-        home: PathBuf,
-    },
-    Ejects {
-        volume: Volume,
     },
     ReportsSpace {
         folder: CloudFolder,
@@ -112,7 +111,6 @@ const PLACEHOLDER: u8 = 1 << 2;
 const LOST: u8 = 1 << 3;
 const ARCHIVE: u8 = 1 << 4;
 const BUNDLE: u8 = 1 << 5;
-const DIMMED: u8 = 1 << 6;
 const HAS_PATH: u8 = 1 << 7;
 
 fn row(entry: &Entry, in_folder: bool) -> Row<'_> {
@@ -183,18 +181,6 @@ fn listed(entries: Vec<Entry>, group: Option<GroupBy>) -> (Head, Vec<Entry>) {
     (head, grouped.order)
 }
 
-#[cfg(target_os = "linux")]
-fn dimmed(entry: &Entry, takes: Option<&[String]>) -> bool {
-    use monodrive_core::apps::name_matches;
-    entry.kind != Kind::Dir
-        && takes.is_some_and(|globs| !globs.iter().any(|glob| name_matches(glob, &entry.name)))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn dimmed(_: &Entry, _: Option<&[String]>) -> bool {
-    false
-}
-
 impl Ask {
     pub(super) fn answer(self, run: &Run) -> Answer {
         let desk = run.desk;
@@ -206,22 +192,13 @@ impl Ask {
                 hidden,
                 sort,
                 group,
-                takes,
             } => {
                 let found = entries::list_dir(&path, hidden, sort)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 let (head, found) = listed(found, group);
-                pack(
-                    &head,
-                    found.iter().map(|entry| {
-                        let mut row = row(entry, true);
-                        if dimmed(entry, takes.as_deref()) {
-                            row.flags |= DIMMED;
-                        }
-                        row
-                    }),
-                )
+                pack(&head, found.iter().map(|entry| row(entry, true)))
             }
+            #[cfg(not(target_os = "linux"))]
             Self::Trash {
                 trash,
                 volumes,
@@ -230,6 +207,12 @@ impl Ask {
             } => {
                 let items = ops::trash_items(&ops::trashes(&trash, &volumes))?;
                 let mut found = existing(items.into_iter().map(|item| item.path));
+                entries::sort(&mut found, sort);
+                let (head, found) = listed(found, group);
+                pack(&head, found.iter().map(|entry| row(entry, false)))
+            }
+            Self::TrashPaths { paths, sort, group } => {
+                let mut found = existing(paths.into_iter());
                 entries::sort(&mut found, sort);
                 let (head, found) = listed(found, group);
                 pack(&head, found.iter().map(|entry| row(entry, false)))
@@ -312,19 +295,19 @@ impl Ask {
                     error,
                 })
             }
-            #[cfg(target_os = "linux")]
-            Self::UserDirs { home } => json(
-                &disk::user_dirs(&home)
-                    .into_iter()
-                    .filter_map(|(key, path)| {
-                        Some((key, path.into_os_string().into_string().ok()?))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            Self::Ejects { volume } => json(&volume.ejects()),
             Self::ReportsSpace { folder } => json(&folder.reports_free_space()),
             Self::CloudSpace { folder } => json(&cloud::free_space(&folder)),
-            Self::Open { path } => json(&platform::open(&path)?),
+            Self::Open { path } => {
+                #[cfg(target_os = "macos")]
+                {
+                    json(&platform::open(&path)?)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = path;
+                    Err("macOS only".into())
+                }
+            }
             Self::MountShare { address, prompt } => {
                 let how = if prompt {
                     servers::Prompt::Allow

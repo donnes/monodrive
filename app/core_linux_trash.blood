@@ -1,0 +1,364 @@
+namespace monodrive.core
+
+@derive(Eq)
+pub struct LinuxTrashDir {
+    root: str
+    /// The top of the filesystem a Trash there records paths under, or `None`
+    /// for the home Trash, which records absolute paths.
+    top: Option<str> = .None
+}
+
+/// The home Trash, `$XDG_DATA_HOME/Trash` (or `$HOME/.local/share/Trash`).
+pub fn linux_home_trash_root(env: LinuxEnv) -> Option<str> {
+    if env.xdg_data_home is .Some(d) && d.starts_with("/") {
+        return .Some(unix_join(d, "Trash"))
+    }
+    if env.home is .Some(h) {
+        return .Some(unix_join(unix_join(h, ".local/share"), "Trash"))
+    }
+    .None
+}
+
+/// Where Empty Trash erases from and the window lists the Trash: the home
+/// Trash's `files`.
+pub fn linux_home_trash(env: LinuxEnv) -> Option<str> {
+    let root = linux_home_trash_root(env)?
+    .Some(unix_join(root, "files"))
+}
+
+/// Refuses a Trash folder that's a link or someone else's, which would hand
+/// what's trashed to whoever made it.
+pub fn linux_owned_folder(dir: str, uid: u64) needs { Core } fails { Failure } {
+    let meta = match linux_lstat([dir.clone()])?[0] {
+        .Ok(m) => m
+        .Err(e) => fail .Said("$dir: $e")
+    }
+    if meta.is_dir && meta.uid == uid { return }
+    fail .Said("$dir: isn't a Trash folder of yours, so nothing was moved.")
+}
+
+/// All strict ancestors of `path` from parent up to `/`.
+priv fn strict_ancestors(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = unix_parent(path)
+    while cur is .Some(p) {
+        if p == "" { break }
+        out.push(p.clone())
+        cur = unix_parent(p)
+    }
+    move out
+}
+
+/// The highest folder above `path` still on the filesystem `dev`.
+pub fn linux_mount_top(path: str, dev: u64) -> Option<str> needs { Core } fails { Failure } {
+    let ancestors = strict_ancestors(path)
+    if ancestors.is_empty() { return .None }
+    let metas = linux_lstat(ancestors)?
+    let last: Option<str> = .None
+    for i in 0..ancestors.len() {
+        if metas[i] is .Ok(m) && m.dev == dev {
+            last = .Some(ancestors[i].clone())
+        } else {
+            break
+        }
+    }
+    move last
+}
+
+/// The Trash for an item on the filesystem `dev`: the home Trash when it's on
+/// the same one, else one at the top of the item's filesystem.
+pub fn linux_trash_for_in(env: LinuxEnv, path: str, dev: u64, uid: u64) -> Option<LinuxTrashDir> needs { Core } fails { Failure } {
+    let home = linux_home_trash_root(env)?
+    let chain: Vec<str> = [home.clone()]
+    for a in strict_ancestors(home) { chain.push(a.clone()) }
+    let stats = linux_stat(chain)?
+    let home_dev: Option<u64> = .None
+    for res in stats {
+        if res is .Ok(m) { home_dev = .Some(m.dev); break }
+    }
+    if home_dev == .Some(dev) {
+        return .Some(LinuxTrashDir { root: move home, top: .None })
+    }
+    let top = linux_mount_top(path, dev)? ?? { return .None }
+    let shared = unix_join(top, ".Trash")
+    let shared_meta = linux_lstat([shared.clone()])?[0]
+    // S_ISVTX == 0o1000 == 512 on Linux.
+    let usable = shared_meta is .Ok(m) && m.is_dir && (m.mode & 512u64) != 0
+    let root = if usable {
+        unix_join(shared, "$uid")
+    } else {
+        unix_join(top, ".Trash-$uid")
+    }
+    .Some(LinuxTrashDir { root: move root, top: .Some(move top) })
+}
+
+/// Strips `prefix` from `path` on a component boundary, matching `Path::strip_prefix`.
+pub fn unix_strip_prefix(path: str, prefix: str) -> Option<str> {
+    let p = prefix.clone()
+    while p.len() > 1 && p.ends_with("/") { p = p[..p.len() - 1].clone() }
+    if p == "/" {
+        if path.starts_with("/") {
+            let rest = path[1..].clone()
+            while rest.starts_with("/") { rest = rest[1..].clone() }
+            return .Some(move rest)
+        }
+        return .None
+    }
+    if path == p { return .Some("") }
+    if path.starts_with(p) && path.len() > p.len() && path.byte(p.len()) == '/' {
+        let rest = path[p.len() + 1..].clone()
+        while rest.starts_with("/") { rest = rest[1..].clone() }
+        return .Some(move rest)
+    }
+    .None
+}
+
+/// `name` as "name 2.ext", matching `disk::numbered_name`.
+pub fn linux_numbered_name(name: str, n: u64) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { dot = .Some(i) }
+    }
+    if dot is .Some(at) && at > 0 {
+        "${name[..at]} $n${name[at..]}"
+    } else {
+        "$name $n"
+    }
+}
+
+priv fn pad_num(n: i64, width: u64) -> str {
+    let s = if n < 0 { "0" } else { "$n" }
+    while s.len() < width { s = "0$s" }
+    move s
+}
+
+/// Now in local time (`YYYY-MM-DDTHH:MM:SS`), as the Trash spec asks.
+pub fn linux_deletion_date() -> str needs { Core } fails { Failure } {
+    let t = linux_local_time()?
+    if t.len() < 6 { return "1970-01-01T00:00:00" }
+    "${pad_num(t[0], 4)}-${pad_num(t[1], 2)}-${pad_num(t[2], 2)}T${pad_num(t[3], 2)}:${pad_num(t[4], 2)}:${pad_num(t[5], 2)}"
+}
+
+/// The `.trashinfo` kept beside an item in a Trash's `files`, for `landed`.
+pub fn linux_trash_info_path(landed: str) -> Option<str> {
+    let files = unix_parent(landed)?
+    let name = unix_file_name(landed)?
+    if unix_file_name(files) != .Some("files") { return .None }
+    let root = unix_parent(files)?
+    .Some(unix_join(unix_join(root, "info"), "$name.trashinfo"))
+}
+
+priv fn remove_trash_record(info: str) needs { Core } {
+    if unix_extension(info) == .Some("trashinfo") {
+        let _ = try { linux_remove_file(info)? }
+    }
+}
+
+/// Removes the `.trashinfo` of an item that left the Trash at `landed`.
+pub fn linux_forget_trashed(landed: str) needs { Core } {
+    if linux_trash_info_path(landed) is .Some(info) {
+        remove_trash_record(info)
+    }
+}
+
+priv fn trash_candidate_name(name: str, n: u64) -> str {
+    if n == 1 { name.clone() } else { linux_numbered_name(name, n) }
+}
+
+/// Moves `from` into its filesystem's freedesktop.org Trash, writing
+/// `.trashinfo` first and exclusively (`O_CREAT | O_EXCL`), never replacing
+/// anything, and returning `(landed, new_stamp)`.
+pub fn linux_trash_shift_in(
+    env: LinuxEnv,
+    uid: u64,
+    from: str,
+    stamp: monodrive.owner.Stamp,
+) -> Pair<str, monodrive.owner.Stamp> needs { Core } fails { Failure } {
+    let path = match linux_absolute([from.clone()])?[0] {
+        .Ok(p) => p.clone()
+        .Err(e) => fail .Said(e.clone())
+    }
+    let meta = match linux_lstat([path.clone()])?[0] {
+        .Ok(m) => m
+        .Err(e) => fail .Said("$path: $e")
+    }
+    let trash = linux_trash_for_in(env, path, meta.dev, uid)? ?? {
+        fail .Said("$path: its filesystem has no Trash, so it wasn't moved.")
+    }
+    let files = unix_join(trash.root, "files")
+    let info = unix_join(trash.root, "info")
+    let dirs: Vec<Pair<str, bool>> = [
+        Pair { a: trash.root.clone(), b: true },
+        Pair { a: files.clone(), b: false },
+        Pair { a: info.clone(), b: false },
+    ]
+    // The root is checked before anything is made inside it.
+    for entry in dirs {
+        match linux_mkdir_mode(entry.a, entry.b, .Some(448u64))? {
+            .Ok(_) => linux_owned_folder(entry.a, uid)?
+            .Err(e) => fail .Said("${entry.a}: $e")
+        }
+    }
+    let name = unix_file_name(path) ?? { fail .Said("$path: can't be moved to the Trash.") }
+    let original = match trash.top {
+        .Some(top) => unix_strip_prefix(path, top) ?? path.clone()
+        .None => path.clone()
+    }
+    let record = "[Trash Info]\nPath=${percent_encode_path(original)}\nDeletionDate=${linux_deletion_date()?}\n"
+    let n = 1u64
+    loop {
+        let landed_name = trash_candidate_name(name, n)
+        n += 1
+        let info_path = unix_join(info, "$landed_name.trashinfo")
+        match linux_create_new_write(info_path, record)? {
+            .Exists => continue
+            .OpenErr { error } => fail .Said(error)
+            .WriteErr { error } => {
+                remove_trash_record(info_path)
+                fail .Said("$path: $error")
+            }
+            .Ok => {}
+        }
+        let landed = unix_join(files, landed_name)
+        match linux_rename_stamp(path, landed, stamp)? {
+            .Ok { stamp: new_stamp } => return Pair { a: move landed, b: new_stamp }
+            .Exists => {
+                remove_trash_record(info_path)
+                continue
+            }
+            .Err { error } => {
+                remove_trash_record(info_path)
+                fail .Said("$path: $error")
+            }
+        }
+    }
+}
+
+pub fn linux_trash_shift(from: str, stamp: monodrive.owner.Stamp) -> Pair<str, monodrive.owner.Stamp> needs { Core } fails { Failure } {
+    linux_trash_shift_in(read_linux_env()?, linux_uid()?, from, stamp)?
+}
+
+/// The Trashes at the top of a filesystem mounted at `top` that hold the user's
+/// items: the shared `.Trash/<uid>` and `.Trash-<uid>`, each its `files`.
+pub fn linux_volume_trashes_in(top: str, uid: u64) -> Vec<str> needs { Core } fails { Failure } {
+    let candidates: Vec<str> = [
+        unix_join(unix_join(unix_join(top, ".Trash"), "$uid"), "files"),
+        unix_join(unix_join(top, ".Trash-$uid"), "files"),
+    ]
+    let metas = linux_lstat(candidates)?
+    let out: Vec<str> = []
+    for i in 0..candidates.len() {
+        if metas[i] is .Ok(m) && m.is_dir && m.uid == uid {
+            out.push(candidates[i].clone())
+        }
+    }
+    move out
+}
+
+/// Whether `dir` is a Trash `linux_volume_trashes_in` names at the top of its volume.
+pub fn linux_in_volume_trash_in(dir: str, uid: u64) -> bool needs { Core } fails { Failure } {
+    let ancestors = strict_ancestors(dir)
+    let limit = std.num.min(ancestors.len(), 3u64)
+    for i in 0..limit {
+        let top = ancestors[i]
+        let shared = unix_join(unix_join(unix_join(top, ".Trash"), "$uid"), "files")
+        let own = unix_join(unix_join(top, ".Trash-$uid"), "files")
+        if dir == shared || dir == own {
+            let meta = linux_lstat([dir.clone()])?[0]
+            if meta is .Ok(m) && m.is_dir && m.uid == uid { return true }
+        }
+    }
+    false
+}
+
+pub fn linux_in_volume_trash(dir: str) -> bool needs { Core } fails { Failure } {
+    linux_in_volume_trash_in(dir, linux_uid()?)?
+}
+
+/// Looks through the Trash of the volume `original` was on for the item `id`,
+/// passing over any path in `taken`.
+pub fn linux_find_in_trash_in(
+    env: LinuxEnv,
+    uid: u64,
+    id: monodrive.owner.FileId,
+    original: str,
+    taken: Vec<str>,
+) -> Option<str> needs { Core } fails { Failure } {
+    let trash = linux_trash_for_in(env, original, id.dev, uid)? ?? { return .None }
+    let files = unix_join(trash.root, "files")
+    let names = linux_read_entries([files.clone()])?[0].clone() ?? { return .None }
+    if names.is_empty() { return .None }
+    let paths: Vec<str> = []
+    for name in names { paths.push(unix_join(files, name)) }
+    let metas = linux_lstat(paths)?
+    for i in 0..paths.len() {
+        if metas[i] is .Ok(m) && m.dev == id.dev && m.ino == id.ino && !taken.contains(paths[i]) {
+            return .Some(paths[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn linux_find_in_trash(id: monodrive.owner.FileId, original: str, taken: Vec<str>) -> Option<str> needs { Core } fails { Failure } {
+    linux_find_in_trash_in(read_linux_env()?, linux_uid()?, id, original, taken)?
+}
+
+/// Every Trash the window lists and Empty Trash erases: `home`, then each local
+/// volume's.
+pub fn linux_trashes_in(home: str, volumes: Vec<Volume>, uid: u64) -> Vec<str> needs { Core } fails { Failure } {
+    let out: Vec<str> = [home.clone()]
+    for vol in volumes {
+        if vol.startup || vol.network { continue }
+        for t in linux_volume_trashes_in(vol.mount, uid)? {
+            out.push(t.clone())
+        }
+    }
+    move out
+}
+
+/// What's in `trashes`, as Empty Trash would erase it (sorted by path, omitting `.DS_Store`).
+pub fn linux_trash_items(trashes: Vec<str>) -> Vec<monodrive.owner.TrashItem> needs { Core } fails { Failure } {
+    let items: Vec<monodrive.owner.TrashItem> = []
+    for trash in trashes {
+        let names = match linux_read_entries_try(trash)? {
+            .Ok(list) => move list
+            .Err(e) => fail .Said("$trash: $e")
+        }
+        let paths: Vec<str> = []
+        for name in names {
+            if name != ".DS_Store" { paths.push(unix_join(trash, name)) }
+        }
+        if paths.is_empty() { continue }
+        let metas = linux_lstat(paths)?
+        for i in 0..paths.len() {
+            if metas[i] is .Ok(m) {
+                items.push(monodrive.owner.TrashItem {
+                    path: paths[i].clone()
+                    id: monodrive.owner.FileId { dev: m.dev, ino: m.ino }
+                })
+            }
+        }
+    }
+    items.sort_by { a, b => a.path.cmp(b.path) }
+    move items
+}
+
+/// What Empty Trash would erase on Linux.
+pub fn linux_trash_now(env: LinuxEnv, volumes: Vec<Volume>, uid: u64) -> Vec<monodrive.owner.TrashItem> needs { Core } fails { Failure } {
+    let home = linux_home_trash(env) ?? { fail .Said("Couldn't locate the Trash.") }
+    let trashes = linux_trashes_in(home, volumes, uid)?
+    match linux_lstat_one(home)? {
+        .Found { meta } => {
+            if !meta.is_dir {
+                fail .Said("$home: isn't the Trash folder it was, so nothing was erased.")
+            }
+        }
+        .NotFound => {
+            let kept: Vec<str> = []
+            for t in trashes { if t != home { kept.push(t.clone()) } }
+            trashes = move kept
+        }
+        .Err { .. } => {}
+    }
+    linux_trash_items(trashes)?
+}

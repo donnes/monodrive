@@ -25,20 +25,16 @@ pub(crate) fn wake(host: u64) {
 #[cfg(target_os = "linux")]
 mod accessibility;
 pub(crate) mod appearance;
-pub(crate) mod handlers;
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod imp;
-#[cfg(target_os = "linux")]
-mod portal;
 
+#[cfg(target_os = "macos")]
 pub(crate) use imp::{
     Instance, open, open_url, reduce_motion, register, relaunch, reveal, terminal,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use imp::{register_chooser, sync_file_browser_bus};
-#[cfg(target_os = "linux")]
-pub(crate) use portal::{Dialog, Dialogs, dialogs};
+pub(crate) use imp::{Instance, register, register_chooser, sync_file_browser_bus};
 
 /// Converts `path` to an absolute path so CLI helpers never parse a leading
 /// `-` as an option flag.
@@ -49,18 +45,21 @@ pub(super) fn abs_path(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn existing_path(path: &Path) -> Result<PathBuf, String> {
     let abs = abs_path(path)?;
     std::fs::metadata(&abs).map_err(|e| format!("{}: {e}", abs.display()))?;
     Ok(abs)
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn existing_entry(path: &Path) -> Result<PathBuf, String> {
     let abs = abs_path(path)?;
     std::fs::symlink_metadata(&abs).map_err(|e| format!("{}: {e}", abs.display()))?;
     Ok(abs)
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn existing_dir(path: &Path) -> Result<PathBuf, String> {
     let abs = abs_path(path)?;
     let meta = std::fs::metadata(&abs).map_err(|e| format!("{}: {e}", abs.display()))?;
@@ -70,7 +69,7 @@ pub(super) fn existing_dir(path: &Path) -> Result<PathBuf, String> {
     Ok(abs)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

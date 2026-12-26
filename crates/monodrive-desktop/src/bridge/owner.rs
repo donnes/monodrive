@@ -353,7 +353,20 @@ impl State {
                 to,
                 stamp,
                 from_trash,
-            } => json(&disk::shift(&from, to.as_deref(), stamp, from_trash)?),
+            } => {
+                #[cfg(not(target_os = "linux"))]
+                {
+                    json(&disk::shift(&from, to.as_deref(), stamp, from_trash)?)
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = from_trash;
+                    let dest = to.ok_or("Linux Trash runs in Blood.")?;
+                    let now = disk::shift_rename(&from, &dest, stamp)
+                        .map_err(|e| format!("{}: {e}", from.display()))?;
+                    json(&(dest, now))
+                }
+            }
             Ask::Rename { from, to } => {
                 json(&disk::rename_new(&from, &to).map_err(|e| e.to_string())?)
             }
@@ -361,10 +374,30 @@ impl State {
                 id,
                 original,
                 taken,
-            } => json(&disk::find_in_trash(id, &original, |path| {
-                taken.iter().any(|taken| taken == path)
-            })),
-            Ask::InVolumeTrash { path } => json(&disk::in_volume_trash(&path)),
+            } => {
+                #[cfg(not(target_os = "linux"))]
+                {
+                    json(&disk::find_in_trash(id, &original, |path| {
+                        taken.iter().any(|taken| taken == path)
+                    }))
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = (id, original, taken);
+                    json(&None::<PathBuf>)
+                }
+            }
+            Ask::InVolumeTrash { path } => {
+                #[cfg(not(target_os = "linux"))]
+                {
+                    json(&disk::in_volume_trash(&path))
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = path;
+                    json(&false)
+                }
+            }
             Ask::Make { path, folder } => {
                 let made = if folder {
                     std::fs::create_dir(&path)
@@ -380,9 +413,9 @@ impl State {
             }
             Ask::Erase { path, listed } => {
                 ops::erase(&path)?;
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(windows)]
                 disk::forget_trashed(&listed);
-                #[cfg(target_os = "macos")]
+                #[cfg(not(windows))]
                 drop(listed);
                 json(&())
             }

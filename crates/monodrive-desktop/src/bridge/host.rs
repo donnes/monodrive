@@ -3,13 +3,19 @@
 //! and measuring folder sizes. Policy, routing and wording live in Blood.
 
 use super::{Answer, Run, json, lock};
+#[cfg(target_os = "linux")]
+use crate::chooser;
+#[cfg(target_os = "macos")]
+use crate::finder;
 use crate::{
     browse::store,
     details::FolderSizeDto,
-    feedback, finder, notify, platform, quick_look,
+    feedback, notify, platform, quick_look,
     service::{Event, OpenTarget},
 };
-use monodrive_core::{cloud, disk, info, paths, volumes};
+#[cfg(target_os = "macos")]
+use monodrive_core::cloud;
+use monodrive_core::{disk, info, paths, volumes};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -23,8 +29,6 @@ struct State {
     appearance: Option<platform::appearance::Watch>,
     #[cfg(target_os = "linux")]
     omarchy: Option<monodrive_core::omarchy::Watching>,
-    #[cfg(target_os = "linux")]
-    dialogs: Option<platform::Dialogs>,
     journal: Option<disk::Watch>,
     favorites: Option<disk::Watch>,
     folders: HashMap<PathBuf, disk::Watch>,
@@ -45,8 +49,8 @@ impl Host {
         #[cfg(target_os = "linux")]
         {
             state.omarchy = None;
-            if let Some(dialogs) = state.dialogs.take() {
-                dialogs.wait_sent(std::time::Duration::from_secs(2));
+            if state.instance.is_some() {
+                chooser::shutdown(std::time::Duration::from_secs(2));
             }
         }
         state.journal = None;
@@ -74,6 +78,7 @@ pub(super) enum Ask {
     /// Starts appearance, Omarchy, journal, favorites, volumes and notification
     /// listeners that push unsolicited events to the desktop.
     StartWatches,
+    #[cfg(target_os = "macos")]
     ReduceMotion,
     Observe {
         folders: Vec<PathBuf>,
@@ -93,27 +98,20 @@ pub(super) enum Ask {
         path: PathBuf,
     },
     ForgetSizes,
-    Handlers {
-        paths: Vec<PathBuf>,
-    },
+    #[cfg(target_os = "macos")]
     Open {
         path: PathBuf,
     },
-    OpenWith {
-        paths: Vec<PathBuf>,
-        app: PathBuf,
-    },
-    SetDefault {
-        path: PathBuf,
-        app: PathBuf,
-    },
+    #[cfg(target_os = "macos")]
     Reveal {
         path: PathBuf,
     },
+    #[cfg(target_os = "macos")]
     Terminal {
         path: PathBuf,
         terminal: Option<String>,
     },
+    #[cfg(target_os = "macos")]
     Finder {
         task: finder::Task,
     },
@@ -122,21 +120,6 @@ pub(super) enum Ask {
     },
     QuickLook {
         task: quick_look::Task,
-    },
-    PickerPending {
-        picker: u64,
-    },
-    SaveFilesTargets {
-        picker: u64,
-        folder: PathBuf,
-    },
-    AnswerPicker {
-        picker: u64,
-        paths: Vec<PathBuf>,
-        filter: u64,
-    },
-    CancelPicker {
-        picker: u64,
     },
 }
 
@@ -189,12 +172,7 @@ impl Ask {
                         state.instance = inst;
                         #[cfg(target_os = "linux")]
                         if state.instance.is_some() {
-                            let open = tx.clone();
-                            let close = tx.clone();
-                            state.dialogs = Some(platform::dialogs(
-                                move |dialog| open.post(0, Event::Picker { dialog }),
-                                move |picker| close.post(0, Event::PickerClosed { picker }),
-                            ));
+                            chooser::listen(tx.clone());
                         }
                     }
                     Err(error) if chooser => return Err(error),
@@ -254,6 +232,7 @@ impl Ask {
                 state.volumes = volumes;
                 json(&true)
             }
+            #[cfg(target_os = "macos")]
             Self::ReduceMotion => json(&platform::reduce_motion()),
             Self::Observe { folders } => {
                 let mut state = lock(&run.desk.host.state);
@@ -305,28 +284,23 @@ impl Ask {
                 run.desk.sizes.invalidate(Path::new("/"));
                 json(&true)
             }
-            Self::Handlers { paths } => json(&platform::handlers::list(&paths)?),
+            #[cfg(target_os = "macos")]
             Self::Open { path } => {
                 cloud::refuse_placeholder(&path)?;
                 platform::open(&path)?;
                 json(&true)
             }
-            Self::OpenWith { paths, app } => {
-                platform::handlers::open_with(&paths, &app)?;
-                json(&true)
-            }
-            Self::SetDefault { path, app } => {
-                platform::handlers::set_default(&app, &path)?;
-                json(&true)
-            }
+            #[cfg(target_os = "macos")]
             Self::Reveal { path } => {
                 platform::reveal(&path)?;
                 json(&true)
             }
+            #[cfg(target_os = "macos")]
             Self::Terminal { path, terminal } => {
                 platform::terminal(&path, terminal.as_deref())?;
                 json(&true)
             }
+            #[cfg(target_os = "macos")]
             Self::Finder { task } => {
                 let status = match task {
                     finder::Task::Status => finder::status(),
@@ -341,65 +315,6 @@ impl Ask {
             Self::QuickLook { task } => {
                 quick_look::run(task);
                 json(&true)
-            }
-            Self::PickerPending { picker } => {
-                #[cfg(target_os = "linux")]
-                {
-                    let state = lock(&run.desk.host.state);
-                    let dialogs = state.dialogs.as_ref().ok_or("File chooser unavailable.")?;
-                    json(&dialogs.is_pending(picker))
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    let _ = picker;
-                    Err("File chooser unavailable.".into())
-                }
-            }
-            Self::SaveFilesTargets { picker, folder } => {
-                #[cfg(target_os = "linux")]
-                {
-                    let state = lock(&run.desk.host.state);
-                    let dialogs = state.dialogs.as_ref().ok_or("File chooser unavailable.")?;
-                    json(&dialogs.save_files_targets(picker, &folder))
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    let _ = (picker, folder);
-                    Err("File chooser unavailable.".into())
-                }
-            }
-            Self::AnswerPicker {
-                picker,
-                paths,
-                filter,
-            } => {
-                #[cfg(target_os = "linux")]
-                {
-                    let state = lock(&run.desk.host.state);
-                    let dialogs = state.dialogs.as_ref().ok_or("File chooser unavailable.")?;
-                    dialogs.answer(picker, paths, filter)?;
-                    json(&true)
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    let _ = (picker, paths, filter);
-                    Err("File chooser unavailable.".into())
-                }
-            }
-            Self::CancelPicker { picker } => {
-                #[cfg(target_os = "linux")]
-                {
-                    let state = lock(&run.desk.host.state);
-                    if let Some(dialogs) = &state.dialogs {
-                        dialogs.cancel(picker);
-                    }
-                    json(&true)
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    let _ = picker;
-                    json(&true)
-                }
             }
         }
     }

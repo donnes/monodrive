@@ -1,0 +1,556 @@
+namespace monodrive.core
+
+/// One parsed line of `/proc/self/mountinfo`.
+@derive(Eq)
+pub struct Mount {
+    path: str
+    /// The kernel's `major:minor` for it.
+    number: str
+    kind: str
+    source: str
+    read_only: bool
+}
+
+/// Parses `/proc/self/mountinfo` text, unescaping octal `\NNN` sequences.
+pub fn parse_mountinfo(table: str) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for line in table.lines() {
+        let sep = line.find(" - ") ?? { continue }
+        let before = line[..sep].clone()
+        let after = line[sep + 3..].clone()
+        let bfields = before.split(" ")
+        if bfields.len() < 6 { continue }
+        let afields = after.split(" ")
+        if afields.len() < 2 { continue }
+        let number = bfields[2].clone()
+        let raw_path = bfields[4].clone()
+        let options = bfields[5].clone()
+        let kind = afields[0].clone()
+        let source = unescape_octal(afields[1].clone())
+        let read_only = false
+        for opt in options.split(",") { if opt == "ro" { read_only = true; break } }
+        out.push(Mount {
+            path: unescape_octal(raw_path)
+            number: move number
+            kind: move kind
+            source: move source
+            read_only
+        })
+    }
+    out
+}
+
+priv fn octal_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '7' { .Some(b - '0') } else { .None }
+}
+
+/// Undoes the kernel's `\NNN` octal escapes in mountinfo fields.
+pub fn unescape_octal(field: str) -> str {
+    let out: Vec<u8> = []
+    let i = 0u64
+    let n = field.len()
+    while i < n {
+        if field.byte(i) == '\\' && i + 3 < n {
+            if octal_val(field.byte(i + 1)) is .Some(d1)
+                && octal_val(field.byte(i + 2)) is .Some(d2)
+                && octal_val(field.byte(i + 3)) is .Some(d3)
+            {
+                let v = d1.to_u64() * 64 + d2.to_u64() * 8 + d3.to_u64()
+                if v <= 255 {
+                    out.push(v.to_u8())
+                    i += 4
+                    continue
+                }
+            }
+        }
+        out.push(field.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) }
+    else { .None }
+}
+
+/// Undoes udev's `\xHH` escapes in `/dev/disk/by-label` and `by-uuid` link names.
+pub fn udev_unescape(name: str) -> str {
+    let out: Vec<u8> = []
+    let i = 0u64
+    let n = name.len()
+    while i < n {
+        if name.byte(i) == '\\' && i + 3 < n && name.byte(i + 1) == 'x' {
+            if hex_val(name.byte(i + 2)) is .Some(hi) && hex_val(name.byte(i + 3)) is .Some(lo) {
+                out.push((hi << 4) | lo)
+                i += 4
+                continue
+            }
+        }
+        out.push(name.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `smb://[user@]server[:port]/share` for a GVfs folder's name.
+pub fn gvfs_address(name: str) -> Option<str> {
+    if !name.starts_with("smb-share:") { return .None }
+    let keys = name[10..].clone()
+    let user: Option<str> = .None
+    let server: Option<str> = .None
+    let port: Option<str> = .None
+    let share: Option<str> = .None
+    for pair in keys.split(",") {
+        let eq = pair.find("=") ?? { continue }
+        let k = pair[..eq].clone()
+        let v = pair[eq + 1..].clone()
+        if k == "user" && user.is_none() { user = .Some(move v) }
+        else if k == "server" && server.is_none() { server = .Some(move v) }
+        else if k == "port" && port.is_none() { port = .Some(move v) }
+        else if k == "share" && share.is_none() { share = .Some(move v) }
+    }
+    let srv = server ?? { return .None }
+    let sh = share ?? { return .None }
+    let u = if user is .Some(u) { "$u@" } else { "" }
+    let p = if port is .Some(p) { ":$p" } else { "" }
+    .Some("smb://$u$srv$p/$sh")
+}
+
+priv fn is_network_fs(kind: str) -> bool {
+    kind == "nfs" || kind == "nfs4" || kind == "cifs" || kind == "smb3"
+        || kind == "smbfs" || kind == "fuse.sshfs" || kind == "fuse.rclone" || kind == "9p"
+}
+
+priv fn is_block_mount(m: Mount) -> bool { m.source.starts_with("/dev/") }
+
+priv fn is_in_memory_mount(m: Mount) -> bool { m.kind == "tmpfs" }
+
+pub fn is_real_mount(m: Mount) -> bool {
+    (is_block_mount(m) && m.kind != "squashfs") || is_network_fs(m.kind) || is_in_memory_mount(m)
+}
+
+pub fn is_shown_mount(m: Mount, home: Option<str>) -> bool {
+    if is_in_memory_mount(m) { return false }
+    let p = m.path
+    if p == "/" || is_network_fs(m.kind) { return true }
+    if within(p, "/media") || within(p, "/run/media") || within(p, "/mnt") { return true }
+    if home is .Some(h) && within(p, h) && p != h { return true }
+    false
+}
+
+/// Number of components in a Unix path, matching `Path::components().count()`.
+pub fn path_component_count(path: str) -> u64 {
+    let count = if path.starts_with("/") { 1u64 } else { 0u64 }
+    for part in path.split("/") {
+        if part != "" && part != "." { count += 1 }
+    }
+    count
+}
+
+/// Resolves the physical block device name under `name` in `sys_root/class/block`.
+priv fn physical_disk(sys_root: str, name: str, depth: u64) -> str needs { Core } fails { Failure } {
+    let class = unix_join(unix_join(sys_root, "class/block"), name)
+    if depth < 8 {
+        if linux_read_entries([unix_join(class, "slaves")])?[0] is .Some(slaves) && !slaves.is_empty() {
+            return physical_disk(sys_root, slaves[0], depth + 1)?
+        }
+    }
+    if present([unix_join(class, "partition")])?[0] {
+        if canonical([class.clone()])?[0] is .Ok { path: real } {
+            if (try std.path.parent(real)) is .Ok(parent) {
+                if unix_file_name(parent) is .Some(pname) { return move pname }
+            }
+        }
+    }
+    name.clone()
+}
+
+priv fn parse_dev_number(raw: str) -> Option<u64> {
+    let trimmed = raw.trim()
+    let col = trimmed.find(":") ?? { return .None }
+    let major = std.text.parse_u64(trimmed[..col].clone()) ?? { return .None }
+    let minor = std.text.parse_u64(trimmed[col + 1..].clone()) ?? { return .None }
+    .Some((major << 32) | minor)
+}
+
+/// Maps `canonical_device_path -> unescaped_link_name` from a udev directory
+/// such as `/dev/disk/by-uuid` or `/dev/disk/by-label`.
+priv fn read_udev_links(dir: str, entries: Option<Vec<str>>) -> Map<str, str> needs { Core } fails { Failure } {
+    let out: Map<str, str> = Map.new()
+    let .Some(names) = entries else { return out }
+    if names.is_empty() { return out }
+    let paths: Vec<str> = []
+    for name in names { paths.push(unix_join(dir, name)) }
+    let resolved = canonical(paths)?
+    for i in 0..names.len() {
+        if resolved[i] is .Ok { path: target } {
+            if !out.contains(target) {
+                out.insert(target.clone(), udev_unescape(names[i]))
+            }
+        }
+    }
+    out
+}
+
+/// Lists mounted volumes on Linux from `mountinfo_path`, `sys_root`, `dev_root`
+/// and `env` (`HOME`, `XDG_RUNTIME_DIR`).
+pub fn linux_mounted_in(
+    env: LinuxEnv,
+    mountinfo_path: str,
+    sys_root: str,
+    dev_root: str,
+    hidden: bool,
+) -> Vec<Volume> needs { Core } fails { Failure } {
+    let raw = linux_read_lossy(mountinfo_path)? ?? { return [] }
+    let mounts: Vec<Mount> = []
+    for m in move parse_mountinfo(raw) {
+        if is_real_mount(m) && (hidden || is_shown_mount(m, env.home)) {
+            mounts.push(move m)
+        }
+    }
+    if !hidden {
+        mounts.sort_by { a, b => path_component_count(a.path).cmp(path_component_count(b.path)) }
+        let seen = Set.new<str>()
+        let kept: Vec<Mount> = []
+        for m in move mounts {
+            if !is_block_mount(m) || seen.insert(m.source.clone()) { kept.push(move m) }
+        }
+        mounts = move kept
+    }
+
+    // Batch canonicalize `/sys/dev/block/<number>` and block `mount.source`.
+    let sys_dev_paths: Vec<str> = []
+    let src_paths: Vec<str> = []
+    for m in mounts {
+        if is_block_mount(m) {
+            sys_dev_paths.push(unix_join(unix_join(sys_root, "dev/block"), m.number))
+            src_paths.push(m.source.clone())
+        }
+    }
+    let sys_dev_canon = if sys_dev_paths.is_empty() { [] } else { canonical(sys_dev_paths)? }
+    let src_canon = if src_paths.is_empty() { [] } else { canonical(src_paths)? }
+
+    let devices: Vec<Option<str>> = []
+    let disks: Vec<Option<str>> = []
+    let block_ix = 0u64
+    for m in mounts {
+        if is_block_mount(m) {
+            let dev: Option<str> = if sys_dev_canon[block_ix] is .Ok { path: sys } {
+                if unix_file_name(sys) is .Some(fname) { .Some(unix_join(dev_root, fname)) } else { .None }
+            } else if src_canon[block_ix] is .Ok { path: real } {
+                .Some(real.clone())
+            } else { .None }
+            let disk: Option<str> = if dev is .Some(d) {
+                if unix_file_name(d) is .Some(bname) { .Some(physical_disk(sys_root, bname, 0)?) } else { .None }
+            } else { .None }
+            devices.push(move dev)
+            disks.push(move disk)
+            block_ix += 1
+        } else {
+            devices.push(.None)
+            disks.push(.None)
+        }
+    }
+
+    // Read udev uuid/label dirs and GVfs runtime dir in one batched call.
+    let uuid_dir = unix_join(dev_root, "disk/by-uuid")
+    let label_dir = unix_join(dev_root, "disk/by-label")
+    let gvfs_dir: Option<str> = if env.xdg_runtime_dir is .Some(rt) { .Some(unix_join(rt, "gvfs")) } else { .None }
+    let dir_asks: Vec<str> = [uuid_dir.clone(), label_dir.clone()]
+    if gvfs_dir is .Some(g) { dir_asks.push(g.clone()) }
+    let dir_entries = linux_read_entries(dir_asks)?
+    let uuids = if block_ix > 0 { read_udev_links(uuid_dir, dir_entries[0].clone())? } else { Map.new<str, str>() }
+    let labels = if block_ix > 0 { read_udev_links(label_dir, dir_entries[1].clone())? } else { Map.new<str, str>() }
+
+    // Batch read `/sys/class/block/<disk>/{dev,removable}` and canonicalize `/sys/class/block/<disk>`.
+    let disk_dev_paths: Vec<str> = []
+    let disk_rem_paths: Vec<str> = []
+    let disk_class_paths: Vec<str> = []
+    for d in disks {
+        if d is .Some(name) {
+            let base = unix_join(unix_join(sys_root, "class/block"), name)
+            disk_dev_paths.push(unix_join(base, "dev"))
+            disk_rem_paths.push(unix_join(base, "removable"))
+            disk_class_paths.push(move base)
+        }
+    }
+    let disk_devs = if disk_dev_paths.is_empty() { [] } else { texts(disk_dev_paths)? }
+    let disk_rems = if disk_rem_paths.is_empty() { [] } else { texts(disk_rem_paths)? }
+    let disk_canon = if disk_class_paths.is_empty() { [] } else { canonical(disk_class_paths)? }
+
+    // Collect GVfs SMB shares.
+    let gvfs_mounts: Vec<(str, str, str)> = [] // (mount_path, address, share_name)
+    if gvfs_dir is .Some(gdir) && dir_entries.len() > 2 && dir_entries[2] is .Some(gnames) {
+        for name in gnames {
+            if gvfs_address(name) is .Some(addr) {
+                let share = match rfind_byte(addr, '/') {
+                    .Some(at) => addr[at + 1..].clone()
+                    .None => addr.clone()
+                }
+                gvfs_mounts.push((unix_join(gdir, name), move addr, move share))
+            }
+        }
+    }
+
+    // Batch statvfs for all mounts and GVfs shares.
+    let vfs_paths: Vec<str> = []
+    for m in mounts { vfs_paths.push(m.path.clone()) }
+    for g in gvfs_mounts { vfs_paths.push(g.0.clone()) }
+    let caps = if vfs_paths.is_empty() { [] } else { linux_statvfs(vfs_paths)? }
+
+    let volumes: Vec<Volume> = []
+    let d_ix = 0u64
+    for i in 0..mounts.len() {
+        let m = mounts[i]
+        let net = is_network_fs(m.kind)
+        let (total, free) = if caps[i] is .Some(c) { (c.a, c.b) } else { (0u64, 0u64) }
+        let id = if net {
+            "{\"url\":${std.json.encode(without_password(m.source))}}"
+        } else if devices[i] is .Some(dev) && uuids.lookup(dev) is .Some(u) {
+            "{\"uuid\":${std.json.encode(u)}}"
+        } else {
+            "null"
+        }
+        let label: Option<str> = if devices[i] is .Some(dev) { labels.lookup(dev) } else { .None }
+        let name = label ?? unix_file_name(m.path) ?? "File System"
+        let startup = m.path == "/"
+        let disk_num: Option<u64> = .None
+        let ejectable = false
+        let removable = false
+        if disks[i] is .Some(dname) {
+            if disk_devs[d_ix] is .Some(raw_dev) { disk_num = parse_dev_number(raw_dev) }
+            ejectable = dname.starts_with("sr") || dname.starts_with("loop")
+            let flag_rem = disk_rems[d_ix] is .Some(f) && f.trim() == "1"
+            let usb_rem = disk_canon[d_ix] is .Ok { path: real } && real.contains("/usb")
+            removable = flag_rem || usb_rem
+            d_ix += 1
+        }
+        volumes.push(Volume {
+            name: move name
+            mount: m.path.clone()
+            disk: disk_num
+            id: move id
+            total, free
+            read_only: m.read_only
+            network: net
+            ejectable, removable, startup
+            system: .None
+        })
+    }
+
+    for j in 0..gvfs_mounts.len() {
+        let (gpath, addr, share) = gvfs_mounts[j]
+        let cap_ix = mounts.len() + j
+        let (total, free) = if caps[cap_ix] is .Some(c) { (c.a, c.b) } else { (0u64, 0u64) }
+        volumes.push(Volume {
+            name: share.clone()
+            mount: gpath.clone()
+            disk: .None
+            id: "{\"url\":${std.json.encode(addr)}}"
+            total, free
+            read_only: false
+            network: true
+            ejectable: false
+            removable: false
+            startup: false
+            system: .None
+        })
+    }
+
+    volumes.sort_by { a, b => (!a.startup).cmp(!b.startup) }
+    volumes
+}
+
+/// Mounted volumes on Linux (`hidden` includes pseudo/non-sidebar mounts).
+pub fn linux_mounted(hidden: bool) -> Vec<Volume> needs { Core } fails { Failure } {
+    let vals = linux_env_vars(["HOME", "XDG_RUNTIME_DIR"])?
+    let env = LinuxEnv { home: vals[0].clone(), xdg_runtime_dir: vals[1].clone() }
+    linux_mounted_in(env, "/proc/self/mountinfo", "/sys", "/dev", hidden)?
+}
+
+/// Every mounted volume, including hidden ones (for holding/eject).
+pub fn all_volumes() -> Vec<Volume> needs { Core } fails { Failure } {
+    if std.os.target() is .Linux {
+        linux_mounted(true)?
+    } else {
+        linux_read(.MacVolumes { hidden: true })?
+    }
+}
+
+/// Whether Eject is offered for `volume`.
+pub fn ejects(volume: Volume) -> bool {
+    let fixed_ejects = std.os.target() is .MacOs
+    !volume.startup && (fixed_ejects || volume.network || volume.ejectable || volume.removable)
+}
+
+priv fn whole_disk(v: Volume) -> bool { v.ejectable || v.removable }
+
+/// The volumes ejecting `volume` takes along.
+pub fn ejected_with(volume: Volume, vols: Vec<Volume>) -> Vec<Volume> {
+    let out: Vec<Volume> = [volume.clone()]
+    if !whole_disk(volume) || volume.disk.is_none() { return out }
+    for other in vols {
+        if other.mount != volume.mount && other.disk == volume.disk {
+            out.push(other.clone())
+        }
+    }
+    out
+}
+
+/// Extracts the meaningful reason from udisksctl/umount stderr.
+pub fn udisks_reason(stderr: str) -> str {
+    let kept: Vec<str> = []
+    for line in stderr.lines() {
+        if !line.starts_with("Error creating textual authentication agent") {
+            kept.push(line.clone())
+        }
+    }
+    let b = std.text.Builder.new()
+    for i in 0..kept.len() {
+        if i > 0 { b.push_str("\n") }
+        b.push_str(kept[i])
+    }
+    let why = b.finish()
+    if (try why.find("GDBus.Error:")) is .Ok(at) {
+        let after = why[at + 12..].clone()
+        if (try after.find(": ")) is .Ok(col) {
+            return after[col + 2..].trim()
+        }
+    }
+    why.trim()
+}
+
+priv fn run_unmount_cmd(mount_path: str, program: str, args: Vec<str>) needs { Core } fails { Failure } {
+    let out = linux_run(program, args, .None, false)?
+    if out.error is .Some(e) { fail .Said("$mount_path: couldn't run $program: $e") }
+    if !out.ok { fail .Said("$mount_path: ${udisks_reason(out.stderr)}") }
+}
+
+/// Unmounts `volume` on Linux through udisksctl, gio, fusermount3/fusermount, or umount.
+pub fn linux_unmount(volume: Volume) needs { Core } fails { Failure } {
+    let raw = linux_read_lossy("/proc/self/mountinfo")?
+    let mount: Option<Mount> = .None
+    if raw is .Some(table) {
+        let all = parse_mountinfo(table)
+        let i = all.len()
+        while i > 0 {
+            i -= 1
+            if all[i].path == volume.mount { mount = .Some(all[i].clone()); break }
+        }
+    }
+    if mount.is_none() {
+        if unix_file_name(volume.mount) is .Some(fname) && gvfs_address(fname).is_some() {
+            run_unmount_cmd(volume.mount, "gio", ["mount", "-u", volume.mount.clone()])?
+            return
+        }
+    }
+    if mount is .Some(m) && is_block_mount(m) {
+        run_unmount_cmd(volume.mount, "udisksctl", ["unmount", "-b", m.source.clone()])?
+        if whole_disk(volume) {
+            if canonical([m.source.clone()])?[0] is .Ok { path: real } {
+                if unix_file_name(real) is .Some(bname) {
+                    let disk = physical_disk("/sys", bname, 0)?
+                    run_unmount_cmd(volume.mount, "udisksctl", ["power-off", "-b", unix_join("/dev", disk)])?
+                }
+            }
+        }
+        return
+    }
+    if mount is .Some(m) && m.kind.starts_with("fuse") {
+        let tried = try { run_unmount_cmd(volume.mount, "fusermount3", ["-u", volume.mount.clone()])? }
+        if tried is .Ok(()) { return }
+        if tried is .Err(.Cancelled) { fail .Cancelled }
+        run_unmount_cmd(volume.mount, "fusermount", ["-u", volume.mount.clone()])?
+        return
+    }
+    run_unmount_cmd(volume.mount, "umount", [volume.mount.clone()])?
+}
+
+priv fn job_state_label(s: JobState) -> str {
+    match s {
+        .Queued => "queued"
+        .Running => "running"
+        .Waiting => "waiting"
+        .Completed => "completed"
+        .Failed => "failed"
+        .Cancelled => "cancelled"
+        .Interrupted => "interrupted"
+    }
+}
+
+priv fn refuse_eject(volume: Volume, going: Volume, why: str) -> str {
+    if going.mount == volume.mount {
+        "${going.name} is $why"
+    } else {
+        "Ejecting ${volume.name} also ejects ${going.name}, $why"
+    }
+}
+
+/// Checks static eject rules (startup disk, internal disk on Linux) without
+/// needing the operation owner's jobs yet.
+pub fn check_eject_static(volume: Volume, vols: Vec<Volume>) -> Vec<Volume> fails { Failure } {
+    let leaving = ejected_with(volume, vols)
+    for going in leaving {
+        if going.startup { fail .Said(refuse_eject(volume, going, "the startup disk.")) }
+    }
+    if !ejects(volume) {
+        fail .Said(refuse_eject(volume, volume, "on an internal disk, which Monodrive doesn't eject."))
+    }
+    move leaving
+}
+
+/// Checks whether any active job touches any volume in `leaving`.
+pub fn check_eject_jobs(volume: Volume, leaving: Vec<Volume>, active_jobs: Vec<monodrive.owner.Job>) fails { Failure } {
+    for job in active_jobs {
+        if !(job.state == .Queued || job.state == .Running || job.state == .Waiting) { continue }
+        for going in leaving {
+            let touches = within(job.into, going.mount)
+            if !touches {
+                for task in job.tasks {
+                    if within(task.source, going.mount) { touches = true; break }
+                }
+            }
+            if touches {
+                let which = if going.mount == volume.mount { "" } else { "which is " }
+                let why = "${which}in use by Monodrive's job ${job.id} (${job.title} into ${job.into}, ${job_state_label(job.state)}). Let it finish or cancel it first."
+                fail .Said(refuse_eject(volume, going, why))
+            }
+        }
+    }
+}
+
+/// Checks whether `volume` may be ejected given all mounted `vols` and current `active_jobs`.
+pub fn check_eject_ready(volume: Volume, vols: Vec<Volume>, active_jobs: Vec<monodrive.owner.Job>) fails { Failure } {
+    let leaving = check_eject_static(volume, vols)?
+    check_eject_jobs(volume, leaving, active_jobs)?
+}
+
+/// Finds `mount` among all mounted volumes and checks static eject rules.
+pub fn prepare_eject(mount: str) -> Pair<Volume, Vec<Volume>> needs { Core } fails { Failure } {
+    let vols = all_volumes()?
+    let found: Option<Volume> = .None
+    for v in vols { if v.mount == mount { found = .Some(v.clone()); break } }
+    let volume = found ?? { fail .Said("$mount isn't a mounted volume.") }
+    let leaving = check_eject_static(volume, vols)?
+    Pair { a: move volume, b: move leaving }
+}
+
+/// Finishes ejecting a prepared volume after verifying active jobs.
+pub fn finish_eject(volume: Volume, leaving: Vec<Volume>, active_jobs: Vec<monodrive.owner.Job>) -> str needs { Core } fails { Failure } {
+    check_eject_jobs(volume, leaving, active_jobs)?
+    if std.os.target() is .Linux {
+        linux_unmount(volume)?
+    } else {
+        let _ = Core.ask(.Linux { ask: .MacUnmount { volume: volume.clone() } })?
+    }
+    "Ejected ${volume.name}."
+}
+
+/// Ejects the volume mounted at `mount`, unless a job is using it.
+pub fn eject_volume(mount: str) -> str needs { Core } fails { Failure } {
+    let ready = prepare_eject(mount)?
+    finish_eject(ready.a, ready.b, monodrive.owner.all_jobs()?)?
+}

@@ -37,6 +37,7 @@ pub enum Ask {
     Files { ask: FilesAsk }
     LocalSend { ask: LocalSendAsk }
     Host { ask: HostAsk }
+    Linux { ask: LinuxAsk }
     Markdown { ask: MarkdownAsk }
     Mcp { ask: McpAsk }
     Media { ask: MediaAsk }
@@ -70,7 +71,17 @@ priv fn packet_of(ask: Ask) -> Vec<u8> {
     std.bytes.of_str(std.json.encode(ask))
 }
 
+/// Rust's answer to `ask`. What it no longer does on Linux, Blood does here, so
+/// a test that swaps `Core` swaps both.
 pub fn native(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { Failure } {
+    if !(std.os.target() is .Linux) { return rust_answer(desk, run, ask)? }
+    provide { Native(desk, run) } {
+        if linux_answer(ask)? is .Some(answer) { return answer }
+        linux_finish(ask, rust_answer(desk, run, ask)?)?
+    }
+}
+
+priv fn rust_answer(desk: u64, run: u64, ask: Ask) -> Vec<u8> needs { Calls } fails { Failure } {
     let packet = packet_of(ask)
     let answer: Vec<u64> = [0, 0]
     let how = Calls.call(desk, run, packet.view_of(), mut answer.view_of_mut())

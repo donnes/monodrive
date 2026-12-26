@@ -5,7 +5,6 @@ use super::{Answer, Run, json};
 use monodrive_core::{
     cloud::{self, Availability},
     disk::{self, FileId, Stamp},
-    ops::Request,
     paths, sizes,
     storage::{self, Named, Stop},
 };
@@ -36,8 +35,6 @@ pub(super) enum Ask {
         whole: bool,
         left: Option<u64>,
     },
-    /// Holds a change under this request's id for a `Confirm`.
-    Hold { request: Request },
 }
 
 #[derive(Deserialize)]
@@ -110,10 +107,6 @@ impl Ask {
                 let (files, stopped) = storage::hash(&named, whole, &run.scan(), end);
                 let files = files.into_iter().map(|read| read.map(hashed)).collect();
                 json(&HashedFiles { files, stopped })
-            }
-            Self::Hold { request } => {
-                run.hold(request);
-                json(&())
             }
         }
     }
