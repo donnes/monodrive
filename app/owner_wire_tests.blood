@@ -1,0 +1,20 @@
+namespace monodrive.owner
+
+priv fn same<T: std.Json>(text: str) -> bool needs { std.test.Asserts } {
+    let value: T = std.json.decode(text) ?? { return false }
+    if std.json.encode(value) != text { std.r#test.fail_msg("$text\nbecame\n${std.json.encode(value)}") }
+    true
+}
+
+test "the owner's lines read and write as serde has them" {
+    assert same<Item>("{\"path\":\"/a\",\"result\":{\"Ok\":\"/b\"}}")
+    assert same<Item>("{\"path\":\"/a\",\"result\":{\"Err\":\"no \\\"b\\\"\"}}")
+    assert same<Spot>("{\"Trash\":null}") && same<Spot>("{\"Trash\":\"/t/a\"}") && same<Spot>("{\"Path\":\"/a\"}")
+    assert same<Done>("\"erased\"") && same<Done>("{\"to\":\"/a\"}") && same<Done>("{\"skipped\":\"why\"}")
+    assert same<Submission>("{\"id\":\"x-1\",\"origin\":{\"type\":\"agent\",\"client\":null},\"request\":{\"type\":\"undo\"}}")
+    assert same<Request>("{\"type\":\"rename_many\",\"paths\":[\"/a\"],\"rule\":{\"type\":\"format\",\"name\":\"T\",\"start\":1,\"digits\":3,\"place\":\"before\"},\"preview\":[{\"path\":\"/a\",\"found\":[{\"dev\":1,\"ino\":2},{\"entries\":0,\"size\":3,\"digest\":18446744073709551615}],\"name\":\"T 001\",\"ok\":true}],\"skip_problems\":false}")
+    assert same<Request>("{\"type\":\"compress\",\"paths\":[\"/a\"],\"make\":\"tar.zst\"}")
+    let old: Request = std.json.decode("{\"type\":\"copy\",\"paths\":[\"/a\"],\"into\":\"/b\"}")?
+    assert old == Request.Copy { paths: ["/a"], into: "/b", conflict: .Stop }
+    assert (std.json.decode<Done>("{\"gone\":\"/a\"}") ?? Done.Erased) == Done.Erased
+}

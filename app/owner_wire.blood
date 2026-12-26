@@ -1,0 +1,359 @@
+namespace monodrive.owner
+
+/// Which item a path holds. Renames, including into the Trash, keep it.
+@derive(std.Json, Copy, Eq, Hash)
+pub struct FileId { dev: u64, ino: u64 }
+
+/// What an item was like, to tell whether it changed since. A folder's covers
+/// everything inside it.
+@derive(std.Json, Copy, Eq)
+pub struct Stamp { entries: u64, size: u64, digest: u64 }
+
+/// The item a path held and how it was, which serde writes as a pair.
+@derive(Copy, Eq)
+pub struct Found { id: FileId, stamp: Stamp }
+
+/// A file as a scan verified it.
+@derive(std.Json, Eq)
+pub struct Seen { path: str, found: Found }
+
+/// Files with the same contents: those to keep and those to trash.
+@derive(std.Json, Eq)
+pub struct Copies { keep: Vec<Seen>, trash: Vec<Seen> }
+
+/// An item of a folder being organized, as the review saw it.
+@derive(std.Json, Eq)
+pub struct Member { path: str, id: FileId, stamp: Stamp }
+
+@derive(std.Json, Eq)
+pub struct Group { folder: str, reason: str, items: Vec<Member> }
+
+/// A file as it was when an edit began.
+@derive(std.Json, Eq)
+pub struct Opened { path: str, id: FileId, stamp: Stamp }
+
+@derive(std.Json, Eq)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum SaveTo {
+    /// Beside the original as `name edited.ext`, numbered if that's taken.
+    Copy
+    /// The original goes to the Trash and this takes its name.
+    Replace
+    /// A name that must be free.
+    As { path: str }
+}
+
+/// An item in the Trash as Empty Trash counted it.
+@derive(std.Json, Eq)
+pub struct TrashItem { path: str, id: FileId }
+
+/// When a name is taken where an item goes.
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum Conflict {
+    /// Names the new one "name 2", "name 3" and on.
+    KeepBoth
+    /// Moves the one there to the Trash first.
+    Replace
+    Skip
+    /// Stops the job there, waiting to be continued with another choice.
+    Stop
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum Make {
+    @std.Json(rename: "zip") Zip
+    @std.Json(rename: "7z") SevenZip
+    @std.Json(rename: "tar.zst") TarZst
+}
+
+/// An item on a saved server.
+@derive(std.Json, Eq)
+pub struct RemotePath { source: str, path: str }
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "snake_case")
+pub enum Side { Before, After }
+
+/// How each new name is made from the old one.
+@derive(std.Json, Eq)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Rule {
+    /// Replaces every `find` with `with`, before the extension unless
+    /// `extension` says in the whole name.
+    Replace { find: str, with: str = "", case_sensitive: bool = false, extension: bool = false }
+    /// `name` and a number counting up from `start` in the items' order,
+    /// padded to `digits`: "Trip 001". Keeps extensions.
+    Format { name: str = "", start: u64 = 1, digits: u64 = 0, place: Side = .After }
+    /// Each item's whole new name, in the items' order. An empty one keeps the
+    /// item's name.
+    Names { names: Vec<str> }
+}
+
+/// A row of a batch rename's plan: what it was worked out from and came to.
+@derive(std.Json, Eq)
+pub struct Planned { path: str, found: Option<Found>, name: str, ok: bool }
+
+/// What to do. Paths are absolute.
+@derive(std.Json, Eq)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Request {
+    Trash { paths: Vec<str> }
+    /// Restores items Monodrive moved to the Trash, named by their paths there.
+    PutBack { paths: Vec<str> }
+    Rename { path: str, name: str }
+    NewFolder { path: str }
+    NewFile { path: str }
+    /// Makes the folder `path` and moves `items` into it as one operation.
+    NewFolderWith { path: str, items: Vec<str> }
+    /// Refused whole if any item changed since the review.
+    Organize { groups: Vec<Group> }
+    /// Puts an edit's prepared file in place, never over another.
+    SaveEdit { source: Opened, prepared: str, save: SaveTo }
+    /// Copies each item beside itself, named as Finder does.
+    Duplicate { paths: Vec<str> }
+    Copy { paths: Vec<str>, into: str, conflict: Conflict = .Stop }
+    Move { paths: Vec<str>, into: str, conflict: Conflict = .Stop }
+    Compress { paths: Vec<str>, make: Make = .Zip }
+    Extract { archive: str, entries: Vec<str> = [], into: str, conflict: Conflict = .Stop }
+    Download { paths: Vec<RemotePath>, into: str, conflict: Conflict = .Stop }
+    Upload { paths: Vec<str>, into: RemotePath, conflict: Conflict = .Stop }
+    /// Continues a job that stopped, as the same job.
+    Retry { job: u64, conflict: Option<Conflict> = .None }
+    /// Stops a job after the item it's on, keeping what it finished.
+    Cancel { job: u64 }
+    Undo
+    /// Undoes operation `op`, refusing if anything was done since.
+    UndoOf { op: u64 }
+    Redo
+    /// Erases these items in the Trash for good. Only the window asks.
+    EmptyTrash { items: Vec<TrashItem> }
+    TrashDuplicates { groups: Vec<Copies> }
+    /// Refused whole if the plan differs from `preview`, or has problems that
+    /// aren't skipped.
+    RenameMany { paths: Vec<str>, rule: Rule, preview: Option<Vec<Planned>> = .None, skip_problems: bool = false }
+    /// Moves a linked worktree's folder to the Trash, then the folder Git keeps
+    /// for it, only at the risk the person confirmed.
+    RemoveWorktree { repo: str, path: str, confirmed: monodrive.core.Risk, with_folder: bool }
+}
+
+pub fn Request.title(r: Request) -> str {
+    match r {
+        .Trash { .. } => "Move to Trash"
+        .PutBack { .. } => "Put Back"
+        .Rename { .. } => "Rename"
+        .NewFolder { .. } => "New Folder"
+        .NewFile { .. } => "New File"
+        .NewFolderWith { .. } => "New Folder with Selection"
+        .Organize { .. } => "Organize"
+        .SaveEdit { .. } => "Save Edit"
+        .Duplicate { .. } => "Duplicate"
+        .Copy { .. } => "Copy"
+        .Move { .. } => "Move"
+        .Compress { .. } => "Compress"
+        .Extract { .. } => "Extract"
+        .Download { .. } => "Download"
+        .Upload { .. } => "Upload"
+        .Retry { .. } => "Retry"
+        .Cancel { .. } => "Cancel"
+        .Undo | .UndoOf { .. } => "Undo"
+        .Redo => "Redo"
+        .EmptyTrash { .. } => "Empty Trash"
+        .RenameMany { .. } => "Batch Rename"
+        .TrashDuplicates { .. } => "Trash Duplicates"
+        .RemoveWorktree { .. } => "Remove Worktree"
+    }
+}
+
+/// One request as sent to the owner. Sending the same `id` again returns the
+/// first outcome instead of running the request twice.
+@derive(std.Json)
+pub struct Submission { id: str, origin: monodrive.core.Origin, request: Request }
+
+/// What came of something: its value, or why there's none.
+pub enum Try<T> { Ok(T), Err(str) }
+
+@derive(std.Json)
+pub struct Item {
+    /// The path asked about, or where undo or redo found the item.
+    path: str
+    /// Where the item is now, or why it didn't change, path included.
+    result: Try<str>
+}
+
+@derive(std.Json)
+pub struct Outcome {
+    op: u64
+    /// "Rename", or "Undo Rename".
+    title: str
+    items: Vec<Item>
+    /// The owner stopped partway; the results come from checking the disk.
+    interrupted: bool
+    /// The request was queued as job `op`, whose items report as it goes.
+    job: bool = false
+}
+
+/// How one item of a job ended. Messages name the paths involved.
+@derive(Eq)
+pub enum Done {
+    /// Where it is now.
+    To(str)
+    /// Erased for good, by Empty Trash.
+    Erased
+    Skipped(str)
+    Failed(str)
+}
+
+@derive(std.Json)
+pub struct Task {
+    source: str
+    done: Option<Done>
+    /// The name it takes, when that isn't the source's.
+    @std.Json(omit_empty: true) name: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Job {
+    id: u64
+    kind: monodrive.core.JobKind = .Copy
+    title: str
+    origin: monodrive.core.Origin
+    into: str
+    state: monodrive.core.JobState
+    tasks: Vec<Task>
+    bytes: u64
+    total_bytes: u64
+    started: u64 = 0
+    run: u64 = 0
+    undoable: bool = false
+}
+
+/// Where an item is while its operation is done or undone.
+@derive(Eq)
+pub enum Spot {
+    Path(str)
+    /// In the Trash, at the path it got there; `None` until it first goes.
+    Trash(Option<str>)
+}
+
+// serde writes a variant that holds one unnamed value as `{"Name":value}`,
+// which the derived JSON doesn't.
+
+priv fn put_byte(mut out: [u8], mut at: u64, byte: u8) {
+    if at < out.len { out[at] = byte }
+    at += 1
+}
+
+priv fn put_named<T: std.Json>(name: str, value: T, mut out: [u8], mut at: u64) {
+    put_byte(mut out, mut at, '{')
+    std.Json.to_json(name, mut out, mut at)
+    put_byte(mut out, mut at, ':')
+    std.Json.to_json(value, mut out, mut at)
+    put_byte(mut out, mut at, '}')
+}
+
+priv fn skip_space(bytes: [u8], mut at: u64) {
+    while at < bytes.len && (bytes[at] == ' ' || bytes[at] == '\t' || bytes[at] == '\n' || bytes[at] == '\r') { at += 1 }
+}
+
+priv fn expect_byte(bytes: [u8], mut at: u64, byte: u8) fails { std.json.Bad } {
+    skip_space(bytes, mut at)
+    if at >= bytes.len || bytes[at] != byte { fail std.json.Bad { at, expected: "a variant", found: .Other } }
+    at += 1
+}
+
+/// The name before a variant's value.
+priv fn open_named(bytes: [u8], mut at: u64, depth: u64) -> str fails { std.json.Bad } {
+    expect_byte(bytes, mut at, '{')?
+    skip_space(bytes, mut at)
+    let name: str = std.Json.from_json_at(bytes, mut at, depth + 1)?
+    expect_byte(bytes, mut at, ':')?
+    skip_space(bytes, mut at)
+    name
+}
+
+priv fn missing<T>() -> T fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a variant", found: .Missing } }
+
+priv fn unknown<T>(at: u64) -> T fails { std.json.Bad } { fail std.json.Bad { at, expected: "a known variant", found: .Other } }
+
+impl<T: std.Json> std.Json for Try<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Ok(value) => put_named("Ok", value, mut out, mut at)
+            .Err(why) => put_named("Err", why, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Try<T> fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Try<T> fails { std.json.Bad } {
+        let name = open_named(bytes, mut at, depth)?
+        let x: Try<T> = match name {
+            "Ok" => .Ok(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "Err" => .Err(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            _ => unknown(at)?
+        }
+        expect_byte(bytes, mut at, '}')?
+        x
+    }
+    fn absent() -> Try<T> fails { std.json.Bad } { missing()? }
+}
+
+impl std.Json for Spot {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Path(path) => put_named("Path", path, mut out, mut at)
+            .Trash(path) => put_named("Trash", path, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Spot fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Spot fails { std.json.Bad } {
+        let name = open_named(bytes, mut at, depth)?
+        let x: Spot = match name {
+            "Path" => .Path(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "Trash" => .Trash(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            _ => unknown(at)?
+        }
+        expect_byte(bytes, mut at, '}')?
+        x
+    }
+    fn absent() -> Spot fails { std.json.Bad } { missing()? }
+}
+
+impl std.Json for Done {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .To(path) => put_named("to", path, mut out, mut at)
+            .Erased => std.Json.to_json("erased", mut out, mut at)
+            .Skipped(why) => put_named("skipped", why, mut out, mut at)
+            .Failed(why) => put_named("failed", why, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Done fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Done fails { std.json.Bad } {
+        skip_space(bytes, mut at)
+        if at < bytes.len && bytes[at] == '"' {
+            let name: str = std.Json.from_json_at(bytes, mut at, depth + 1)?
+            if name != "erased" { return unknown(at)? }
+            return .Erased
+        }
+        let name = open_named(bytes, mut at, depth)?
+        let x: Done = match name {
+            "to" => .To(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "skipped" => .Skipped(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            "failed" => .Failed(std.Json.from_json_at(bytes, mut at, depth + 1)?)
+            _ => unknown(at)?
+        }
+        expect_byte(bytes, mut at, '}')?
+        x
+    }
+    fn absent() -> Done fails { std.json.Bad } { missing()? }
+}
+
+impl std.Json for Found {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(monodrive.core.Pair { a: x.id, b: x.stamp }, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Found fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Found fails { std.json.Bad } {
+        let pair: monodrive.core.Pair<FileId, Stamp> = std.Json.from_json_at(bytes, mut at, depth)?
+        Found { id: pair.a, stamp: pair.b }
+    }
+    fn absent() -> Found fails { std.json.Bad } { missing()? }
+}
